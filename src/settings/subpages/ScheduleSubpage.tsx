@@ -226,7 +226,7 @@ export const ScheduleSubpage: React.FC = () => {
                 }`}
               >
                 <span
-                  className="absolute top-0.5 w-4 h-4 bg-white rounded-full shadow transition-all"
+                  className="absolute top-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform transition-colors"
                   style={{ left: userProfile.bedtimeReminderEnabled ? '22px' : '2px' }}
                 />
               </span>
@@ -284,7 +284,7 @@ export const ScheduleSubpage: React.FC = () => {
                   }
                 }}
                 aria-pressed={active}
-                className={`flex-1 py-2.5 rounded-xl text-[11px] font-bold border transition-all cursor-pointer active:scale-95 ${
+                className={`flex-1 py-2.5 rounded-xl text-[11px] font-bold border transition-transform transition-colors cursor-pointer active:scale-95 ${
                   active ? `${theme.accentText} border ${theme.accentBorder}` : 'bg-slate-800 border-slate-600 text-slate-400'
                 }`}
                 style={active ? { background: `${theme.accentHex}14` } : undefined}

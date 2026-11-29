@@ -118,7 +118,7 @@ export const CoachChatPanel: React.FC<CoachChatPanelProps> = React.memo(function
             type="button"
             onClick={onNewSession}
             aria-label="开始新对话"
-            className={`p-2 rounded-xl ${theme.cardInnerBg} border ${theme.cardInnerBorder} ${theme.accentText} hover:opacity-80 transition-all cursor-pointer`}
+            className={`p-2 rounded-xl ${theme.cardInnerBg} border ${theme.cardInnerBorder} ${theme.accentText} hover:opacity-80 transition-transform transition-colors cursor-pointer`}
           >
             <Plus className="w-4 h-4" />
           </button>
@@ -126,7 +126,7 @@ export const CoachChatPanel: React.FC<CoachChatPanelProps> = React.memo(function
             type="button"
             onClick={onToggleCollapse}
             aria-label={chatCollapsed ? '展开聊天卡片' : '收起聊天卡片'}
-            className={`p-2 rounded-xl ${theme.cardInnerBg} border ${theme.cardInnerBorder} ${theme.accentText} hover:opacity-80 transition-all cursor-pointer`}
+            className={`p-2 rounded-xl ${theme.cardInnerBg} border ${theme.cardInnerBorder} ${theme.accentText} hover:opacity-80 transition-transform transition-colors cursor-pointer`}
           >
             <ChevronsUpDown className="w-4 h-4" />
           </button>
@@ -215,7 +215,7 @@ export const CoachChatPanel: React.FC<CoachChatPanelProps> = React.memo(function
                 type="button"
                 onClick={() => onSend(prompt)}
                 disabled={isSendingChat}
-                className={`text-xs whitespace-nowrap px-3 py-1 rounded-full ${theme.cardInnerBg} hover:opacity-80 text-slate-300 border ${theme.cardInnerBorder} transition-all shrink-0 cursor-pointer`}
+                className={`text-xs whitespace-nowrap px-3 py-1 rounded-full ${theme.cardInnerBg} hover:opacity-80 text-slate-300 border ${theme.cardInnerBorder} transition-transform transition-colors shrink-0 cursor-pointer`}
               >
                 {prompt}
               </button>
@@ -242,7 +242,7 @@ export const CoachChatPanel: React.FC<CoachChatPanelProps> = React.memo(function
               aria-label="发送睡眠疑问"
               onClick={() => onSend()}
               disabled={!inputText.trim() || isSendingChat}
-              className={`min-w-11 min-h-11 p-0 flex items-center justify-center rounded-xl ${theme.accentBg} disabled:opacity-40 ${theme.accentFg} transition-all cursor-pointer`}
+              className={`min-w-11 min-h-11 p-0 flex items-center justify-center rounded-xl ${theme.accentBg} disabled:opacity-40 ${theme.accentFg} transition-transform transition-colors cursor-pointer`}
             >
               <Send className="w-4 h-4" />
             </button>

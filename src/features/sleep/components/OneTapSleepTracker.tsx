@@ -515,7 +515,7 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
 
   return (
     <>
-      <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-lg transition-all relative overflow-hidden`}>
+      <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-lg transition-transform transition-colors relative overflow-hidden`}>
         {!sleepStartTime && visibleProposal ? (
           /* ── 提议态：昨晚手机使用 → 待确认（P3）。确认 = 1 次点击 ── */
           // wind-down-card（第 135 轮暴露）：e2e 断言必须收在卡内——
@@ -585,7 +585,7 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
             <button
               type="button"
               onClick={handleAcceptProposal}
-              className={`w-full py-3.5 px-5 rounded-2xl ${theme.accentBg} ${theme.accentFg} font-black text-xs tracking-wider flex items-center justify-center gap-2 active:scale-[0.99] transition-all cursor-pointer shadow-lg`}
+              className={`w-full py-3.5 px-5 rounded-2xl ${theme.accentBg} ${theme.accentFg} font-black text-xs tracking-wider flex items-center justify-center gap-2 active:scale-[0.99] transition-transform transition-colors cursor-pointer shadow-lg`}
             >
               <span>✓ 记为这次就寝</span>
             </button>
@@ -679,7 +679,7 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
                   <button
                     type="button"
                     onClick={handleOpenAutoSettings}
-                    className={`w-full py-3.5 px-5 rounded-2xl ${theme.accentBg} ${theme.accentFg} font-black text-xs tracking-wider flex items-center justify-center gap-2 active:scale-[0.99] transition-all cursor-pointer shadow-lg animate-cta-breathe`}
+                    className={`w-full py-3.5 px-5 rounded-2xl ${theme.accentBg} ${theme.accentFg} font-black text-xs tracking-wider flex items-center justify-center gap-2 active:scale-[0.99] transition-transform transition-colors cursor-pointer shadow-lg animate-cta-breathe`}
                   >
                     <Zap className="w-4 h-4" />
                     <span>{usagePerm === 'checking' ? '检查权限中…' : '开启自动记录'}</span>
@@ -694,7 +694,7 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
               <button
                 type="button"
                 onClick={manualUsesMonitor ? handleStartSleep : handleQuickLog}
-                className={`w-full py-3.5 px-5 rounded-2xl ${theme.accentBg} ${theme.accentFg} font-black text-xs tracking-wider flex items-center justify-center gap-2 active:scale-[0.99] transition-all cursor-pointer shadow-lg animate-cta-breathe`}
+                className={`w-full py-3.5 px-5 rounded-2xl ${theme.accentBg} ${theme.accentFg} font-black text-xs tracking-wider flex items-center justify-center gap-2 active:scale-[0.99] transition-transform transition-colors cursor-pointer shadow-lg animate-cta-breathe`}
               >
                 <span>{manualCta}</span>
                 <span className="text-sm">→</span>
@@ -729,7 +729,7 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
             <button
               type="button"
               onClick={handleWakeUp}
-              className="w-full py-3.5 px-5 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black flex flex-col gap-2.5 active:scale-[0.99] transition-all cursor-pointer shadow-xl"
+              className="w-full py-3.5 px-5 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black flex flex-col gap-2.5 active:scale-[0.99] transition-transform transition-colors cursor-pointer shadow-xl"
             >
               <div className="flex items-center gap-3">
                 <div className="w-9 h-9 rounded-xl bg-black/10 flex items-center justify-center shrink-0">

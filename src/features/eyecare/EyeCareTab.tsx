@@ -31,7 +31,7 @@ import {
 } from './utils/eyeCare';
 import { subscribeAppResume } from '../../shared/utils/appResume';
 import { Switch } from '../../shared/ui';
-import { tapTick } from '../../shared/utils/haptics';
+import { hapticStep, tapTick } from '../../shared/utils/haptics';
 
 const SCENES: {
   id: Exclude<EyeCareConfig['preset'], 'custom'>;
@@ -247,10 +247,11 @@ const EyeCareTabInner: React.FC = () => {
                 key={s.id}
                 type="button"
                 onClick={() => {
+                  tapTick(5);
                   patch({ preset: s.id, warmColor: s.color, warmStrength: s.strength, dimStrength: s.dim });
                   setHue(hexToHue(s.color));
                 }}
-                className={`flex flex-col items-center gap-1 rounded-2xl py-2.5 px-1 border transition-all cursor-pointer active:scale-95 ${
+                className={`flex flex-col items-center gap-1 rounded-2xl py-2.5 px-1 border transition-transform transition-colors cursor-pointer active:scale-95 ${
                   selected
                     ? 'border-orange-400/80 bg-orange-500/10 shadow-lg shadow-orange-900/20'
                     : `${theme.cardInnerBg} ${theme.cardInnerBorder} hover:border-white/20`
@@ -272,7 +273,7 @@ const EyeCareTabInner: React.FC = () => {
           <button
             type="button"
             onClick={() => patch({ preset: 'custom' })}
-            className={`flex flex-col items-center gap-1 rounded-2xl py-2.5 px-1 border transition-all cursor-pointer active:scale-95 ${
+            className={`flex flex-col items-center gap-1 rounded-2xl py-2.5 px-1 border transition-transform transition-colors cursor-pointer active:scale-95 ${
               cfg.preset === 'custom'
                 ? 'border-orange-400/80 bg-orange-500/10 shadow-lg shadow-orange-900/20'
                 : `${theme.cardInnerBg} ${theme.cardInnerBorder} hover:border-white/20`
@@ -336,7 +337,10 @@ const EyeCareTabInner: React.FC = () => {
               max={90}
               step={5}
               value={cfg.warmStrength}
-              onChange={(e) => patch({ warmStrength: Number(e.target.value) })}
+              onChange={(e) => {
+                hapticStep();
+                patch({ warmStrength: Number(e.target.value) });
+              }}
               className="w-full accent-orange-500 cursor-pointer h-9 bg-transparent"
               aria-label="滤镜强度"
             />
@@ -352,7 +356,10 @@ const EyeCareTabInner: React.FC = () => {
               max={60}
               step={5}
               value={cfg.dimStrength}
-              onChange={(e) => patch({ dimStrength: Number(e.target.value) })}
+              onChange={(e) => {
+                hapticStep();
+                patch({ dimStrength: Number(e.target.value) });
+              }}
               className="w-full accent-slate-400 cursor-pointer h-9 bg-transparent"
               aria-label="屏幕减光"
             />
@@ -364,11 +371,8 @@ const EyeCareTabInner: React.FC = () => {
       <div className={`${theme.cardBg} rounded-3xl border ${theme.cardBorder} shadow-xl divide-y divide-slate-700/50 overflow-hidden`}>
         <button
           type="button"
-          onClick={() => {
-            tapTick();
-            pushSubpage('eyecare/schedule');
-          }}
-          className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] active:bg-white/[0.06] transition-colors cursor-pointer"
+          onClick={() => pushSubpage('eyecare/schedule')}
+          className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] active:bg-white/[0.06] pressable-row cursor-pointer"
         >
           <div className="flex items-center gap-3 min-w-0 flex-1">
             <div className={`w-9 h-9 rounded-2xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
@@ -399,10 +403,7 @@ const EyeCareTabInner: React.FC = () => {
           </div>
           <Switch
             checked={cfg.autoAvoidMedia !== false}
-            onChange={(next) => {
-              tapTick();
-              patch({ autoAvoidMedia: next });
-            }}
+            onChange={(next) => patch({ autoAvoidMedia: next })}
             ariaLabel="相机相册与全屏视频自动暂避护眼滤镜"
             onClass="bg-orange-500"
           />
@@ -410,11 +411,8 @@ const EyeCareTabInner: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => {
-            tapTick();
-            pushSubpage('eyecare/health');
-          }}
-          className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] active:bg-white/[0.06] transition-colors cursor-pointer"
+          onClick={() => pushSubpage('eyecare/health')}
+          className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] active:bg-white/[0.06] pressable-row cursor-pointer"
         >
           <div className="flex items-center gap-3 min-w-0 flex-1">
             <div className={`w-9 h-9 rounded-2xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>

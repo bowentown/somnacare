@@ -34,7 +34,7 @@ const RhythmTooltip = (props: any) => {
   const rec = props?.payload?.[0]?.payload?.rec as SleepRecord | undefined;
   if (!props?.active || !rec) return null;
   return (
-    <div className="animate-tab-fade-in rounded-xl border border-slate-600/80 bg-slate-950/95 px-3 py-2 shadow-xl backdrop-blur-sm">
+    <div className="animate-tab-fade-in rounded-xl border border-slate-600/80 bg-slate-950/95 px-3 py-2 shadow-xl">
       <p className="text-[10px] text-slate-300 font-mono tabular-nums whitespace-nowrap">
         {rec.date.slice(5)} · 就寝 <span className="text-white font-bold">{rec.bedtime}</span>
         {' → '}起床 <span className="text-white font-bold">{rec.wakeTime}</span>

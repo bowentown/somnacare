@@ -40,6 +40,27 @@ public class SleepCorePlugin extends Plugin {
         activeInstance = new java.lang.ref.WeakReference<>(this);
         ensureSilentAlarmBannerChannel(getContext());
         syncCurrentActivityLockscreen(AlarmRingService.ringing);
+        configureWebViewPolish();
+    }
+
+    /**
+     * WebView 原生触感与滚动润色（v1.45.0）：
+     * - 关闭过时的蓝色/灰白边缘拉扯光晕（OVER_SCROLL_NEVER），避免与自定义滑动轨道打架；
+     * - 确保 WebView 视图树开启原生 HapticFeedback，让线性马达触感零延迟直达硬件。
+     */
+    private void configureWebViewPolish() {
+        try {
+            android.webkit.WebView wv = getBridge() != null ? getBridge().getWebView() : null;
+            if (wv == null) return;
+            wv.post(() -> {
+                try {
+                    wv.setOverScrollMode(android.view.View.OVER_SCROLL_NEVER);
+                    wv.setHapticFeedbackEnabled(true);
+                } catch (Exception ignored) {
+                }
+            });
+        } catch (Exception ignored) {
+        }
     }
 
     @Override
@@ -941,5 +962,88 @@ public class SleepCorePlugin extends Plugin {
             ret.put("consumedIds", new org.json.JSONArray());
         }
         call.resolve(ret);
+    }
+
+    /**
+     * 语义触感样式 → Android HapticFeedbackConstants 常量（纯逻辑，供 JVM JUnit 4 单测验证）。
+     * - tick:    CLOCK_TICK (4)，最清脆的线性马达微刻度（开关/滑杆/底栏/拖拽过阈）
+     * - click:   CONTEXT_CLICK (6)，干脆利落的机械按压（按钮/子页提交）
+     * - confirm: API 30+ CONFIRM (16)，低版本回退 CONTEXT_CLICK (6)
+     * - reject:  API 30+ REJECT (17)，低版本回退 LONG_PRESS (0)
+     * - heavy:   VIRTUAL_KEY (1)
+     */
+    static int resolveHapticConstant(String style, int sdkInt) {
+        if ("click".equals(style)) {
+            return android.view.HapticFeedbackConstants.CONTEXT_CLICK;
+        }
+        if ("confirm".equals(style)) {
+            return sdkInt >= 30
+                    ? android.view.HapticFeedbackConstants.CONFIRM
+                    : android.view.HapticFeedbackConstants.CONTEXT_CLICK;
+        }
+        if ("reject".equals(style)) {
+            return sdkInt >= 30
+                    ? android.view.HapticFeedbackConstants.REJECT
+                    : android.view.HapticFeedbackConstants.LONG_PRESS;
+        }
+        if ("heavy".equals(style)) {
+            return android.view.HapticFeedbackConstants.VIRTUAL_KEY;
+        }
+        return android.view.HapticFeedbackConstants.CLOCK_TICK;
+    }
+
+    /**
+     * Android 原生线性马达触感反馈（v1.45.0）：
+     * 优先走 WebView.performHapticFeedback 触发系统 X 轴线性马达预置波形（零权限、自动尊重系统触感开关）；
+     * 若视图尚未附着且 API >= 29，兜底调用 VibrationEffect.createPredefined。
+     */
+    @PluginMethod
+    public void hapticFeedback(PluginCall call) {
+        final String style = call.getString("style", "tick");
+        final int constant = resolveHapticConstant(style, Build.VERSION.SDK_INT);
+        try {
+            android.webkit.WebView wv = getBridge() != null ? getBridge().getWebView() : null;
+            if (wv != null) {
+                wv.post(() -> {
+                    try {
+                        boolean fired = wv.performHapticFeedback(constant);
+                        if (!fired && Build.VERSION.SDK_INT >= 29) {
+                            triggerPredefinedVibration(getContext(), style);
+                        }
+                    } catch (Exception ignored) {
+                    }
+                });
+            } else if (Build.VERSION.SDK_INT >= 29) {
+                triggerPredefinedVibration(getContext(), style);
+            }
+        } catch (Exception ignored) {
+        }
+        call.resolve();
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void triggerPredefinedVibration(Context ctx, String style) {
+        if (ctx == null || Build.VERSION.SDK_INT < 29) return;
+        try {
+            android.os.Vibrator vib = null;
+            if (Build.VERSION.SDK_INT >= 31) {
+                android.os.VibratorManager vm =
+                        (android.os.VibratorManager) ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+                if (vm != null) vib = vm.getDefaultVibrator();
+            } else {
+                vib = (android.os.Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
+            }
+            if (vib == null || !vib.hasVibrator()) return;
+            int effectId = android.os.VibrationEffect.EFFECT_TICK;
+            if ("click".equals(style)) {
+                effectId = android.os.VibrationEffect.EFFECT_CLICK;
+            } else if ("confirm".equals(style)) {
+                effectId = android.os.VibrationEffect.EFFECT_DOUBLE_CLICK;
+            } else if ("heavy".equals(style)) {
+                effectId = android.os.VibrationEffect.EFFECT_HEAVY_CLICK;
+            }
+            vib.vibrate(android.os.VibrationEffect.createPredefined(effectId));
+        } catch (Exception ignored) {
+        }
     }
 }

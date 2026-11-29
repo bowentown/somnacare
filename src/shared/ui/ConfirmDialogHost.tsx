@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { AlertTriangle, Info } from 'lucide-react';
 import { getCurrentTheme, useProfileStore } from '../store/profileStore';
 import { useModalA11y } from '../utils/modalA11y';
+import { hapticConfirm, hapticNegate } from '../utils/haptics';
 
 export interface ConfirmDialogOptions {
   title?: string;
@@ -171,7 +172,7 @@ export const ConfirmDialogHost: React.FC = () => {
         role="presentation"
         data-no-swipe
         onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-sm max-h-[85vh] overflow-y-auto rounded-3xl p-5 border shadow-2xl space-y-4 ${theme.cardBg} ${theme.cardBorder} ${theme.textPrimary}`}
+        className={`w-full max-w-sm max-h-[85vh] overflow-y-auto rounded-3xl p-5 border shadow-2xl space-y-4 animate-modal-spring ${theme.cardBg} ${theme.cardBorder} ${theme.textPrimary}`}
       >
         <div className="flex items-start gap-3">
           <div
@@ -202,8 +203,11 @@ export const ConfirmDialogHost: React.FC = () => {
             <button
               key={`${active.id}-cancel`}
               type="button"
-              onClick={() => resolveDialogById(active.id, false)}
-              className={`flex-1 py-2.5 px-4 rounded-xl ${theme.cardInnerBg} border ${theme.cardBorder} ${theme.textSecondary} hover:text-white text-xs font-bold active:scale-95 transition-all cursor-pointer focus-visible:outline-none ${theme.focusRing}`}
+              onClick={() => {
+                hapticNegate();
+                resolveDialogById(active.id, false);
+              }}
+              className={`flex-1 py-2.5 px-4 rounded-xl ${theme.cardInnerBg} border ${theme.cardBorder} ${theme.textSecondary} hover:text-white text-xs font-bold active:scale-95 transition-transform transition-colors duration-150 cursor-pointer focus-visible:outline-none ${theme.focusRing}`}
             >
               {active.cancelText}
             </button>
@@ -211,11 +215,15 @@ export const ConfirmDialogHost: React.FC = () => {
           <button
             key={`${active.id}-confirm`}
             type="button"
-            onClick={() => resolveDialogById(active.id, true)}
+            onClick={() => {
+              if (active.danger) hapticNegate();
+              else hapticConfirm();
+              resolveDialogById(active.id, true);
+            }}
             className={
               active.danger
-                ? 'flex-1 py-2.5 px-4 rounded-xl bg-rose-800 hover:bg-[#be123c] text-white border border-rose-400/40 text-xs font-black shadow-lg active:scale-95 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300'
-                : `flex-1 py-2.5 px-4 rounded-xl ${theme.accentBg} ${theme.accentFg} text-xs font-black shadow-lg active:scale-95 transition-all cursor-pointer focus-visible:outline-none ${theme.focusRing}`
+                ? 'flex-1 py-2.5 px-4 rounded-xl bg-rose-800 hover:bg-[#be123c] text-white border border-rose-400/40 text-xs font-black shadow-lg active:scale-95 transition-transform transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300'
+                : `flex-1 py-2.5 px-4 rounded-xl ${theme.accentBg} ${theme.accentFg} text-xs font-black shadow-lg active:scale-95 transition-transform transition-colors duration-150 cursor-pointer focus-visible:outline-none ${theme.focusRing}`
             }
           >
             {active.confirmText}

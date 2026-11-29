@@ -330,7 +330,7 @@ export const AdSkipSubpage: React.FC = () => {
                 style={{ background: adSkip.enabled ? theme.accentHex : '#475569' }}
               >
                 <span
-                  className="absolute top-0.5 w-4 h-4 bg-white rounded-full transition-all"
+                  className="absolute top-0.5 w-4 h-4 bg-white rounded-full transition-transform transition-colors"
                   style={{ left: adSkip.enabled ? '22px' : '2px' }}
                 />
               </span>
@@ -564,7 +564,7 @@ export const AdSkipSubpage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void handleTogglePkgExcluded(hit.pkg, !isEx)}
-                    className={`px-2.5 py-1.5 rounded-xl text-[10px] font-bold border shrink-0 cursor-pointer active:scale-95 transition-all ${
+                    className={`px-2.5 py-1.5 rounded-xl text-[10px] font-bold border shrink-0 cursor-pointer active:scale-95 transition-transform transition-colors ${
                       isEx
                         ? 'bg-amber-500/15 border-amber-400/50 text-amber-200'
                         : 'bg-slate-800 border-slate-600 text-slate-200'
@@ -637,7 +637,7 @@ export const AdSkipSubpage: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => void handleTogglePkgExcluded(s.pkg, !isEx)}
-                      className={`px-2.5 py-1.5 rounded-xl text-[10px] font-bold border shrink-0 cursor-pointer active:scale-95 transition-all ${
+                      className={`px-2.5 py-1.5 rounded-xl text-[10px] font-bold border shrink-0 cursor-pointer active:scale-95 transition-transform transition-colors ${
                         isEx
                           ? 'bg-amber-500/15 border-amber-400/50 text-amber-200'
                           : 'bg-slate-800 border-slate-600 text-slate-200'
@@ -709,7 +709,7 @@ export const AdSkipSubpage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => void handleTogglePkgExcluded(app.pkg, !isEx)}
-                            className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border shrink-0 cursor-pointer active:scale-95 transition-all ${
+                            className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border shrink-0 cursor-pointer active:scale-95 transition-transform transition-colors ${
                               isEx
                                 ? 'bg-amber-500/15 border-amber-400/50 text-amber-200'
                                 : 'bg-slate-800 border-slate-600 text-slate-300'

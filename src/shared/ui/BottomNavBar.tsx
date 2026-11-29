@@ -2,6 +2,7 @@ import React from 'react';
 import { Moon, BarChart2, Sparkles, Sliders, Eye } from 'lucide-react';
 import { ThemeConfig } from '../theme/themeStyles';
 import { hapticPage } from '../utils/haptics';
+import { registerNavPill } from '../utils/subpageParallax';
 
 export type NavTab = 'today' | 'trends' | 'coach' | 'eyecare' | 'settings';
 
@@ -38,13 +39,14 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = React.memo(function Bot
       }`}
     >
       <div className="relative grid grid-cols-5 items-center max-w-lg mx-auto">
-        {/* 滑动胶囊：一枚共享的激活底片，比每格自己换背景更有连续感 */}
+        {/* 滑动胶囊：一枚共享的激活底片，拖拽五分区时 1:1 实时跟手，点击切换带微弹性回弹 */}
         <div
+          ref={registerNavPill}
           aria-hidden="true"
           data-testid="nav-pill"
           data-active-index={activeIndex}
-          className={`absolute inset-y-1 left-0 w-1/5 rounded-2xl ${theme.navActiveBg} pointer-events-none transition-transform duration-300 ease-out will-change-transform`}
-          style={{ transform: `translateX(${activeIndex * 100}%)` }}
+          className={`absolute inset-y-1 left-0 w-1/5 rounded-2xl ${theme.navActiveBg} pointer-events-none nav-pill-spring`}
+          style={{ transform: `translate3d(${activeIndex * 100}%, 0, 0)` }}
         />
         {tabs.map((t) => {
           const Icon = t.icon;
@@ -59,12 +61,12 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = React.memo(function Bot
                 if (!isActive) hapticPage();
                 onChangeTab(t.key);
               }}
-              className={`relative z-10 flex flex-col items-center justify-center min-h-[50px] py-1 px-2 rounded-xl transition-all group focus:outline-none ${theme?.focusRing} cursor-pointer`}
+              className={`relative z-10 flex flex-col items-center justify-center min-h-[50px] py-1 px-2 rounded-xl transition-transform duration-150 active:scale-90 group focus:outline-none ${theme?.focusRing} cursor-pointer`}
             >
               <div
-                className={`p-1.5 rounded-xl transition-all flex items-center justify-center ${
+                className={`p-1.5 rounded-xl transition-transform transition-colors duration-200 flex items-center justify-center ${
                   isActive
-                    ? theme.navActiveText
+                    ? `${theme.navActiveText} scale-105`
                     : `${theme.navInactiveText} group-hover:text-white`
                 }`}
               >

@@ -138,7 +138,7 @@ export const AppOverlays: React.FC = () => {
               <button
                 type="button"
                 onClick={handleStopRinging}
-                className="px-4 py-2.5 bg-white text-slate-900 font-black text-sm rounded-xl shadow-lg active:scale-95 transition-all cursor-pointer shrink-0"
+                className="px-4 py-2.5 bg-white text-slate-900 font-black text-sm rounded-xl shadow-lg active:scale-95 transition-transform transition-colors cursor-pointer shrink-0"
               >
                 停止响铃
               </button>
@@ -147,14 +147,14 @@ export const AppOverlays: React.FC = () => {
               <button
                 type="button"
                 onClick={() => handleSnoozeRinging(5)}
-                className="flex-1 py-2 rounded-xl bg-black/30 border border-white/30 text-white font-bold text-xs active:scale-95 transition-all cursor-pointer"
+                className="flex-1 py-2 rounded-xl bg-black/30 border border-white/30 text-white font-bold text-xs active:scale-95 transition-transform transition-colors cursor-pointer"
               >
                 再睡 5 分钟
               </button>
               <button
                 type="button"
                 onClick={() => handleSnoozeRinging(10)}
-                className="flex-1 py-2 rounded-xl bg-black/30 border border-white/30 text-white font-bold text-xs active:scale-95 transition-all cursor-pointer"
+                className="flex-1 py-2 rounded-xl bg-black/30 border border-white/30 text-white font-bold text-xs active:scale-95 transition-transform transition-colors cursor-pointer"
               >
                 再睡 10 分钟
               </button>
@@ -168,7 +168,7 @@ export const AppOverlays: React.FC = () => {
         <div
           role="status"
           aria-live="polite"
-          className={`fixed ${undoDeleted ? 'bottom-36' : 'bottom-24'} left-0 right-0 mx-auto w-fit max-w-[calc(100vw-2rem)] z-[350] px-5 py-3 rounded-2xl ${currentTheme.accentBg.split(' ')[0]} ${currentTheme.accentFg} text-xs font-black shadow-2xl flex items-center gap-2.5 animate-fadeIn border border-white/10`}
+          className={`fixed ${undoDeleted ? 'bottom-36' : 'bottom-24'} left-0 right-0 mx-auto w-fit max-w-[calc(100vw-2rem)] z-[350] px-5 py-3 rounded-2xl ${currentTheme.accentBg.split(' ')[0]} ${currentTheme.accentFg} text-xs font-black shadow-2xl flex items-center gap-2.5 animate-toast-spring border border-white/10`}
         >
           <CheckCircle2 className="w-5 h-5 shrink-0 opacity-90" />
           <span>{toastMessage}</span>
@@ -178,7 +178,7 @@ export const AppOverlays: React.FC = () => {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-24 left-0 right-0 mx-auto w-fit z-[340] px-4 py-2.5 rounded-2xl bg-slate-900 border border-slate-700 text-xs text-slate-200 shadow-2xl flex items-center gap-3 animate-fadeIn"
+          className="fixed bottom-24 left-0 right-0 mx-auto w-fit z-[340] px-4 py-2.5 rounded-2xl bg-slate-900 border border-slate-700 text-xs text-slate-200 shadow-2xl flex items-center gap-3 animate-toast-spring"
         >
           <span>已删除 {undoDeleted.date} 的记录</span>
           <button

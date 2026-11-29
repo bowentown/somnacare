@@ -36,6 +36,7 @@ import { applyEyeCare, syncEyeCareFromNative } from '../features/eyecare/utils/e
 import { syncPetDebounced, syncPetEnabledFromNative } from '../features/pet/utils/petOverlay';
 import { syncWidgetsDebounced } from '../features/widgets/syncWidgets';
 import { subscribeAppResume } from '../shared/utils/appResume';
+import { registerMainStage } from '../shared/utils/subpageParallax';
 
 // 非首屏分区统一按需懒加载，压低首包体积与冷启动解析开销
 const TrendsTab = lazy(() => import('../features/trends/TrendsTab').then((m) => ({ default: m.TrendsTab })));
@@ -268,58 +269,62 @@ export const App: React.FC = () => {
         <OnboardingCard theme={currentTheme} allowAutoRecordStep={isNativePlatform()} onFinish={finishOnboarding} />
       )}
 
-      {/* 主内容区：顶栏 + 五分区跟手滑动轨道（子页展开时对无障碍树隐藏避免底层按钮被读屏/聚焦） */}
-      <div
-        aria-hidden={hasSubpage || undefined}
-        className="relative z-[2] w-full flex-1 max-w-lg mx-auto flex flex-col min-h-0"
-      >
-        <header className={`px-5 pt-5 pb-3.5 flex items-center justify-between border-b ${currentTheme.cardBorder} shrink-0`}>
-          <div className="flex items-center gap-2.5">
-            <div className={`w-9 h-9 rounded-2xl ${currentTheme.accentFg} flex items-center justify-center shadow-md`} style={{ background: `linear-gradient(135deg, ${currentTheme.accentHex}, ${currentTheme.accentHex}55)` }}>
-              <Moon className="w-5 h-5 fill-current opacity-90" />
+      {/* 主舞台：顶栏 + 五分区跟手滑动轨道 + 底栏（二级页推入/右滑拖回时同步 -16% 景深视差，零重渲染） */}
+      <div ref={registerMainStage} className="relative z-[2] w-full flex-1 flex flex-col min-h-0">
+        <div
+          aria-hidden={hasSubpage || undefined}
+          className="w-full flex-1 max-w-lg mx-auto flex flex-col min-h-0"
+        >
+          <header className={`px-5 pt-5 pb-3.5 flex items-center justify-between border-b ${currentTheme.cardBorder} shrink-0`}>
+            <div className="flex items-center gap-2.5">
+              <div className={`w-9 h-9 rounded-2xl ${currentTheme.accentFg} flex items-center justify-center shadow-md`} style={{ background: `linear-gradient(135deg, ${currentTheme.accentHex}, ${currentTheme.accentHex}55)` }}>
+                <Moon className="w-5 h-5 fill-current opacity-90" />
+              </div>
+              <h1 className="text-xl font-black tracking-tight text-white">极光睡眠</h1>
             </div>
-            <h1 className="text-xl font-black tracking-tight text-white">极光睡眠</h1>
-          </div>
-          <span className={`text-xs ${currentTheme.textPrimary} font-bold ${currentTheme.cardBg} px-3.5 py-1.5 rounded-full border ${currentTheme.cardBorder} shadow-md`}>
-            {new Date().toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric', weekday: 'short' })}
-          </span>
-        </header>
+            <span className={`text-xs ${currentTheme.textPrimary} font-bold ${currentTheme.cardBg} px-3.5 py-1.5 rounded-full border ${currentTheme.cardBorder} shadow-md`}>
+              {new Date().toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric', weekday: 'short' })}
+            </span>
+          </header>
 
-        {hydrated && (
-          <main className="flex-1 min-h-0 overflow-hidden">
-            <div ref={trackRef} className="flex h-full swipe-track" style={{ width: `${TAB_ORDER.length * 100}%` }}>
-              {TAB_ORDER.map((id) => (
-                <div key={id} className="h-full overflow-y-auto no-scrollbar swipe-pane" style={{ width: `${100 / TAB_ORDER.length}%` }}>
-                  <div className="p-4 space-y-4">
-                    {mountedPanes.has(id) && (
-                      <PaneErrorBoundary label={PANE_LABELS[id] ?? id}>
-                        <Suspense fallback={<PaneSkeleton />}>
-                          {id === 'today' && <TodayTab />}
-                          {id === 'trends' && <TrendsTab />}
-                          {id === 'coach' && <CoachTab />}
-                          {id === 'eyecare' && <EyeCareTab />}
-                          {id === 'settings' && <SettingsTab />}
-                        </Suspense>
-                      </PaneErrorBoundary>
-                    )}
+          {hydrated && (
+            <main className="flex-1 min-h-0 overflow-hidden">
+              <div ref={trackRef} className="flex h-full swipe-track" style={{ width: `${TAB_ORDER.length * 100}%` }}>
+                {TAB_ORDER.map((id) => (
+                  <div key={id} className="h-full overflow-y-auto no-scrollbar swipe-pane" style={{ width: `${100 / TAB_ORDER.length}%` }}>
+                    <div className="p-4 space-y-4">
+                      {mountedPanes.has(id) && (
+                        <PaneErrorBoundary label={PANE_LABELS[id] ?? id}>
+                          <Suspense fallback={<PaneSkeleton />}>
+                            {id === 'today' && <TodayTab />}
+                            {id === 'trends' && <TrendsTab />}
+                            {id === 'coach' && <CoachTab />}
+                            {id === 'eyecare' && <EyeCareTab />}
+                            {id === 'settings' && <SettingsTab />}
+                          </Suspense>
+                        </PaneErrorBoundary>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
-          </main>
+                ))}
+              </div>
+            </main>
+          )}
+        </div>
+
+        {/* 底栏随主舞台一起退让视差：子页打开时保持挂载不闪消失，仅隐藏交互与无障碍树 */}
+        {!chatTyping && (
+          <BottomNavBar
+            activeTab={activeTab}
+            onChangeTab={setActiveTab}
+            theme={currentTheme}
+            hidden={hasSubpage}
+          />
         )}
       </div>
 
-      {/* 二级子页栈 + 底栏（子页打开时保持挂载不闪消失，仅退至 z-[60] 下层且隐藏交互）+ 全局弹窗与状态条 */}
+      {/* 二级子页栈（z-[60] 覆盖在主舞台上方）+ 全局弹窗与状态条 */}
       <SubpageHost />
-      {!chatTyping && (
-        <BottomNavBar
-          activeTab={activeTab}
-          onChangeTab={setActiveTab}
-          theme={currentTheme}
-          hidden={hasSubpage}
-        />
-      )}
       <AppOverlays />
     </div>
   );

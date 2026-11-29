@@ -139,7 +139,7 @@ export const TrendsChartsSection: React.FC<TrendsChartsSectionProps> = React.mem
     const record = props?.payload?.[0]?.payload?.record;
     if (!props?.active || !record) return null;
     return (
-      <div className="animate-tab-fade-in rounded-xl border border-slate-600/80 bg-slate-950/95 px-3 py-2 shadow-xl backdrop-blur-sm">
+      <div className="animate-tab-fade-in rounded-xl border border-slate-600/80 bg-slate-950/95 px-3 py-2 shadow-xl">
         <p className="text-[10px] text-slate-300 font-mono tabular-nums">
           {record.date.slice(5)} <span className="text-white font-bold">{record.sleepScore} 分</span>
         </p>
@@ -192,7 +192,7 @@ export const TrendsChartsSection: React.FC<TrendsChartsSectionProps> = React.mem
       { key: 'awake', label: '清醒', minutes: r.awakeMinutes },
     ] as const;
     return (
-      <div className="animate-tab-fade-in rounded-xl border border-slate-600/80 bg-slate-950/95 px-3 py-2 shadow-xl backdrop-blur-sm">
+      <div className="animate-tab-fade-in rounded-xl border border-slate-600/80 bg-slate-950/95 px-3 py-2 shadow-xl">
         <p className="text-[10px] text-white font-bold font-mono mb-1">{row.label}</p>
         {items.map((it) => (
           <p key={it.key} className="text-[9px] text-slate-300 font-mono flex items-center gap-1.5 tabular-nums">
@@ -254,7 +254,7 @@ export const TrendsChartsSection: React.FC<TrendsChartsSectionProps> = React.mem
           <button
             type="button"
             onClick={() => setViewMode('quality')}
-            className={`px-2 py-1.5 rounded-lg font-bold whitespace-nowrap transition-all cursor-pointer ${
+            className={`px-2 py-1.5 rounded-lg font-bold whitespace-nowrap transition-transform transition-colors cursor-pointer ${
               viewMode === 'quality' ? `${accentBg} ${accentFg} shadow` : `${textMuted} hover:text-white`
             }`}
           >
@@ -263,7 +263,7 @@ export const TrendsChartsSection: React.FC<TrendsChartsSectionProps> = React.mem
           <button
             type="button"
             onClick={() => setViewMode('circadian')}
-            className={`px-2 py-1.5 rounded-lg font-bold whitespace-nowrap transition-all cursor-pointer ${
+            className={`px-2 py-1.5 rounded-lg font-bold whitespace-nowrap transition-transform transition-colors cursor-pointer ${
               viewMode === 'circadian' ? `${accentBg} ${accentFg} shadow` : `${textMuted} hover:text-white`
             }`}
           >
@@ -273,7 +273,7 @@ export const TrendsChartsSection: React.FC<TrendsChartsSectionProps> = React.mem
             type="button"
             onClick={() => setViewMode('stages')}
             aria-label="睡眠分期比例（模型估算，非测量）"
-            className={`px-2 py-1.5 rounded-lg font-bold whitespace-nowrap transition-all cursor-pointer ${
+            className={`px-2 py-1.5 rounded-lg font-bold whitespace-nowrap transition-transform transition-colors cursor-pointer ${
               viewMode === 'stages' ? `${accentBg} ${accentFg} shadow` : `${textMuted} hover:text-white`
             }`}
           >

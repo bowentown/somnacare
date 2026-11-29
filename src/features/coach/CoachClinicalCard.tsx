@@ -310,7 +310,7 @@ export const CoachClinicalCard: React.FC<CoachClinicalCardProps> = React.memo(fu
           aria-expanded={showAssessment}
           className={`${theme.cardBg} rounded-3xl px-3.5 py-3 border ${
             showAssessment ? theme.accentBorder : theme.cardBorder
-          } text-left cursor-pointer active:scale-[0.98] transition-all shadow-md flex items-center justify-between gap-2`}
+          } text-left cursor-pointer active:scale-[0.98] transition-transform transition-colors shadow-md flex items-center justify-between gap-2`}
         >
           <div className="flex items-center gap-2.5 min-w-0">
             <div className={`w-9 h-9 shrink-0 rounded-2xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder}`}>
@@ -335,7 +335,7 @@ export const CoachClinicalCard: React.FC<CoachClinicalCardProps> = React.memo(fu
               onClick={fetchAIAnalysis}
               disabled={isLoadingAnalysis || nightCount === 0}
               title={nightCount === 0 ? '记录第一晚睡眠后再来生成评估' : undefined}
-              className={`px-3 py-1.5 rounded-xl ${theme.accentBg} ${theme.accentFg} text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed shrink-0`}
+              className={`px-3 py-1.5 rounded-xl ${theme.accentBg} ${theme.accentFg} text-xs font-bold flex items-center gap-1.5 transition-transform transition-colors cursor-pointer shadow active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed shrink-0`}
             >
               {isLoadingAnalysis ? (
                 <>

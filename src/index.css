@@ -149,6 +149,11 @@ html {
   background: #070a12; /* 冷启动与 WebView 首帧同色，消灭白屏闪现 */
   /* App 式界面禁双击缩放（连点两下不再触发整页放大），双指缩放保留 */
   touch-action: manipulation;
+  /* 彻底消灭 Android WebView 默认蓝灰点击闪块（网页套壳感首要来源） */
+  -webkit-tap-highlight-color: transparent;
+}
+*, *::before, *::after {
+  -webkit-tap-highlight-color: transparent;
 }
 
 /* OLED 纯黑主题：阴影在纯黑上发灰，改由描边分层 */
@@ -217,16 +222,65 @@ html {
   to { transform: translate3d(100%, 0, 0); }
 }
 .animate-subpage-in {
-  animation: subpage-push-in 230ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: subpage-push-in 250ms cubic-bezier(0.22, 1, 0.36, 1) both;
   will-change: transform;
   contain: layout paint style;
-  box-shadow: -12px 0 36px rgba(0, 0, 0, 0.55);
+  box-shadow: -14px 0 40px rgba(0, 0, 0, 0.58);
 }
 .animate-subpage-out {
-  animation: subpage-push-out 170ms cubic-bezier(0.32, 0.72, 0, 1) both;
+  animation: subpage-push-out 190ms cubic-bezier(0.32, 0.72, 0, 1) both;
   will-change: transform;
   contain: layout paint style;
   box-shadow: -12px 0 32px rgba(0, 0, 0, 0.45);
+}
+
+/* 开关滑块弹性阻尼（纯 GPU translate3d，零布局回流） */
+.switch-thumb {
+  transition: transform 240ms cubic-bezier(0.34, 1.45, 0.64, 1);
+}
+
+/* 底栏激活胶囊弹性过冲缓动（跟手拖拽期间通过 inline transition:none 1:1 跟随） */
+.nav-pill-spring {
+  transition: transform 320ms cubic-bezier(0.22, 1.22, 0.36, 1);
+  will-change: transform;
+}
+
+/* 中心弹窗灵动弹簧浮现（去掉吃 GPU 的 backdrop-blur，120Hz 满帧微弹） */
+@keyframes modal-spring-in {
+  0% { opacity: 0; transform: translate3d(0, 14px, 0) scale(0.94); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+.animate-modal-spring {
+  animation: modal-spring-in 240ms cubic-bezier(0.22, 1.18, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+/* 底部抽屉灵动上滑 */
+@keyframes sheet-spring-in {
+  0% { transform: translate3d(0, 100%, 0); }
+  100% { transform: translate3d(0, 0, 0); }
+}
+.animate-sheet-spring {
+  animation: sheet-spring-in 260ms cubic-bezier(0.22, 1.06, 0.36, 1) both;
+  will-change: transform;
+}
+
+/* Toast / 撤销条弹性滑入 */
+@keyframes toast-spring-in {
+  0% { opacity: 0; transform: translate3d(0, 14px, 0) scale(0.94); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+.animate-toast-spring {
+  animation: toast-spring-in 220ms cubic-bezier(0.22, 1.2, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+/* 高频列表行/入口即时按压反馈（touchstart 即时轻压，消灭粘滞感） */
+.pressable-row {
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), background-color 140ms ease;
+}
+.pressable-row:active {
+  transform: scale(0.985);
 }
 
 /* 品牌开屏三段式：水滴下落 / 涟漪扩散 / 月亮描边填充 / 极光浮现 / 文字上浮 */
@@ -289,7 +343,10 @@ html {
   .animate-cta-breathe::after,
   .animate-fadeIn,
   .animate-subpage-in,
-  .animate-subpage-out {
+  .animate-subpage-out,
+  .animate-modal-spring,
+  .animate-sheet-spring,
+  .animate-toast-spring {
     animation: none;
   }
   /* 兜底：未逐一列举的 Tailwind 内置动画与 transition 一并静止

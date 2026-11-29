@@ -509,7 +509,7 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
                     height: `${height}px`,
                     backgroundColor: micStatus === 'active' ? theme.accentHex : undefined,
                   }}
-                  className={`w-2 rounded-full transition-all duration-150 ${
+                  className={`w-2 rounded-full transition-transform transition-colors duration-150 ${
                     micStatus === 'active' ? 'opacity-70' : 'bg-slate-700/50'
                   }`}
                 />
@@ -577,7 +577,7 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
                   <button
                     key={s.type}
                     onClick={() => toggleSound(s.type)}
-                    className={`py-2 px-2.5 rounded-xl border text-xs flex flex-col items-center gap-1 transition-all ${
+                    className={`py-2 px-2.5 rounded-xl border text-xs flex flex-col items-center gap-1 transition-transform transition-colors ${
                       active
                         ? `${theme.navActiveBg} border ${theme.cardInnerBorder} ${theme.accentText}`
                         : `${theme.cardInnerBg} border ${theme.cardInnerBorder} ${theme.textSecondary} hover:opacity-80`
@@ -618,7 +618,7 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
                 <button
                   key={item.key}
                   onClick={() => setSelectedMood(item.key)}
-                  className={`p-2.5 rounded-xl border flex flex-col items-center gap-1 text-xs transition-all ${
+                  className={`p-2.5 rounded-xl border flex flex-col items-center gap-1 text-xs transition-transform transition-colors ${
                     selectedMood === item.key
                       ? `${theme.navActiveBg} border ${theme.cardInnerBorder} ${theme.accentText}`
                       : `${theme.cardInnerBg} border ${theme.cardInnerBorder} ${theme.textMuted} hover:opacity-80`
@@ -681,7 +681,7 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
                     type="button"
                     onClick={() => setSelectedHabits((prev) => prev.includes(h.id) ? prev.filter((x) => x !== h.id) : [...prev, h.id])}
                     style={on ? { backgroundColor: `${theme.accentHex}26`, borderColor: theme.accentHex } : undefined}
-                    className={`px-2.5 py-1 rounded-full text-[10px] font-bold border transition-all cursor-pointer active:scale-95 ${on ? `${theme.accentText} border` : `${theme.textSecondary} ${theme.cardBg} border-slate-600`}`}
+                    className={`px-2.5 py-1 rounded-full text-[10px] font-bold border transition-transform transition-colors cursor-pointer active:scale-95 ${on ? `${theme.accentText} border` : `${theme.textSecondary} ${theme.cardBg} border-slate-600`}`}
                   >
                     {h.label}
                   </button>
@@ -705,7 +705,7 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
           {/* Confirm & Save Button */}
           <button
             onClick={handleFinishSleep}
-            className={`w-full py-3.5 px-4 rounded-xl ${theme.accentBg} ${theme.accentFg} font-medium text-sm shadow-lg flex items-center justify-center gap-2 active:scale-[0.98] transition-all`}
+            className={`w-full py-3.5 px-4 rounded-xl ${theme.accentBg} ${theme.accentFg} font-medium text-sm shadow-lg flex items-center justify-center gap-2 active:scale-[0.98] transition-transform transition-colors`}
           >
             <Check className="w-4 h-4" />
             <span>生成睡眠质量分析报告</span>
@@ -718,7 +718,7 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
         <div className="relative z-10 pt-4 flex flex-col gap-2.5 max-w-xs mx-auto w-full">
           <button
             onClick={() => setIsWakingUp(true)}
-            className={`w-full py-3.5 px-4 rounded-2xl ${theme.accentBg} ${theme.accentFg} font-semibold text-sm shadow-xl flex items-center justify-center gap-2 active:scale-[0.98] transition-all`}
+            className={`w-full py-3.5 px-4 rounded-2xl ${theme.accentBg} ${theme.accentFg} font-semibold text-sm shadow-xl flex items-center justify-center gap-2 active:scale-[0.98] transition-transform transition-colors`}
           >
             <Sparkles className="w-4 h-4 opacity-80" />
             <span>我醒了 · 结束睡眠</span>

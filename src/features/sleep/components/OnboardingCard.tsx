@@ -44,10 +44,10 @@ export const OnboardingCard: React.FC<OnboardingCardProps> = ({ theme, allowAuto
     <div
       ref={a11y.ref}
       {...a11y.dialogProps}
-      className="fixed inset-0 z-[150] bg-black/90 backdrop-blur-md flex items-end sm:items-center justify-center p-4 overflow-y-auto"
+      className="fixed inset-0 z-[150] bg-black/88 animate-fadeIn flex items-end sm:items-center justify-center p-4 overflow-y-auto"
     >
       <div
-        className={`w-full max-w-sm ${theme.cardBg} border-2 ${theme.accentBorder} rounded-3xl p-6 shadow-2xl space-y-5 my-auto`}
+        className={`w-full max-w-sm ${theme.cardBg} border-2 ${theme.accentBorder} rounded-3xl p-6 shadow-2xl space-y-5 my-auto animate-modal-spring`}
       >
         {/* 步骤指示：两枚小圆点（无第二屏时只显示一枚） */}
         <div className="flex items-center gap-1.5" aria-hidden>

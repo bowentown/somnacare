@@ -34,9 +34,9 @@ export const CoachSessionDrawer: React.FC<CoachSessionDrawerProps> = React.memo(
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-[120] bg-black/85 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-[120] bg-black/82 animate-fadeIn flex items-end sm:items-center justify-center p-0 sm:p-4"
     >
-      <div className={`w-full max-w-md ${theme.cardBg} border-2 ${theme.accentBorder} rounded-t-3xl sm:rounded-3xl shadow-2xl max-h-[80vh] flex flex-col overflow-hidden`}>
+      <div className={`w-full max-w-md ${theme.cardBg} border-2 ${theme.accentBorder} rounded-t-3xl sm:rounded-3xl shadow-2xl max-h-[80vh] flex flex-col overflow-hidden animate-sheet-spring`}>
         <div className="flex items-center justify-between px-5 pt-4 pb-3 border-b border-slate-700/50 shrink-0">
           <div className="flex items-center gap-2">
             <MessageSquare className={`w-4 h-4 ${theme.accentText}`} />

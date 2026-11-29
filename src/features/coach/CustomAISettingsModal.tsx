@@ -252,9 +252,9 @@ export const CustomAISettingsModal: React.FC<CustomAISettingsModalProps> = ({
     <div
       ref={a11yRef}
       {...dialogProps}
-      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/95 overflow-y-auto"
+      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/88 animate-fadeIn overflow-y-auto"
     >
-      <div className={`${theme.cardBg} border border-slate-700 rounded-3xl w-full max-w-md p-5 text-white shadow-2xl relative my-auto max-h-[92vh] overflow-y-auto no-scrollbar`}>
+      <div className={`${theme.cardBg} border border-slate-700 rounded-3xl w-full max-w-md p-5 text-white shadow-2xl relative my-auto max-h-[92vh] overflow-y-auto no-scrollbar animate-modal-spring`}>
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-slate-700/60">
           <div className="flex items-center gap-2">
@@ -284,7 +284,7 @@ export const CustomAISettingsModal: React.FC<CustomAISettingsModalProps> = ({
                 setQueryError(null);
                 setSaveError(null);
               }}
-              className={`py-2 px-1 rounded-xl border text-center font-bold transition-all cursor-pointer ${
+              className={`py-2 px-1 rounded-xl border text-center font-bold transition-transform transition-colors cursor-pointer ${
                 provider === 'deepseek'
                   ? `${theme.accentBg.split(' ')[0]} border-white ${theme.accentFg}`
                   : `${theme.cardInnerBg} border-slate-700 text-slate-300`
@@ -303,7 +303,7 @@ export const CustomAISettingsModal: React.FC<CustomAISettingsModalProps> = ({
                 setQueryError(null);
                 setSaveError(null);
               }}
-              className={`py-2 px-1 rounded-xl border text-center font-bold transition-all cursor-pointer ${
+              className={`py-2 px-1 rounded-xl border text-center font-bold transition-transform transition-colors cursor-pointer ${
                 provider === 'local_rules'
                   ? `${theme.accentBg.split(' ')[0]} border-white ${theme.accentFg}`
                   : `${theme.cardInnerBg} border-slate-700 text-slate-300`
@@ -322,7 +322,7 @@ export const CustomAISettingsModal: React.FC<CustomAISettingsModalProps> = ({
                 setQueryError(null);
                 setSaveError(null);
               }}
-              className={`py-2 px-1 rounded-xl border text-center font-bold transition-all cursor-pointer ${
+              className={`py-2 px-1 rounded-xl border text-center font-bold transition-transform transition-colors cursor-pointer ${
                 provider === 'custom_openai'
                   ? `${theme.accentBg.split(' ')[0]} border-white ${theme.accentFg}`
                   : `${theme.cardInnerBg} border-slate-700 text-slate-300`
@@ -394,7 +394,7 @@ export const CustomAISettingsModal: React.FC<CustomAISettingsModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setDeepseekModel('deepseek-flash')}
-                    className={`py-1.5 px-2 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                    className={`py-1.5 px-2 rounded-xl border text-xs font-bold transition-transform transition-colors cursor-pointer ${
                       deepseekModel === 'deepseek-flash'
                         ? `${theme.accentBg.split(' ')[0]} border-white ${theme.accentFg}`
                         : 'bg-[#0a0f1d] border-slate-700 text-slate-300'
@@ -406,7 +406,7 @@ export const CustomAISettingsModal: React.FC<CustomAISettingsModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setDeepseekModel('deepseek-pro')}
-                    className={`py-1.5 px-2 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                    className={`py-1.5 px-2 rounded-xl border text-xs font-bold transition-transform transition-colors cursor-pointer ${
                       deepseekModel === 'deepseek-pro'
                         ? `${theme.accentBg.split(' ')[0]} border-white ${theme.accentFg}`
                         : 'bg-[#0a0f1d] border-slate-700 text-slate-300'

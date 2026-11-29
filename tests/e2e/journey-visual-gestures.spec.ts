@@ -208,6 +208,45 @@ test('旅程26 池塘逐帧动画：pond-live 下画布持续变化', async ({ p
   const fRes1 = await page.evaluate(() => (window as any).__pondFrames ?? 0);
   expect(fRes1 - fRes0).toBeGreaterThanOrEqual(8);
 
+  // v1.45.0 回归锁：二级子页支持单手内容区向右 1:1 跟手拖拽返回 + 外观页触感开关持久化
+  await page.getByRole('button', { name: /睡前仪式/ }).first().click();
+  await expect(page.getByRole('region', { name: '睡前仪式' })).toBeVisible();
+  const vp = page.viewportSize()!;
+  await page.evaluate(
+    ({ y, startX, endX }) => {
+      const host = document.querySelector('[data-subpage-phase="in"]');
+      if (!host) throw new Error('missing subpage host');
+      const fire = (type: string, x: number) =>
+        host.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            pointerId: 77,
+            pointerType: 'touch',
+            isPrimary: true,
+            clientX: x,
+            clientY: y,
+          }),
+        );
+      fire('pointerdown', startX);
+      for (let i = 1; i <= 8; i++) {
+        fire('pointermove', startX + ((endX - startX) * i) / 8);
+      }
+      fire('pointerup', endX);
+    },
+    { y: Math.round(vp.height * 0.55), startX: Math.round(vp.width * 0.2), endX: Math.round(vp.width * 0.72) },
+  );
+  await expect(page.getByRole('region', { name: '睡前仪式' })).toHaveCount(0);
+  await expect(page.getByRole('navigation', { name: '主标签栏' })).toBeVisible();
+
+  await nav.getByRole('button', { name: '偏好' }).click();
+  await page.getByRole('button', { name: /界面主题/ }).click();
+  const hapticBtn = page.getByRole('button', { name: '触感反馈（线性马达）' });
+  await expect(hapticBtn).toHaveAttribute('aria-pressed', 'true');
+  await hapticBtn.click();
+  await expect(hapticBtn).toHaveAttribute('aria-pressed', 'false');
+  await page.getByRole('button', { name: '返回' }).click();
+
   expect(errors).toEqual([]);
 });
 

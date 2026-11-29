@@ -145,6 +145,8 @@ export interface UserProfile {
   sleepRecordMode?: 'manual' | 'auto';
   /** 环境光（第 57 轮）：按本地时段给页面叠一层极淡色温，默认开启 */
   ambientLightEnabled?: boolean;
+  /** 原生线性马达触感反馈（v1.45.0）：默认开启，可在外观与主题随时关闭 */
+  hapticsEnabled?: boolean;
   aiConfig?: CustomAIConfig;
 }
 

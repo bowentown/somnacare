@@ -105,7 +105,7 @@ export const EyeCareScheduleSubpage: React.FC = () => {
               }`}
             >
               <span
-                className="absolute top-0.5 w-4 h-4 bg-white rounded-full shadow transition-all"
+                className="absolute top-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform transition-colors"
                 style={{ left: cfg.auto ? '22px' : '2px' }}
               />
             </span>

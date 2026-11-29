@@ -81,7 +81,7 @@ export const TravelCodexModal: React.FC<Props> = ({ onClose }) => {
       style={{ backgroundColor: '#020617' }}
     >
       {/* 顶栏 */}
-      <div className="shrink-0 flex items-center justify-between px-4 pt-3 pb-2.5 border-b border-slate-800/80 bg-slate-950/80 backdrop-blur-md">
+      <div className="shrink-0 flex items-center justify-between px-4 pt-3 pb-2.5 border-b border-slate-800/80 bg-slate-950/95">
         <div className="flex items-center gap-2.5">
           <div
             className="w-9 h-9 rounded-xl flex items-center justify-center shadow-md"
@@ -283,11 +283,11 @@ export const TravelCodexModal: React.FC<Props> = ({ onClose }) => {
         <div
           ref={detailA11y.ref}
           {...detailA11y.dialogProps}
-          className="fixed inset-0 z-[100] bg-black/85 backdrop-blur-md flex flex-col items-center justify-center p-4 animate-fadeIn"
+          className="fixed inset-0 z-[100] bg-black/88 flex flex-col items-center justify-center p-4 animate-fadeIn"
         >
           {/* 灯箱背景：点暗色区域关闭（内容层阻断冒泡） */}
           <div aria-hidden onClick={() => setSelectedCard(null)} className="absolute inset-0" />
-          <div className="relative w-full max-w-xs space-y-4">
+          <div className="relative w-full max-w-xs space-y-4 animate-modal-spring">
             <div className="flex items-center justify-between text-white">
               <div className="flex items-center gap-1.5 text-xs font-bold text-[#7dd3fc]">
                 <span>🏮</span>

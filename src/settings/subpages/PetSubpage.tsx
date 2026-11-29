@@ -241,7 +241,7 @@ export const PetSubpage: React.FC = () => {
                   key={s}
                   type="button"
                   onClick={() => handlePetSkinChange(s)}
-                  className={`px-3 py-1.5 rounded-full text-[10px] font-bold border transition-all cursor-pointer active:scale-95 ${
+                  className={`px-3 py-1.5 rounded-full text-[10px] font-bold border transition-transform transition-colors cursor-pointer active:scale-95 ${
                     petSkin === s
                       ? `${theme.accentText} border ${theme.accentBorder}`
                       : 'bg-slate-800 border-slate-600 text-slate-400'
@@ -331,7 +331,7 @@ export const PetSubpage: React.FC = () => {
                       type="button"
                       aria-pressed={active}
                       onClick={() => updateStimulusGuard({ thresholdMin: min })}
-                      className={`py-2 rounded-xl text-xs font-bold border cursor-pointer active:scale-95 transition-all ${
+                      className={`py-2 rounded-xl text-xs font-bold border cursor-pointer active:scale-95 transition-transform transition-colors ${
                         active
                           ? `${theme.accentText} border ${theme.accentBorder}`
                           : 'bg-slate-800 border-slate-600 text-slate-400'
@@ -361,7 +361,7 @@ export const PetSubpage: React.FC = () => {
                       type="button"
                       aria-pressed={selected}
                       onClick={() => toggleStimulusPkg(app.pkg)}
-                      className={`px-3 py-1.5 rounded-full text-[11px] font-bold border cursor-pointer active:scale-95 transition-all ${
+                      className={`px-3 py-1.5 rounded-full text-[11px] font-bold border cursor-pointer active:scale-95 transition-transform transition-colors ${
                         selected
                           ? `${theme.accentText} border ${theme.accentBorder}`
                           : 'bg-slate-800/80 border-slate-600 text-slate-400'
@@ -381,7 +381,7 @@ export const PetSubpage: React.FC = () => {
                       aria-pressed={true}
                       aria-label={`移除深夜提醒应用 ${displayName}`}
                       onClick={() => toggleStimulusPkg(pkg)}
-                      className={`px-3 py-1.5 rounded-full text-[11px] font-bold border cursor-pointer active:scale-95 transition-all flex items-center gap-1 ${theme.accentText} ${theme.accentBorder}`}
+                      className={`px-3 py-1.5 rounded-full text-[11px] font-bold border cursor-pointer active:scale-95 transition-transform transition-colors flex items-center gap-1 ${theme.accentText} ${theme.accentBorder}`}
                       style={{ background: `${theme.accentHex}16` }}
                     >
                       <span>{displayName}</span>
@@ -450,7 +450,7 @@ export const PetSubpage: React.FC = () => {
                                   <button
                                     type="button"
                                     onClick={() => toggleStimulusPkg(app.pkg)}
-                                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border shrink-0 cursor-pointer active:scale-95 transition-all ${
+                                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border shrink-0 cursor-pointer active:scale-95 transition-transform transition-colors ${
                                       selected
                                         ? `${theme.accentText} ${theme.accentBorder}`
                                         : 'bg-slate-800 border-slate-600 text-slate-300'

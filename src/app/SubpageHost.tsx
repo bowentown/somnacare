@@ -1,8 +1,11 @@
 import React, { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { getCurrentTheme, useProfileStore } from '../shared/store/profileStore';
-import { useUIStore, type SubpageEntry, type SubpageId } from '../shared/store/uiStore';
+import { popSubpage, useUIStore, type SubpageEntry, type SubpageId } from '../shared/store/uiStore';
 import type { NavTab } from '../shared/ui/BottomNavBar';
 import { MOTION } from '../shared/utils/motionTokens';
+import { setGestureLive } from '../shared/utils/gestureGate';
+import { hapticThreshold, tapTick } from '../shared/utils/haptics';
+import { setMainStageParallax } from '../shared/utils/subpageParallax';
 import { PaneErrorBoundary } from '../shared/ui/PaneErrorBoundary';
 
 // 统一子页模块加载器：lazy() 与按 Tab 空闲预热共用同一份 import，零首屏包体增长且点开 0ms 就绪
@@ -86,7 +89,23 @@ const EyeCareHealthSubpage = lazy(() =>
   SUBPAGE_LOADERS['eyecare/health']().then((m) => ({ default: m.EyeCareHealthSubpage })),
 );
 
-const EXIT_FALLBACK_MS = 210;
+const EXIT_FALLBACK_MS = 230;
+const SWIPE_START_PX = 8;
+const SWIPE_DIR_BIAS = 1.25;
+const DISMISS_RATIO = 0.28;
+const DISMISS_FLICK_V = 0.35; // px/ms
+const VEL_WINDOW_MS = 90;
+
+interface SwipeBackState {
+  id: number;
+  x0: number;
+  y0: number;
+  w: number;
+  locked: 'h' | 'y' | null;
+  lastDx: number;
+  crossedThreshold: boolean;
+  samples: { t: number; x: number }[];
+}
 
 function prefersReducedMotion(): boolean {
   try {
@@ -97,11 +116,11 @@ function prefersReducedMotion(): boolean {
 }
 
 /**
- * 全局二级子页宿主（v1.44.1 顺滑推入与零闪帧重构）：
- * - 统一持有唯一的不透明 fixed inset-0 z-[60] GPU 推入/退场容器，彻底消除
- *   「骨架屏 1 帧 → opacity:0 透底闪回主界面 → 淡入」的三连闪；
- * - 停留在某个 Tab 时在空闲窗口静默预热其二级子页 chunk，首次点击即 0ms 就绪；
- * - 退场首帧立即置 aria-hidden + pointer-events-none，丝滑右滑退出且零阻挡后续操作。
+ * 全局二级子页宿主（v1.45.0 旗舰 120Hz 视差物理推入 + 单手 1:1 右滑跟手返回）：
+ * - 推入时底层主舞台同步左退 -16% 并叠加柔和暗幕，形成原生景深层次；
+ * - 内容区任意位置单手向右拖动可 1:1 拖回（自动避让滑杆/输入框/图表/横向滚动），
+ *   过阈值即触发线性马达轻震、松手按距离与速度惯性退出或弹性回弹；
+ * - 停留在某个 Tab 时在空闲窗口预热下属二级子页 chunk，首次点击 0ms 就绪零闪帧。
  */
 export const SubpageHost: React.FC = () => {
   const activeTab = useUIStore((s) => s.activeTab);
@@ -111,8 +130,14 @@ export const SubpageHost: React.FC = () => {
   const theme = getCurrentTheme(userProfile);
 
   const [rendered, setRendered] = useState<SubpageEntry | null>(top);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const scrimRef = useRef<HTMLDivElement>(null);
   const exitTimerRef = useRef<number | null>(null);
   const prevTabRef = useRef<NavTab>(activeTab);
+  const prevTopIdRef = useRef<SubpageId | null>(top?.id ?? null);
+  const interactiveExitRef = useRef(false);
+  const lastSwipeAtRef = useRef(-Infinity);
+  const dragRef = useRef<SwipeBackState | null>(null);
 
   // 退场期间若用户立刻切去别的底栏 Tab，直接收尾旧子页，避免旧页从新 Tab 上划过
   useLayoutEffect(() => {
@@ -123,12 +148,14 @@ export const SubpageHost: React.FC = () => {
           window.clearTimeout(exitTimerRef.current);
           exitTimerRef.current = null;
         }
+        interactiveExitRef.current = false;
+        setMainStageParallax(1, false);
         setRendered(null);
       }
     }
   }, [activeTab, top, rendered]);
 
-  // 开屏结束后的空闲窗口预热当前分区下属的二级子页 chunk（不阻塞首屏、不增大主包）
+  // 空闲窗口预热当前分区下属的二级子页 chunk（仅首屏 today 避让开屏动画窗口）
   useEffect(() => {
     const ric = (window as unknown as {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
@@ -145,7 +172,6 @@ export const SubpageHost: React.FC = () => {
       return () => window.clearTimeout(id);
     };
 
-    // 仅首屏 today 避让开屏动画窗口；用户已主动切换到其他分区时立即在空闲帧预热，点开 0ms 就绪
     const waitMs =
       activeTab === 'today' ? Math.max(0, MOTION.splashMinMs + MOTION.splashFadeMs - performance.now()) : 0;
     let cancelInner: (() => void) | null = null;
@@ -163,7 +189,7 @@ export const SubpageHost: React.FC = () => {
     };
   }, [activeTab]);
 
-  // 同步管理推入与退场生命周期（useLayoutEffect 避免额外 1 帧空拍）
+  // 同步管理推入、底层视差与退场生命周期
   useLayoutEffect(() => {
     if (exitTimerRef.current !== null) {
       window.clearTimeout(exitTimerRef.current);
@@ -171,22 +197,205 @@ export const SubpageHost: React.FC = () => {
     }
 
     if (top) {
+      const isFreshPush = prevTopIdRef.current !== top.id;
+      prevTopIdRef.current = top.id;
+      interactiveExitRef.current = false;
       setRendered(top);
+      // 清除之前手势可能留下的内联样式，交还给推入关键帧
+      if (containerRef.current) {
+        containerRef.current.style.transition = '';
+        containerRef.current.style.transform = '';
+      }
+      if (scrimRef.current) {
+        scrimRef.current.style.transition = 'opacity 250ms cubic-bezier(0.22, 1, 0.36, 1)';
+        scrimRef.current.style.opacity = '1';
+      }
+      setMainStageParallax(0, true, 250);
+      if (isFreshPush) tapTick(5);
       return;
     }
 
-    if (!rendered) return;
+    prevTopIdRef.current = null;
+    if (!rendered) {
+      setMainStageParallax(1, false);
+      return;
+    }
 
     if (prefersReducedMotion()) {
+      interactiveExitRef.current = false;
+      setMainStageParallax(1, false);
       setRendered(null);
       return;
+    }
+
+    // 非手势触发的退场（点击返回键 / Escape / 系统返回键）：同步驱动主舞台回弹与暗幕淡出
+    if (!interactiveExitRef.current) {
+      setMainStageParallax(1, true, 190);
+      if (scrimRef.current) {
+        scrimRef.current.style.transition = 'opacity 190ms cubic-bezier(0.32, 0.72, 0, 1)';
+        scrimRef.current.style.opacity = '0';
+      }
     }
 
     exitTimerRef.current = window.setTimeout(() => {
       exitTimerRef.current = null;
+      interactiveExitRef.current = false;
+      setMainStageParallax(1, false);
       setRendered(null);
     }, EXIT_FALLBACK_MS);
   }, [top, rendered]);
+
+  // 单手内容区 1:1 右滑跟手返回手势（自动避让滑杆/输入框/图表/横向滚动条）
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || !top) return;
+
+    const releaseGestureGate = () => {
+      setGestureLive(false);
+      document.documentElement.classList.remove('gesture-live');
+    };
+
+    const onDown = (e: PointerEvent) => {
+      if (e.pointerType === 'mouse' && (e.button !== 0 || !e.isPrimary)) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.('input, textarea, select, [data-no-subpage-swipe], [data-native-hscroll], .recharts-wrapper')) {
+        return;
+      }
+      const w = el.clientWidth || window.innerWidth || 360;
+      dragRef.current = {
+        id: e.pointerId,
+        x0: e.clientX,
+        y0: e.clientY,
+        w,
+        locked: null,
+        lastDx: 0,
+        crossedThreshold: false,
+        samples: [{ t: performance.now(), x: e.clientX }],
+      };
+    };
+
+    const onMove = (e: PointerEvent) => {
+      const d = dragRef.current;
+      if (!d || d.id !== e.pointerId) return;
+      const dx = e.clientX - d.x0;
+      const dy = e.clientY - d.y0;
+
+      if (!d.locked) {
+        if (Math.abs(dx) < SWIPE_START_PX && Math.abs(dy) < SWIPE_START_PX) return;
+        // 只锁定明确向右的滑动，向左或纵向滚动完全不干预
+        if (dx <= 0 || dx < Math.abs(dy) * SWIPE_DIR_BIAS) {
+          d.locked = 'y';
+          return;
+        }
+        d.locked = 'h';
+        setGestureLive(true);
+        document.documentElement.classList.add('gesture-live');
+        el.style.animation = 'none';
+      }
+      if (d.locked === 'y') return;
+
+      if (e.cancelable) e.preventDefault();
+
+      const offset = Math.max(0, dx);
+      d.lastDx = offset;
+      const progress = Math.min(1, offset / d.w);
+
+      // 1:1 同步驱动子页、底层主舞台视差与柔和暗幕（全程零 React 重渲染）
+      el.style.transition = 'none';
+      el.style.transform = `translate3d(${offset.toFixed(1)}px, 0, 0)`;
+      setMainStageParallax(progress, false);
+      if (scrimRef.current) {
+        scrimRef.current.style.transition = 'none';
+        scrimRef.current.style.opacity = String(Math.max(0, 1 - progress).toFixed(3));
+      }
+
+      // 跨过退出阈值时触发一次清脆线性马达提示
+      if (progress >= DISMISS_RATIO && !d.crossedThreshold) {
+        d.crossedThreshold = true;
+        hapticThreshold();
+      } else if (progress < DISMISS_RATIO - 0.06 && d.crossedThreshold) {
+        d.crossedThreshold = false;
+      }
+
+      d.samples.push({ t: performance.now(), x: e.clientX });
+      if (d.samples.length > 10) d.samples.shift();
+    };
+
+    const swallowClick = (e: MouseEvent) => {
+      if (performance.now() - lastSwipeAtRef.current > 320) return;
+      e.stopPropagation();
+      e.preventDefault();
+    };
+
+    const finish = (e: PointerEvent) => {
+      const d = dragRef.current;
+      if (!d || d.id !== e.pointerId) return;
+      dragRef.current = null;
+      releaseGestureGate();
+      if (d.locked !== 'h') return;
+
+      if (d.lastDx > 12) {
+        lastSwipeAtRef.current = performance.now();
+      }
+
+      const now = performance.now();
+      const recent = d.samples.filter((s) => now - s.t <= VEL_WINDOW_MS);
+      let v = 0;
+      if (recent.length >= 2) {
+        const a = recent[0];
+        const b = recent[recent.length - 1];
+        const dt = b.t - a.t;
+        if (dt > 0) v = (b.x - a.x) / dt;
+      }
+
+      const progress = Math.min(1, d.lastDx / d.w);
+      const shouldDismiss = progress >= DISMISS_RATIO || v >= DISMISS_FLICK_V;
+
+      if (shouldDismiss) {
+        if (!d.crossedThreshold) hapticThreshold();
+        const remainRatio = Math.max(0.15, 1 - progress);
+        const ms = Math.round(Math.max(120, Math.min(200, remainRatio * 220 - Math.max(0, v) * 45)));
+        interactiveExitRef.current = true;
+        el.style.animation = 'none';
+        el.style.transition = `transform ${ms}ms cubic-bezier(0.22, 1, 0.36, 1)`;
+        el.style.transform = 'translate3d(100%, 0, 0)';
+        setMainStageParallax(1, true, ms);
+        if (scrimRef.current) {
+          scrimRef.current.style.transition = `opacity ${ms}ms ease-out`;
+          scrimRef.current.style.opacity = '0';
+        }
+        popSubpage();
+      } else {
+        // 未过阈值：弹性滑回原位，底层主舞台与暗幕同步复原
+        el.style.transition = 'transform 220ms cubic-bezier(0.22, 1.08, 0.36, 1)';
+        el.style.transform = 'translate3d(0, 0, 0)';
+        setMainStageParallax(0, true, 220);
+        if (scrimRef.current) {
+          scrimRef.current.style.transition = 'opacity 220ms ease-out';
+          scrimRef.current.style.opacity = '1';
+        }
+      }
+    };
+
+    window.addEventListener('click', swallowClick, { capture: true });
+    el.addEventListener('pointerdown', onDown);
+    el.addEventListener('pointermove', onMove, { passive: false });
+    el.addEventListener('pointerup', finish);
+    el.addEventListener('pointercancel', finish);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+    return () => {
+      window.removeEventListener('click', swallowClick, { capture: true });
+      el.removeEventListener('pointerdown', onDown);
+      el.removeEventListener('pointermove', onMove);
+      el.removeEventListener('pointerup', finish);
+      el.removeEventListener('pointercancel', finish);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      dragRef.current = null;
+      releaseGestureGate();
+    };
+  }, [top]);
 
   useEffect(() => {
     return () => {
@@ -194,6 +403,7 @@ export const SubpageHost: React.FC = () => {
         window.clearTimeout(exitTimerRef.current);
         exitTimerRef.current = null;
       }
+      setMainStageParallax(1, false);
     };
   }, []);
 
@@ -203,46 +413,74 @@ export const SubpageHost: React.FC = () => {
   const isClosing = !top;
 
   return (
-    <div
-      key={displayEntry.id}
-      data-no-swipe
-      data-subpage-phase={isClosing ? 'out' : 'in'}
-      aria-hidden={isClosing || undefined}
-      onAnimationEnd={(e) => {
-        if (!isClosing || e.target !== e.currentTarget || e.animationName !== 'subpage-push-out') return;
-        if (exitTimerRef.current !== null) {
-          window.clearTimeout(exitTimerRef.current);
-          exitTimerRef.current = null;
-        }
-        setRendered(null);
-      }}
-      className={`fixed inset-0 z-[60] ${theme.pageBg} ${theme.textPrimary} flex flex-col overflow-hidden ${
-        isClosing ? 'animate-subpage-out pointer-events-none' : 'animate-subpage-in'
-      }`}
-    >
-      <PaneErrorBoundary label={displayEntry.id}>
-        <Suspense fallback={<DelayedSubpageFallback />}>
-          {displayEntry.id === 'settings/appearance' && <AppearanceSubpage />}
-          {displayEntry.id === 'settings/schedule' && <ScheduleSubpage />}
-          {displayEntry.id === 'settings/pet' && <PetSubpage />}
-          {displayEntry.id === 'settings/widgets' && <WidgetsSubpage />}
-          {displayEntry.id === 'settings/data' && (
-            <DataSubpage
-              autoCheck={
-                typeof displayEntry.params?.autoCheck === 'number' ? displayEntry.params.autoCheck : undefined
-              }
-            />
-          )}
-          {displayEntry.id === 'settings/extensions' && <AdSkipSubpage />}
-          {displayEntry.id === 'intervention/wind-down' && <WindDownSubpage />}
-          {displayEntry.id === 'trends/history' && <TrendsHistorySubpage />}
-          {displayEntry.id === 'trends/calendar' && <TrendsCalendarSubpage />}
-          {displayEntry.id === 'trends/usage' && <TrendsUsageSubpage />}
-          {displayEntry.id === 'eyecare/schedule' && <EyeCareScheduleSubpage />}
-          {displayEntry.id === 'eyecare/health' && <EyeCareHealthSubpage />}
-        </Suspense>
-      </PaneErrorBoundary>
-    </div>
+    <>
+      {/* 景深柔和暗幕：随推入/拖拽 1:1 实时过渡（零 backdrop-blur，锁 120Hz） */}
+      <div
+        ref={scrimRef}
+        aria-hidden="true"
+        className={`fixed inset-0 z-[59] bg-black/35 pointer-events-none ${isClosing ? '' : 'animate-fadeIn'}`}
+        style={{ opacity: isClosing ? 0 : 1 }}
+      />
+      <div
+        ref={containerRef}
+        key={displayEntry.id}
+        data-no-swipe
+        data-subpage-phase={isClosing ? 'out' : 'in'}
+        aria-hidden={isClosing || undefined}
+        onAnimationEnd={(e) => {
+          if (!isClosing || e.target !== e.currentTarget || e.animationName !== 'subpage-push-out') return;
+          if (exitTimerRef.current !== null) {
+            window.clearTimeout(exitTimerRef.current);
+            exitTimerRef.current = null;
+          }
+          interactiveExitRef.current = false;
+          setMainStageParallax(1, false);
+          setRendered(null);
+        }}
+        onTransitionEnd={(e) => {
+          if (!isClosing || !interactiveExitRef.current || e.target !== e.currentTarget || e.propertyName !== 'transform') {
+            return;
+          }
+          if (exitTimerRef.current !== null) {
+            window.clearTimeout(exitTimerRef.current);
+            exitTimerRef.current = null;
+          }
+          interactiveExitRef.current = false;
+          setMainStageParallax(1, false);
+          setRendered(null);
+        }}
+        className={`fixed inset-0 z-[60] ${theme.pageBg} ${theme.textPrimary} flex flex-col overflow-hidden ${
+          isClosing
+            ? interactiveExitRef.current
+              ? 'pointer-events-none'
+              : 'animate-subpage-out pointer-events-none'
+            : 'animate-subpage-in'
+        }`}
+      >
+        <PaneErrorBoundary label={displayEntry.id}>
+          <Suspense fallback={<DelayedSubpageFallback />}>
+            {displayEntry.id === 'settings/appearance' && <AppearanceSubpage />}
+            {displayEntry.id === 'settings/schedule' && <ScheduleSubpage />}
+            {displayEntry.id === 'settings/pet' && <PetSubpage />}
+            {displayEntry.id === 'settings/widgets' && <WidgetsSubpage />}
+            {displayEntry.id === 'settings/data' && (
+              <DataSubpage
+                autoCheck={
+                  typeof displayEntry.params?.autoCheck === 'number' ? displayEntry.params.autoCheck : undefined
+                }
+              />
+            )}
+            {displayEntry.id === 'settings/extensions' && <AdSkipSubpage />}
+            {displayEntry.id === 'intervention/wind-down' && <WindDownSubpage />}
+            {displayEntry.id === 'trends/history' && <TrendsHistorySubpage />}
+            {displayEntry.id === 'trends/calendar' && <TrendsCalendarSubpage />}
+            {displayEntry.id === 'trends/usage' && <TrendsUsageSubpage />}
+            {displayEntry.id === 'eyecare/schedule' && <EyeCareScheduleSubpage />}
+            {displayEntry.id === 'eyecare/health' && <EyeCareHealthSubpage />}
+          </Suspense>
+        </PaneErrorBoundary>
+      </div>
+    </>
   );
 };
 

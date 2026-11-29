@@ -97,4 +97,24 @@ public class SleepCoreAlarmLogicTest {
         assertEquals("stale", AppUpdateManager.classifyVerifyOutcome(true, true));
         assertEquals("failed", AppUpdateManager.classifyVerifyOutcome(false, false));
     }
+
+    @Test
+    public void resolveHapticConstant_mapsSemanticStylesAcrossSdkLevels() {
+        assertEquals(android.view.HapticFeedbackConstants.CLOCK_TICK,
+                SleepCorePlugin.resolveHapticConstant("tick", 34));
+        assertEquals(android.view.HapticFeedbackConstants.CLOCK_TICK,
+                SleepCorePlugin.resolveHapticConstant("unknown", 34));
+        assertEquals(android.view.HapticFeedbackConstants.CONTEXT_CLICK,
+                SleepCorePlugin.resolveHapticConstant("click", 34));
+        assertEquals(android.view.HapticFeedbackConstants.CONFIRM,
+                SleepCorePlugin.resolveHapticConstant("confirm", 30));
+        assertEquals(android.view.HapticFeedbackConstants.CONTEXT_CLICK,
+                SleepCorePlugin.resolveHapticConstant("confirm", 29));
+        assertEquals(android.view.HapticFeedbackConstants.REJECT,
+                SleepCorePlugin.resolveHapticConstant("reject", 30));
+        assertEquals(android.view.HapticFeedbackConstants.LONG_PRESS,
+                SleepCorePlugin.resolveHapticConstant("reject", 29));
+        assertEquals(android.view.HapticFeedbackConstants.VIRTUAL_KEY,
+                SleepCorePlugin.resolveHapticConstant("heavy", 34));
+    }
 }

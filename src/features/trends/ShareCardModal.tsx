@@ -111,7 +111,7 @@ export const ShareCardModal: React.FC<Props> = ({ open, onClose, records, theme 
     >
       <span className={`relative w-10 h-5 rounded-full transition-colors ${on ? 'bg-sky-500' : 'bg-slate-600'}`}>
         <span
-          className="absolute top-0.5 w-4 h-4 bg-white rounded-full shadow transition-all"
+          className="absolute top-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform transition-colors"
           style={{ left: on ? '22px' : '2px' }}
         />
       </span>
@@ -123,10 +123,10 @@ export const ShareCardModal: React.FC<Props> = ({ open, onClose, records, theme 
     <div
       ref={modalA11y.ref}
       {...modalA11y.dialogProps}
-      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/90 backdrop-blur-md animate-fadeIn"
+      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/90 animate-fadeIn"
       style={{ backgroundColor: 'rgba(2, 6, 23, 0.92)' }}
     >
-      <div className="w-full max-w-sm bg-gradient-to-b from-[#0f172a] to-[#020617] border border-[#1e293b] rounded-3xl p-5 shadow-2xl space-y-4 max-h-[92dvh] overflow-y-auto no-scrollbar">
+      <div className="w-full max-w-sm bg-gradient-to-b from-[#0f172a] to-[#020617] border border-[#1e293b] rounded-3xl p-5 shadow-2xl space-y-4 max-h-[92dvh] overflow-y-auto no-scrollbar animate-modal-spring">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5">
             <Share2 className={`w-4 h-4 ${theme.accentText}`} />

@@ -179,9 +179,9 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
     <div
       ref={a11yRef}
       {...dialogProps}
-      className="fixed inset-0 z-[100] bg-black/95 flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto"
+      className="fixed inset-0 z-[100] bg-black/85 animate-fadeIn flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto"
     >
-      <div className={`w-full max-w-md ${modalBg} border-2 ${theme?.accentBorder} rounded-t-3xl sm:rounded-3xl p-6 shadow-2xl max-h-[90vh] overflow-y-auto no-scrollbar my-auto`}>
+      <div className={`w-full max-w-md ${modalBg} border-2 ${theme?.accentBorder} rounded-t-3xl sm:rounded-3xl p-6 shadow-2xl max-h-[90vh] overflow-y-auto no-scrollbar my-auto animate-sheet-spring`}>
         {/* Grab Handle */}
         <div className="w-12 h-1.5 bg-slate-500 rounded-full mx-auto mb-4 sm:hidden" />
 
@@ -300,7 +300,7 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
                   type="button"
                   key={m.key}
                   onClick={() => setSelectedMood(m.key)}
-                  className={`p-3 rounded-2xl border flex flex-col items-center gap-1.5 text-xs transition-all cursor-pointer ${
+                  className={`p-3 rounded-2xl border flex flex-col items-center gap-1.5 text-xs transition-transform transition-colors cursor-pointer ${
                     selectedMood === m.key
                       ? `${accentBg} border-white ${theme?.accentFg ?? "text-white"} font-black shadow-lg scale-[1.02]`
                       : `${innerBg} ${innerBorder} text-slate-200 hover:border-slate-400`
@@ -324,7 +324,7 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
                     type="button"
                     key={h.id}
                     onClick={() => toggleHabit(h.id)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-transform transition-colors cursor-pointer ${
                       active
                         ? `${accentBg} ${accentFg} border border-white shadow-md`
                         : `${innerBg} text-slate-200 border ${innerBorder} hover:border-slate-400`
@@ -362,7 +362,7 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
         <button
           type="button"
           onClick={handleSave}
-          className={`w-full py-4 rounded-2xl ${accentBg} ${accentFg} font-black text-sm flex items-center justify-center gap-2 shadow-xl active:scale-[0.98] transition-all cursor-pointer`}
+          className={`w-full py-4 rounded-2xl ${accentBg} ${accentFg} font-black text-sm flex items-center justify-center gap-2 shadow-xl active:scale-[0.98] transition-transform transition-colors cursor-pointer`}
         >
           <Check className="w-5 h-5 stroke-[3]" />
           <span>{isEditing ? '保存修改' : '保存记录并更新睡眠趋势'}</span>

@@ -258,7 +258,7 @@ const SoundscapePlayerInner: React.FC<{ theme: ThemeConfig; onClose: () => void 
           return (
             <div
               key={t.id}
-              className={`rounded-2xl border transition-all p-3 ${
+              className={`rounded-2xl border transition-transform transition-colors p-3 ${
                 isOn
                   ? 'bg-gradient-to-r ' + t.accentColor + ' ' + theme.accentBorder
                   : `${theme.cardInnerBg} ${theme.cardInnerBorder}`

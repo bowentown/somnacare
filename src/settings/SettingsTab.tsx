@@ -119,7 +119,6 @@ const SettingsTabInner: React.FC = () => {
         : '本地医学规则引擎';
 
   const openPage = (id: SubpageId) => {
-    tapTick();
     pushSubpage(id);
   };
 
@@ -187,7 +186,7 @@ const SettingsTabInner: React.FC = () => {
               key={item.id}
               type="button"
               onClick={() => openPage(item.id)}
-              className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] active:bg-white/[0.06] transition-colors cursor-pointer"
+              className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] active:bg-white/[0.06] pressable-row cursor-pointer"
             >
               <div className="flex items-center gap-3 min-w-0 flex-1">
                 <div className={`w-9 h-9 rounded-2xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
@@ -231,8 +230,11 @@ const SettingsTabInner: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => setIsAIConfigOpen(true)}
-            className={`px-4 py-2.5 rounded-xl ${theme.accentBg} ${theme.accentFg} font-black text-xs shadow-md active:scale-95 transition-all cursor-pointer whitespace-nowrap shrink-0`}
+            onClick={() => {
+              tapTick(6);
+              setIsAIConfigOpen(true);
+            }}
+            className={`px-4 py-2.5 rounded-xl ${theme.accentBg} ${theme.accentFg} font-black text-xs shadow-md active:scale-95 transition-transform transition-colors cursor-pointer whitespace-nowrap shrink-0`}
           >
             配置与探查
           </button>

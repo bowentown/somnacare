@@ -286,7 +286,7 @@ export const WidgetsSubpage: React.FC = () => {
           </div>
           <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
             <div
-              className="h-full rounded-full transition-all duration-300"
+              className="h-full rounded-full transition-transform transition-colors duration-300"
               style={{
                 width: `${snapshot.petEnergyPct}%`,
                 backgroundColor: theme.accentHex,

@@ -48,11 +48,11 @@ export const TripArrivalModal: React.FC<Props> = ({ postcardId, onClose, onOpenM
     <div
       ref={modalA11y.ref}
       {...modalA11y.dialogProps}
-      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/90 backdrop-blur-md animate-fadeIn"
+      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/92 animate-fadeIn"
       style={{ backgroundColor: 'rgba(2, 6, 23, 0.92)' }}
     >
       <div
-        className="w-full max-w-sm border border-[#1e293b] rounded-3xl p-5 shadow-2xl flex flex-col items-center text-center space-y-4"
+        className="w-full max-w-sm border border-[#1e293b] rounded-3xl p-5 shadow-2xl flex flex-col items-center text-center space-y-4 animate-modal-spring"
         style={{ background: 'linear-gradient(180deg, #0f172a, #020617)' }}
       >
         {/* 顶部标题与徽章 */}

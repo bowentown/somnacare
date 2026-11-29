@@ -305,7 +305,7 @@ const TodayTabInner: React.FC = () => {
                 }
               }}
               onClick={() => onNavigateToTrends?.()}
-              className={`rounded-3xl p-5 ${theme.cardBg} border ${theme.cardBorder} shadow-xl transition-all cursor-pointer hover:border-white/20 active:scale-[0.99]`}
+              className={`rounded-3xl p-5 ${theme.cardBg} border ${theme.cardBorder} shadow-xl transition-transform transition-colors cursor-pointer hover:border-white/20 active:scale-[0.99]`}
             >
               <div className="flex items-center justify-between text-xs mb-3 font-medium">
                 <span className="text-white font-black flex items-center gap-2">
@@ -437,7 +437,7 @@ const TodayTabInner: React.FC = () => {
           <button
             type="button"
             onClick={onOpenManualLog}
-            className={`p-3.5 rounded-3xl ${theme.cardBg} border ${theme.cardBorder} hover:border-white/20 text-left transition-all active:scale-[0.98] flex items-center gap-3 cursor-pointer shadow-md`}
+            className={`p-3.5 rounded-3xl ${theme.cardBg} border ${theme.cardBorder} hover:border-white/20 text-left transition-transform transition-colors active:scale-[0.98] flex items-center gap-3 cursor-pointer shadow-md`}
           >
             <div className={`w-8 h-8 rounded-xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
               <Plus className="w-4 h-4 stroke-[3]" />
@@ -451,7 +451,7 @@ const TodayTabInner: React.FC = () => {
           <button
             type="button"
             onClick={onOpenActiveSleep}
-            className={`p-3.5 rounded-3xl ${theme.cardBg} border ${theme.cardBorder} hover:border-white/20 text-left transition-all active:scale-[0.98] flex items-center gap-3 cursor-pointer shadow-md`}
+            className={`p-3.5 rounded-3xl ${theme.cardBg} border ${theme.cardBorder} hover:border-white/20 text-left transition-transform transition-colors active:scale-[0.98] flex items-center gap-3 cursor-pointer shadow-md`}
           >
             <div className={`w-8 h-8 rounded-xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
               <Play className="w-4 h-4 fill-current ml-0.5" />
@@ -465,7 +465,7 @@ const TodayTabInner: React.FC = () => {
           <button
             type="button"
             onClick={() => setMixerOpen(true)}
-            className={`p-3.5 rounded-3xl ${theme.cardBg} border ${theme.cardBorder} hover:border-white/20 text-left transition-all active:scale-[0.98] flex items-center gap-3 cursor-pointer shadow-md`}
+            className={`p-3.5 rounded-3xl ${theme.cardBg} border ${theme.cardBorder} hover:border-white/20 text-left transition-transform transition-colors active:scale-[0.98] flex items-center gap-3 cursor-pointer shadow-md`}
           >
             <div className={`w-8 h-8 rounded-xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
               <Music2 className="w-4 h-4" />
@@ -479,7 +479,7 @@ const TodayTabInner: React.FC = () => {
           <button
             type="button"
             onClick={() => pushSubpage('intervention/wind-down')}
-            className={`p-3.5 rounded-3xl ${theme.cardBg} border ${theme.cardBorder} hover:border-white/20 text-left transition-all active:scale-[0.98] flex items-center gap-3 cursor-pointer shadow-md`}
+            className={`p-3.5 rounded-3xl ${theme.cardBg} border ${theme.cardBorder} hover:border-white/20 text-left transition-transform transition-colors active:scale-[0.98] flex items-center gap-3 cursor-pointer shadow-md`}
           >
             <div className={`w-8 h-8 rounded-xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
               <Wind className="w-4 h-4" />
@@ -495,7 +495,7 @@ const TodayTabInner: React.FC = () => {
         <button
           type="button"
           onClick={() => pushSubpage('settings/schedule')}
-          className={`w-full px-4 py-3 rounded-3xl ${theme.cardBg} border ${theme.cardBorder} hover:border-white/20 flex items-center justify-between gap-2 text-left cursor-pointer active:scale-[0.99] transition-all shadow-md`}
+          className={`w-full px-4 py-3 rounded-3xl ${theme.cardBg} border ${theme.cardBorder} hover:border-white/20 flex items-center justify-between gap-2 text-left cursor-pointer active:scale-[0.99] transition-transform transition-colors shadow-md`}
         >
           <span className="flex items-center gap-2 text-xs font-bold text-slate-200 min-w-0">
             <Clock className="w-4 h-4 text-amber-300 shrink-0" />

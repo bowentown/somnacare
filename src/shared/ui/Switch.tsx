@@ -1,11 +1,11 @@
 import React from 'react';
+import { hapticSwitch } from '../utils/haptics';
 
 /**
- * 统一开关（第 81 轮视觉审查）：此前 12 处手搓开关有 4 种几何尺寸
- * （w-10×h-5 / w-11×h-6 / w-12×h-6）和两种滑块行程（18px / 22px），
- * 同屏相邻卡片肉眼可见不一致。统一为 w-10×h-5 轨道 + w-4 滑块 +
- * 2/22px 行程 + 单一关闭色（slate-600）；开启色随语义传入。
- * 保持原生 checkbox（role=checkbox），e2e 的 getByRole('checkbox') 兼容。
+ * 统一开关（v1.45.0 升级纯 GPU 位移 + 弹性弹簧阻尼 + 线性马达微触感）：
+ * - 滑块彻底告别触发布局回流的 left: 2px ↔ 22px，改用纯合成层 translate3d(20px, 0, 0)
+ *   + iOS/鸿蒙式微过冲弹簧曲线 cubic-bezier(0.34, 1.45, 0.64, 1)；
+ * - 保持原生 checkbox（role=checkbox），e2e 的 getByRole('checkbox') 完全兼容。
  */
 export const Switch: React.FC<{
   checked: boolean;
@@ -17,8 +17,8 @@ export const Switch: React.FC<{
   className?: string;
 }> = ({ checked, onChange, ariaLabel, onClass = 'bg-indigo-500', disabled = false, className = '' }) => (
   <label
-    className={`relative inline-flex items-center shrink-0 ${
-      disabled ? 'opacity-50 pointer-events-none' : 'cursor-pointer'
+    className={`relative inline-flex items-center shrink-0 select-none ${
+      disabled ? 'opacity-50 pointer-events-none' : 'cursor-pointer active:scale-95 transition-transform duration-150'
     } ${className}`}
   >
     <input
@@ -26,13 +26,22 @@ export const Switch: React.FC<{
       aria-label={ariaLabel}
       checked={checked}
       disabled={disabled}
-      onChange={(e) => onChange(e.target.checked)}
+      onChange={(e) => {
+        hapticSwitch();
+        onChange(e.target.checked);
+      }}
       className="sr-only peer"
     />
-    <div className={`relative w-10 h-5 rounded-full transition-colors ${checked ? onClass : 'bg-slate-600'}`}>
+    <div
+      className={`relative w-10 h-5 rounded-full transition-colors duration-200 ${
+        checked ? onClass : 'bg-slate-600'
+      }`}
+    >
       <span
-        className="absolute top-0.5 w-4 h-4 bg-white rounded-full shadow transition-all"
-        style={{ left: checked ? '22px' : '2px' }}
+        className="absolute top-0.5 left-0.5 w-4 h-4 bg-white rounded-full shadow-sm will-change-transform switch-thumb"
+        style={{
+          transform: checked ? 'translate3d(20px, 0, 0)' : 'translate3d(0, 0, 0)',
+        }}
       />
     </div>
   </label>

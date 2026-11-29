@@ -357,7 +357,7 @@ export const AlarmManager: React.FC<AlarmManagerProps> = ({ alarms, onUpdateAlar
                     key={day}
                     type="button"
                     onClick={() => handleToggleDay(day)}
-                    className={`w-9 h-9 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                    className={`w-9 h-9 rounded-xl text-xs font-black transition-transform transition-colors cursor-pointer ${
                       isSelected
                         ? `${accentBg} ${accentFg} shadow-md border-2 border-white`
                         : `${innerBg} text-slate-300 border ${innerBorder} hover:text-white`
@@ -401,7 +401,7 @@ export const AlarmManager: React.FC<AlarmManagerProps> = ({ alarms, onUpdateAlar
                   tabIndex={0}
                   onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setNewTone(t.key as any); } }}
                   onClick={() => setNewTone(t.key as any)}
-                  className={`p-2.5 rounded-xl border text-left cursor-pointer transition-all ${
+                  className={`p-2.5 rounded-xl border text-left cursor-pointer transition-transform transition-colors ${
                     newTone === t.key
                       ? ''
                       : `${innerBg} ${innerBorder} text-slate-200 hover:border-slate-400`
@@ -470,7 +470,7 @@ export const AlarmManager: React.FC<AlarmManagerProps> = ({ alarms, onUpdateAlar
             type="button"
             onClick={handleSaveNewAlarm}
             disabled={isSaving}
-            className={`w-full py-3 rounded-xl ${accentBg} ${accentFg} text-xs font-black shadow-lg transition-all active:scale-98 cursor-pointer disabled:opacity-60`}
+            className={`w-full py-3 rounded-xl ${accentBg} ${accentFg} text-xs font-black shadow-lg transition-transform transition-colors active:scale-98 cursor-pointer disabled:opacity-60`}
           >
             {isSaving ? '正在启动…' : '保存并启动此闹钟'}
           </button>
@@ -499,7 +499,7 @@ export const AlarmManager: React.FC<AlarmManagerProps> = ({ alarms, onUpdateAlar
             return (
               <div
                 key={alarm.id}
-                className={`p-4 rounded-2xl border transition-all flex items-center justify-between ${
+                className={`p-4 rounded-2xl border transition-transform transition-colors flex items-center justify-between ${
                   alarm.enabled
                     ? `${innerBg} ${innerBorder} text-white shadow-md`
                     : `bg-black/20 border-slate-800 text-slate-400 opacity-60`
@@ -511,7 +511,7 @@ export const AlarmManager: React.FC<AlarmManagerProps> = ({ alarms, onUpdateAlar
                     aria-label="试听铃声"
                     onClick={() => handleTestTone(alarm.tone)}
                     title="试听铃声"
-                    className={`w-11 h-11 rounded-xl ${theme?.cardBg || 'bg-slate-800'} ${theme?.accentText} flex items-center justify-center transition-all shrink-0 border ${innerBorder} shadow-inner cursor-pointer`}
+                    className={`w-11 h-11 rounded-xl ${theme?.cardBg || 'bg-slate-800'} ${theme?.accentText} flex items-center justify-center transition-transform transition-colors shrink-0 border ${innerBorder} shadow-inner cursor-pointer`}
                   >
                     {testingTone === alarm.tone ? (
                       <Square className="w-4 h-4 fill-current text-amber-400" />

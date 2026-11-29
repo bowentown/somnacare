@@ -413,14 +413,14 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
           <button
             type="button"
             onClick={handleExportJSON}
-            className={`py-2.5 px-3 rounded-xl ${theme.cardInnerBg} hover:opacity-90 border ${theme.cardBorder} text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow`}
+            className={`py-2.5 px-3 rounded-xl ${theme.cardInnerBg} hover:opacity-90 border ${theme.cardBorder} text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-transform transition-colors cursor-pointer shadow`}
           >
             <Download className="w-4 h-4 text-emerald-400" />
             <span>导出 JSON 备份</span>
           </button>
 
           <label
-            className={`py-2.5 px-3 rounded-xl ${theme.cardInnerBg} hover:opacity-90 border ${theme.cardBorder} text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow`}
+            className={`py-2.5 px-3 rounded-xl ${theme.cardInnerBg} hover:opacity-90 border ${theme.cardBorder} text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-transform transition-colors cursor-pointer shadow`}
           >
             <Upload className={`w-4 h-4 ${theme.accentText}`} />
             <span>导入备份文件</span>
@@ -431,7 +431,7 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
         <button
           type="button"
           onClick={() => void resetToDemoData()}
-          className={`w-full py-2.5 rounded-xl ${theme.cardInnerBg} hover:opacity-80 border ${theme.cardInnerBorder} ${theme.textMuted} hover:text-white text-xs font-medium flex items-center justify-center gap-2 transition-all cursor-pointer`}
+          className={`w-full py-2.5 rounded-xl ${theme.cardInnerBg} hover:opacity-80 border ${theme.cardInnerBorder} ${theme.textMuted} hover:text-white text-xs font-medium flex items-center justify-center gap-2 transition-transform transition-colors cursor-pointer`}
         >
           <RotateCcw className="w-3.5 h-3.5 opacity-60" />
           <span>恢复示例数据（7天演示）</span>

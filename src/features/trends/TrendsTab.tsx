@@ -57,11 +57,8 @@ const TrendsTabInner: React.FC = () => {
       <div className={`${theme.cardBg} rounded-3xl border ${theme.cardBorder} shadow-xl divide-y divide-slate-700/50 overflow-hidden`}>
         <button
           type="button"
-          onClick={() => {
-            tapTick();
-            pushSubpage('trends/history');
-          }}
-          className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] active:bg-white/[0.06] transition-colors cursor-pointer"
+          onClick={() => pushSubpage('trends/history')}
+          className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] active:bg-white/[0.06] pressable-row cursor-pointer"
         >
           <div className="flex items-center gap-3 min-w-0 flex-1">
             <div className={`w-9 h-9 rounded-2xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
@@ -82,11 +79,8 @@ const TrendsTabInner: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => {
-            tapTick();
-            pushSubpage('trends/calendar');
-          }}
-          className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] active:bg-white/[0.06] transition-colors cursor-pointer"
+          onClick={() => pushSubpage('trends/calendar')}
+          className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] active:bg-white/[0.06] pressable-row cursor-pointer"
         >
           <div className="flex items-center gap-3 min-w-0 flex-1">
             <div className={`w-9 h-9 rounded-2xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
@@ -106,11 +100,8 @@ const TrendsTabInner: React.FC = () => {
         {native && (
           <button
             type="button"
-            onClick={() => {
-              tapTick();
-              pushSubpage('trends/usage');
-            }}
-            className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] active:bg-white/[0.06] transition-colors cursor-pointer"
+            onClick={() => pushSubpage('trends/usage')}
+            className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] active:bg-white/[0.06] pressable-row cursor-pointer"
           >
             <div className="flex items-center gap-3 min-w-0 flex-1">
               <div className={`w-9 h-9 rounded-2xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>

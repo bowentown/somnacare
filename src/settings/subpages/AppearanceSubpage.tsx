@@ -4,6 +4,7 @@ import { SubpageShell } from '../../shared/ui/SubpageShell';
 import { APP_THEMES } from '../../shared/theme/themeStyles';
 import { getCurrentTheme, updateProfile, useProfileStore } from '../../shared/store/profileStore';
 import { nativePlugin } from '../../shared/native/nativeBridge';
+import { hapticSwitch, tapTick } from '../../shared/utils/haptics';
 
 /** 主题切换时同步切换桌面图标（原生 activity-alias 启停；Web 环境跳过） */
 function switchLauncherIcon(themeId: string) {
@@ -40,10 +41,11 @@ export const AppearanceSubpage: React.FC = () => {
                 key={t.id}
                 type="button"
                 onClick={() => {
+                  tapTick(6);
                   updateProfile({ themeColor: t.id });
                   switchLauncherIcon(t.id);
                 }}
-                className={`p-3.5 rounded-2xl border text-left transition-all relative cursor-pointer ${
+                className={`p-3.5 rounded-2xl border text-left transition-transform transition-colors duration-150 active:scale-[0.97] relative cursor-pointer ${
                   isSelected
                     ? `${theme.accentBorder} ${theme.cardInnerBg} shadow-lg`
                     : `${theme.cardInnerBg} border-slate-700/70 hover:border-slate-500`
@@ -78,18 +80,54 @@ export const AppearanceSubpage: React.FC = () => {
           </div>
           <button
             type="button"
-            onClick={() => updateProfile({ ambientLightEnabled: userProfile.ambientLightEnabled === false })}
+            onClick={() => {
+              hapticSwitch();
+              updateProfile({ ambientLightEnabled: userProfile.ambientLightEnabled === false });
+            }}
             aria-pressed={userProfile.ambientLightEnabled !== false}
             aria-label="环境光"
-            className="relative inline-flex items-center cursor-pointer shrink-0"
+            className="relative inline-flex items-center cursor-pointer shrink-0 active:scale-95 transition-transform duration-150"
           >
             <span
-              className="block w-10 h-5 rounded-full transition-colors relative"
+              className="block w-10 h-5 rounded-full transition-colors duration-200 relative"
               style={{ background: userProfile.ambientLightEnabled !== false ? theme.accentHex : '#475569' }}
             >
               <span
-                className="absolute top-0.5 w-4 h-4 bg-white rounded-full transition-all"
-                style={{ left: userProfile.ambientLightEnabled !== false ? '22px' : '2px' }}
+                className="absolute top-0.5 left-0.5 w-4 h-4 bg-white rounded-full shadow-sm will-change-transform switch-thumb"
+                style={{
+                  transform: userProfile.ambientLightEnabled !== false ? 'translate3d(20px, 0, 0)' : 'translate3d(0, 0, 0)',
+                }}
+              />
+            </span>
+          </button>
+        </div>
+
+        {/* 线性马达触感反馈（v1.45.0） */}
+        <div className={`flex items-center justify-between gap-3 ${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-2xl p-3.5`}>
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-slate-200">触感反馈（线性马达）</p>
+            <p className="text-[10px] text-slate-400">开关、底栏切页、子页拖拽与滑杆步进的清脆微震</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const next = userProfile.hapticsEnabled === false;
+              updateProfile({ hapticsEnabled: next });
+              if (next) hapticSwitch();
+            }}
+            aria-pressed={userProfile.hapticsEnabled !== false}
+            aria-label="触感反馈（线性马达）"
+            className="relative inline-flex items-center cursor-pointer shrink-0 active:scale-95 transition-transform duration-150"
+          >
+            <span
+              className="block w-10 h-5 rounded-full transition-colors duration-200 relative"
+              style={{ background: userProfile.hapticsEnabled !== false ? theme.accentHex : '#475569' }}
+            >
+              <span
+                className="absolute top-0.5 left-0.5 w-4 h-4 bg-white rounded-full shadow-sm will-change-transform switch-thumb"
+                style={{
+                  transform: userProfile.hapticsEnabled !== false ? 'translate3d(20px, 0, 0)' : 'translate3d(0, 0, 0)',
+                }}
               />
             </span>
           </button>

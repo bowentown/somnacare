@@ -49,14 +49,14 @@ export class ErrorBoundary extends Component<Props, State> {
           <button
             type="button"
             onClick={this.handleReload}
-            className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-all shadow-lg"
+            className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-transform transition-colors shadow-lg"
           >
             重新加载应用
           </button>
           <button
             type="button"
             onClick={this.handleReset}
-            className="mt-3 px-5 py-2.5 rounded-xl bg-slate-800 border border-slate-600 text-slate-300 text-xs font-bold transition-all cursor-pointer hover:border-rose-500 hover:text-rose-300"
+            className="mt-3 px-5 py-2.5 rounded-xl bg-slate-800 border border-slate-600 text-slate-300 text-xs font-bold transition-transform transition-colors cursor-pointer hover:border-rose-500 hover:text-rose-300"
           >
             重置本地数据并重启
           </button>

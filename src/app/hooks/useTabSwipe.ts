@@ -4,6 +4,7 @@ import { setActiveTab, uiStore } from '../../shared/store/uiStore';
 import { hapticPage } from '../../shared/utils/haptics';
 import { MOTION } from '../../shared/utils/motionTokens';
 import { setGestureLive } from '../../shared/utils/gestureGate';
+import { setNavPillProgress } from '../../shared/utils/subpageParallax';
 
 export const TAB_ORDER: readonly NavTab[] = ['today', 'trends', 'coach', 'eyecare', 'settings'];
 
@@ -161,6 +162,9 @@ export function useTabSwipe(activeTab: NavTab, hydrated: boolean) {
       if (offset > 0) offset *= EDGE_DAMP;
       else if (offset < min) offset = min + (offset - min) * EDGE_DAMP;
       applyTrack(offset, false);
+      // 底栏激活胶囊 1:1 实时跟随手指进度滑动（零 React 重渲染）
+      const fractionalIdx = Math.max(0, Math.min(TAB_ORDER.length - 1, -offset / d.w));
+      setNavPillProgress(fractionalIdx, false);
       d.samples.push({ t: performance.now(), x: e.clientX });
       if (d.samples.length > 12) d.samples.shift();
     };
@@ -203,9 +207,11 @@ export function useTabSwipe(activeTab: NavTab, hydrated: boolean) {
 
       if (idx !== d.idx) {
         hapticPage();
+        setNavPillProgress(idx, true, ms);
         setActiveTab(TAB_ORDER[idx]);
       } else {
         applyTrack(-d.idx * d.w, true, ms);
+        setNavPillProgress(d.idx, true, ms);
       }
       setTimeout(() => preheatNeighbors(TAB_ORDER[idx]), 0);
     };
@@ -232,12 +238,13 @@ export function useTabSwipe(activeTab: NavTab, hydrated: boolean) {
     };
   }, [hydrated, preheatNeighbors]);
 
-  // activeTab / hydrated 变更 → 同帧吸附落位
+  // activeTab / hydrated 变更 → 同帧吸附落位并同步底栏胶囊
   useLayoutEffect(() => {
     const idx = TAB_ORDER.indexOf(activeTab);
     idxRef.current = idx;
     if (dragRef.current) return;
     applyTrack(-idx * (paneWRef.current || window.innerWidth), true, snapMsRef.current);
+    setNavPillProgress(idx, true);
   }, [activeTab, hydrated]);
 
   return { trackRef, mountedPanes };

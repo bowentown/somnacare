@@ -182,13 +182,13 @@ export const BreathingExercise: React.FC<BreathingExerciseProps> = ({ onRoundCom
       {/* Visual Breathing Circle */}
       <div className="relative w-44 h-44 my-3 flex items-center justify-center">
         <div
-          className={`absolute inset-0 rounded-full bg-teal-500/10 blur-xl transition-all duration-1000 ${
+          className={`absolute inset-0 rounded-full bg-teal-500/10 blur-xl transition-transform transition-colors duration-1000 ${
             phase === 'inhale' ? 'opacity-80 scale-110' : phase === 'hold' ? 'opacity-90 scale-110' : 'opacity-20 scale-95'
           }`}
         />
 
         <div
-          className={`w-36 h-36 rounded-full flex flex-col items-center justify-center border shadow-2xl transition-all duration-700 ${getScaleClass()} ${
+          className={`w-36 h-36 rounded-full flex flex-col items-center justify-center border shadow-2xl transition-transform transition-colors duration-700 ${getScaleClass()} ${
             phase === 'inhale'
               ? 'bg-gradient-to-tr from-teal-900/60 to-cyan-800/40 border-teal-400/50 text-teal-200'
               : phase === 'hold'
@@ -222,7 +222,7 @@ export const BreathingExercise: React.FC<BreathingExerciseProps> = ({ onRoundCom
           <button
             type="button"
             onClick={handleStart}
-            className="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-medium text-xs flex items-center gap-1.5 shadow-lg shadow-teal-950 active:scale-95 transition-all cursor-pointer"
+            className="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-medium text-xs flex items-center gap-1.5 shadow-lg shadow-teal-950 active:scale-95 transition-transform transition-colors cursor-pointer"
           >
             <Play className="w-3.5 h-3.5 fill-white" />
             <span>开始呼吸引导</span>
@@ -231,7 +231,7 @@ export const BreathingExercise: React.FC<BreathingExerciseProps> = ({ onRoundCom
           <button
             type="button"
             onClick={handlePause}
-            className="px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium text-xs flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer"
+            className="px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium text-xs flex items-center gap-1.5 active:scale-95 transition-transform transition-colors cursor-pointer"
           >
             <Pause className="w-3.5 h-3.5" />
             <span>暂停</span>
