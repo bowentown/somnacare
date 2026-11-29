@@ -5,6 +5,7 @@ import type { NavTab } from '../shared/ui/BottomNavBar';
 import { MOTION } from '../shared/utils/motionTokens';
 import { setGestureLive } from '../shared/utils/gestureGate';
 import { hapticThreshold, tapTick } from '../shared/utils/haptics';
+import { playFoldTransition } from '../shared/utils/monumentAudio';
 import { setMainStageParallax } from '../shared/utils/subpageParallax';
 import { PaneErrorBoundary } from '../shared/ui/PaneErrorBoundary';
 
@@ -210,8 +211,11 @@ export const SubpageHost: React.FC = () => {
         scrimRef.current.style.transition = 'opacity 250ms cubic-bezier(0.22, 1, 0.36, 1)';
         scrimRef.current.style.opacity = '1';
       }
-      setMainStageParallax(0, true, 250);
-      if (isFreshPush) tapTick(5);
+      setMainStageParallax(0, true, 260);
+      if (isFreshPush) {
+        tapTick(8);
+        playFoldTransition('in');
+      }
       return;
     }
 
@@ -228,11 +232,12 @@ export const SubpageHost: React.FC = () => {
       return;
     }
 
-    // 非手势触发的退场（点击返回键 / Escape / 系统返回键）：同步驱动主舞台回弹与暗幕淡出
+    // 非手势触发的退场（点击返回键 / Escape / 系统返回键）：同步驱动主舞台景深回升与折页退场气韵音
     if (!interactiveExitRef.current) {
-      setMainStageParallax(1, true, 190);
+      playFoldTransition('out');
+      setMainStageParallax(1, true, 200);
       if (scrimRef.current) {
-        scrimRef.current.style.transition = 'opacity 190ms cubic-bezier(0.32, 0.72, 0, 1)';
+        scrimRef.current.style.transition = 'opacity 200ms cubic-bezier(0.32, 0.72, 0, 1)';
         scrimRef.current.style.opacity = '0';
       }
     }
@@ -300,9 +305,11 @@ export const SubpageHost: React.FC = () => {
       d.lastDx = offset;
       const progress = Math.min(1, offset / d.w);
 
-      // 1:1 同步驱动子页、底层主舞台视差与柔和暗幕（全程零 React 重渲染）
+      // 1:1 同步驱动子页建筑折页角度、底层主舞台景深回升与柔和暗幕（全程零 React 重渲染）
+      const foldDeg = -14 * progress;
+      el.style.transformOrigin = 'left center';
       el.style.transition = 'none';
-      el.style.transform = `translate3d(${offset.toFixed(1)}px, 0, 0)`;
+      el.style.transform = `perspective(1200px) translate3d(${offset.toFixed(1)}px, 0, 0) rotateY(${foldDeg.toFixed(2)}deg)`;
       setMainStageParallax(progress, false);
       if (scrimRef.current) {
         scrimRef.current.style.transition = 'none';
@@ -353,12 +360,14 @@ export const SubpageHost: React.FC = () => {
 
       if (shouldDismiss) {
         if (!d.crossedThreshold) hapticThreshold();
+        playFoldTransition('out');
         const remainRatio = Math.max(0.15, 1 - progress);
-        const ms = Math.round(Math.max(120, Math.min(200, remainRatio * 220 - Math.max(0, v) * 45)));
+        const ms = Math.round(Math.max(130, Math.min(210, remainRatio * 230 - Math.max(0, v) * 45)));
         interactiveExitRef.current = true;
         el.style.animation = 'none';
+        el.style.transformOrigin = 'left center';
         el.style.transition = `transform ${ms}ms cubic-bezier(0.22, 1, 0.36, 1)`;
-        el.style.transform = 'translate3d(100%, 0, 0)';
+        el.style.transform = 'perspective(1200px) translate3d(100%, 0, 0) rotateY(-14deg)';
         setMainStageParallax(1, true, ms);
         if (scrimRef.current) {
           scrimRef.current.style.transition = `opacity ${ms}ms ease-out`;
@@ -366,12 +375,13 @@ export const SubpageHost: React.FC = () => {
         }
         popSubpage();
       } else {
-        // 未过阈值：弹性滑回原位，底层主舞台与暗幕同步复原
-        el.style.transition = 'transform 220ms cubic-bezier(0.22, 1.08, 0.36, 1)';
-        el.style.transform = 'translate3d(0, 0, 0)';
-        setMainStageParallax(0, true, 220);
+        // 未过阈值：弹性折回原位，底层主舞台景深与暗幕同步复原
+        el.style.transformOrigin = 'left center';
+        el.style.transition = 'transform 240ms cubic-bezier(0.22, 1.08, 0.36, 1)';
+        el.style.transform = 'perspective(1200px) translate3d(0, 0, 0) rotateY(0deg)';
+        setMainStageParallax(0, true, 240);
         if (scrimRef.current) {
-          scrimRef.current.style.transition = 'opacity 220ms ease-out';
+          scrimRef.current.style.transition = 'opacity 240ms ease-out';
           scrimRef.current.style.opacity = '1';
         }
       }

@@ -212,26 +212,43 @@ html {
   animation: fade-in 200ms ease-out;
 }
 
-/* 二级子页原生级推入/退场（100% 不透明纯 GPU translate3d，彻底消灭 opacity:0 透底闪帧与骨架重影） */
+/* 二级子页纪念碑谷「建筑折页 + 景深纵深」推入/退场（100% 不透明纯 GPU 透视折展，零闪帧） */
 @keyframes subpage-push-in {
-  from { transform: translate3d(100%, 0, 0); }
-  to { transform: translate3d(0, 0, 0); }
+  from {
+    transform: perspective(1200px) translate3d(100%, 0, 0) rotateY(-14deg);
+    transform-origin: left center;
+  }
+  to {
+    transform: perspective(1200px) translate3d(0, 0, 0) rotateY(0deg);
+    transform-origin: left center;
+  }
 }
 @keyframes subpage-push-out {
-  from { transform: translate3d(0, 0, 0); }
-  to { transform: translate3d(100%, 0, 0); }
+  from {
+    transform: perspective(1200px) translate3d(0, 0, 0) rotateY(0deg);
+    transform-origin: left center;
+  }
+  to {
+    transform: perspective(1200px) translate3d(100%, 0, 0) rotateY(-14deg);
+    transform-origin: left center;
+  }
 }
 .animate-subpage-in {
-  animation: subpage-push-in 250ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: subpage-push-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
   will-change: transform;
   contain: layout paint style;
-  box-shadow: -14px 0 40px rgba(0, 0, 0, 0.58);
+  box-shadow: -16px 0 44px rgba(0, 0, 0, 0.62);
 }
 .animate-subpage-out {
-  animation: subpage-push-out 190ms cubic-bezier(0.32, 0.72, 0, 1) both;
+  animation: subpage-push-out 200ms cubic-bezier(0.32, 0.72, 0, 1) both;
   will-change: transform;
   contain: layout paint style;
-  box-shadow: -12px 0 32px rgba(0, 0, 0, 0.45);
+  box-shadow: -14px 0 36px rgba(0, 0, 0, 0.48);
+}
+
+/* 五分区景深舞台容器 */
+.depth-viewport {
+  perspective: 1200px;
 }
 
 /* 开关滑块弹性阻尼（纯 GPU translate3d，零布局回流） */

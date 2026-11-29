@@ -2,6 +2,7 @@ import React from 'react';
 import { Moon, BarChart2, Sparkles, Sliders, Eye } from 'lucide-react';
 import { ThemeConfig } from '../theme/themeStyles';
 import { hapticPage } from '../utils/haptics';
+import { playWheelDetent } from '../utils/monumentAudio';
 import { registerNavPill } from '../utils/subpageParallax';
 
 export type NavTab = 'today' | 'trends' | 'coach' | 'eyecare' | 'settings';
@@ -48,7 +49,7 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = React.memo(function Bot
           className={`absolute inset-y-1 left-0 w-1/5 rounded-2xl ${theme.navActiveBg} pointer-events-none nav-pill-spring`}
           style={{ transform: `translate3d(${activeIndex * 100}%, 0, 0)` }}
         />
-        {tabs.map((t) => {
+        {tabs.map((t, idx) => {
           const Icon = t.icon;
           const isActive = activeTab === t.key;
           return (
@@ -58,7 +59,10 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = React.memo(function Bot
               tabIndex={hidden ? -1 : undefined}
               aria-current={isActive ? 'page' : undefined}
               onClick={() => {
-                if (!isActive) hapticPage();
+                if (!isActive) {
+                  hapticPage();
+                  playWheelDetent(idx);
+                }
                 onChangeTab(t.key);
               }}
               className={`relative z-10 flex flex-col items-center justify-center min-h-[50px] py-1 px-2 rounded-xl transition-transform duration-150 active:scale-90 group focus:outline-none ${theme?.focusRing} cursor-pointer`}

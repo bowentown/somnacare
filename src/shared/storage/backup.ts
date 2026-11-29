@@ -59,7 +59,7 @@ const PROFILE_FIELDS = [
   'smartAlarmEnabled', 'smartWakeWindowMinutes', 'soundDetectionSensitivity',
   'themeColor', 'brightnessLevel', 'warmthFilter', 'eyeCare', 'chronotype',
   'bedtimeReminderEnabled',
-  'alarms', 'sleepRecordMode', 'ambientLightEnabled', 'hapticsEnabled', 'aiConfig',
+  'alarms', 'sleepRecordMode', 'ambientLightEnabled', 'hapticsEnabled', 'hapticStrength', 'monumentSoundEnabled', 'aiConfig',
 ] as const;
 const AI_CONFIG_FIELDS = [
   'provider', 'deepseekApiKey', 'deepseekModel', 'customBaseUrl',

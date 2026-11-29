@@ -31,7 +31,9 @@ import {
 } from './utils/eyeCare';
 import { subscribeAppResume } from '../../shared/utils/appResume';
 import { Switch } from '../../shared/ui';
-import { hapticStep, tapTick } from '../../shared/utils/haptics';
+import { MonumentRotaryWheel } from '../../shared/ui/MonumentRotaryWheel';
+import { hapticStep, hapticSwitch, tapTick } from '../../shared/utils/haptics';
+import { playWheelDetent } from '../../shared/utils/monumentAudio';
 
 const SCENES: {
   id: Exclude<EyeCareConfig['preset'], 'custom'>;
@@ -99,6 +101,7 @@ const EyeCareTabInner: React.FC = () => {
   const syncSeqRef = useRef(0);
   const now = useMinuteTick();
   const [hue, setHue] = useState<number>(() => hexToHue(cfg.warmColor));
+  const [wheelMode, setWheelMode] = useState<'warm' | 'dim'>('warm');
   const [pickerOpen, setPickerOpen] = useState(false);
   const pickerA11y = useModalA11y(pickerOpen, () => setPickerOpen(false), '护眼滤镜颜色选择');
 
@@ -324,7 +327,117 @@ const EyeCareTabInner: React.FC = () => {
           </div>
         )}
 
-        {/* 双滑杆：滤镜强度 + 屏幕减光 */}
+        {/* 纪念碑谷「光影日晷旋转机关」+ 双滑杆精准同步 */}
+        <div className={`${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-2xl p-4 space-y-3`}>
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-black text-white">光影日晷机关</p>
+              <p className="text-[10px] text-slate-400">转动四钉石盘，逐格感受光影与声触刻度</p>
+            </div>
+            <div className="flex rounded-xl bg-slate-950/70 border border-white/10 p-0.5 shrink-0">
+              <button
+                type="button"
+                aria-pressed={wheelMode === 'warm'}
+                onClick={() => {
+                  hapticSwitch();
+                  playWheelDetent(4);
+                  setWheelMode('warm');
+                }}
+                className={`px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer transition-colors ${
+                  wheelMode === 'warm' ? 'bg-orange-500/25 text-orange-200' : 'text-slate-400'
+                }`}
+              >
+                暖度
+              </button>
+              <button
+                type="button"
+                aria-pressed={wheelMode === 'dim'}
+                onClick={() => {
+                  hapticSwitch();
+                  playWheelDetent(2);
+                  setWheelMode('dim');
+                }}
+                className={`px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer transition-colors ${
+                  wheelMode === 'dim' ? 'bg-indigo-500/30 text-indigo-200' : 'text-slate-400'
+                }`}
+              >
+                减光
+              </button>
+            </div>
+          </div>
+
+          <MonumentRotaryWheel
+            value={wheelMode === 'warm' ? cfg.warmStrength : cfg.dimStrength}
+            min={wheelMode === 'warm' ? 10 : 0}
+            max={wheelMode === 'warm' ? 90 : 60}
+            step={5}
+            accentHex={wheelMode === 'warm' ? cfg.warmColor : '#818cf8'}
+            ariaLabel={wheelMode === 'warm' ? '光影日晷滤镜强度转轮' : '光影日晷屏幕减光转轮'}
+            ariaValueText={
+              wheelMode === 'warm'
+                ? `滤镜强度 ${cfg.warmStrength}%`
+                : `屏幕减光 ${cfg.dimStrength}%`
+            }
+            hint={wheelMode === 'warm' ? '转动拨盘调节暖光强度' : '转动拨盘调节屏幕减光'}
+            onChange={(next) => {
+              if (wheelMode === 'warm') patch({ warmStrength: next });
+              else patch({ dimStrength: next });
+            }}
+          >
+            {/* 中心迷你纪念碑谷光影亭台：实时映射暖色滤镜与减光帷幕 */}
+            <svg viewBox="0 0 80 54" width={72} height={48} aria-hidden="true" className="mb-0.5">
+              {/* 天光光晕 */}
+              <circle
+                cx="40"
+                cy="24"
+                r="22"
+                fill={cfg.warmColor}
+                fillOpacity={Math.max(0.08, (cfg.warmStrength / 100) * 0.42)}
+              />
+              {/* 等距建筑底座 */}
+              <polygon points="40,46 18,35 40,25 62,35" fill="#1e293b" stroke="rgba(226,232,240,0.22)" strokeWidth="0.8" />
+              {/* 左石墙 */}
+              <polygon points="24,33 40,41 40,20 24,13" fill="#334155" />
+              {/* 右受光面（随暖度染上滤镜暖光） */}
+              <polygon
+                points="40,41 56,33 56,13 40,20"
+                fill={cfg.warmColor}
+                fillOpacity={Math.max(0.24, cfg.warmStrength / 105)}
+              />
+              {/* 塔顶斜屋顶 */}
+              <polygon points="40,6 24,13 40,20 56,13" fill="#e2e8f0" fillOpacity={Math.max(0.35, 0.9 - cfg.dimStrength / 100)} />
+              {/* 拱门灯火 */}
+              <path
+                d="M45,36 L45,27 A3,3 0 0 1 51,27 L51,33 Z"
+                fill={cfg.warmColor}
+                fillOpacity={Math.max(0.4, cfg.warmStrength / 95)}
+              />
+              {/* 屏幕减光夜幕叠层 */}
+              {cfg.dimStrength > 0 && (
+                <rect
+                  x="0"
+                  y="0"
+                  width="80"
+                  height="54"
+                  rx="24"
+                  fill="#020617"
+                  fillOpacity={(cfg.dimStrength / 100) * 0.65}
+                />
+              )}
+            </svg>
+            <span
+              className="text-lg font-black font-display leading-none tabular-nums"
+              style={{ color: wheelMode === 'warm' ? cfg.warmColor : '#a5b4fc' }}
+            >
+              {wheelMode === 'warm' ? cfg.warmStrength : cfg.dimStrength}%
+            </span>
+            <span className="text-[9px] text-slate-400 font-bold mt-0.5">
+              {wheelMode === 'warm' ? '滤镜暖度' : '屏幕减光'}
+            </span>
+          </MonumentRotaryWheel>
+        </div>
+
+        {/* 双滑杆：滤镜强度 + 屏幕减光（保留快速直拖与精调） */}
         <div className="space-y-3 pt-0.5">
           <div className="space-y-1">
             <div className="flex justify-between text-xs font-bold">
@@ -338,8 +451,10 @@ const EyeCareTabInner: React.FC = () => {
               step={5}
               value={cfg.warmStrength}
               onChange={(e) => {
+                const v = Number(e.target.value);
                 hapticStep();
-                patch({ warmStrength: Number(e.target.value) });
+                playWheelDetent(Math.round((v - 10) / 5));
+                patch({ warmStrength: v });
               }}
               className="w-full accent-orange-500 cursor-pointer h-9 bg-transparent"
               aria-label="滤镜强度"
@@ -357,8 +472,10 @@ const EyeCareTabInner: React.FC = () => {
               step={5}
               value={cfg.dimStrength}
               onChange={(e) => {
+                const v = Number(e.target.value);
                 hapticStep();
-                patch({ dimStrength: Number(e.target.value) });
+                playWheelDetent(Math.round(v / 5));
+                patch({ dimStrength: v });
               }}
               className="w-full accent-slate-400 cursor-pointer h-9 bg-transparent"
               aria-label="屏幕减光"

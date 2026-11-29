@@ -143,10 +143,14 @@ export interface UserProfile {
   alarms?: CustomAlarmSetting[];
   /** 睡眠区主卡的记录方式：manual=手动监测按钮；auto=使用信号自动提议（第 38 轮） */
   sleepRecordMode?: 'manual' | 'auto';
-  /** 环境光（第 57 轮）：按本地时段给页面叠一层极淡色温，默认开启 */
+  /** 环境光（第 57 轮 / v1.46.0 升级建筑天光幕）：按本地时段呈现四时段氛围光，默认开启 */
   ambientLightEnabled?: boolean;
-  /** 原生线性马达触感反馈（v1.45.0）：默认开启，可在外观与主题随时关闭 */
+  /** 原生线性马达触感反馈总开关（向后兼容旧版，与 hapticStrength 联动） */
   hapticsEnabled?: boolean;
+  /** 线性马达触感强度档位（v1.46.0）：默认 medium（清晰） */
+  hapticStrength?: 'off' | 'light' | 'medium' | 'strong';
+  /** 纪念碑谷五声音阶动态交互音效（v1.46.0）：默认开启 */
+  monumentSoundEnabled?: boolean;
   aiConfig?: CustomAIConfig;
 }
 

@@ -10,6 +10,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { SubpageShell } from '../../shared/ui/SubpageShell';
+import { MonumentPathBridge } from '../../shared/ui/MonumentPathBridge';
 import { getCurrentTheme, useProfileStore } from '../../shared/store/profileStore';
 import { useSleepStore } from '../sleep/store/sleepStore';
 import { openActiveSleepModal, popSubpage } from '../../shared/store/uiStore';
@@ -51,12 +52,33 @@ export const WindDownSubpage: React.FC = () => {
     }
   };
 
+  const ritualRatio = RITUAL_ITEMS.length > 0 ? completedRitualIds.length / RITUAL_ITEMS.length : 0;
+  const ritualAllDone = RITUAL_ITEMS.length > 0 && completedRitualIds.length >= RITUAL_ITEMS.length;
+
   return (
     <SubpageShell
       title="睡前仪式"
       subtitle={`目标就寝 ${userProfile.targetBedtime} · 放缓节律准备休息`}
       theme={theme}
     >
+      {/* 0. 纪念碑谷「安眠之桥」主视觉：随睡前清单打卡逐步旋正直至落锁连通 */}
+      <MonumentPathBridge
+        variant="hero"
+        connected={ritualAllDone}
+        progress={ritualRatio}
+        accentHex={theme.accentHex}
+        title={ritualAllDone ? '安眠之桥 · 路径已连通' : '安眠之桥 · 正在旋正'}
+        subtitle={
+          ritualAllDone
+            ? '今晚睡前仪式全部达成，双塔光径已点亮'
+            : `已点亮 ${completedRitualIds.length}/${RITUAL_ITEMS.length} 段桥阶，每打卡一项石桥旋正一分`
+        }
+        badgeText={ritualAllDone ? '全通落锁' : `${completedRitualIds.length}/${RITUAL_ITEMS.length}`}
+        cardBgClass={theme.cardBg}
+        cardBorderClass={theme.cardBorder}
+        accentTextClass={theme.accentText}
+      />
+
       {/* 1. 呼吸引导（3 种模式） */}
       <BreathingExercise onRoundComplete={handleRoundComplete} />
 

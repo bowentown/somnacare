@@ -2,31 +2,37 @@ import { nativePlugin } from '../native/nativeBridge';
 import { profileStore } from '../store/profileStore';
 
 /**
- * 旗舰级微触感反馈（v1.45.0 升级 Android 原生 X 轴线性马达）：
- * - Android 原生 APK 优先调用 SleepCore.hapticFeedback({ style })，直接走系统
- *   HapticFeedbackConstants（CLOCK_TICK / CONTEXT_CLICK / CONFIRM / REJECT）与
- *   API 29+ 线性马达预置波形（EFFECT_TICK / EFFECT_CLICK / EFFECT_DOUBLE_CLICK），
- *   消除 WebView navigator.vibrate() 发闷延迟感；
- * - Web 预览回退标准 Vibration API；
- * - 受 UserProfile.hapticsEnabled（默认开启，外观与主题可随时关闭）统一控制。
+ * 旗舰级原生线性马达触感引擎（v1.46.0 硬件波形直驱 + 四档强度）：
+ * - 直接传递 { style, strength } 给 SleepCore.hapticFeedback，原生层使用 Android
+ *   Vibrator 硬件直驱（API 30+ VibrationEffect.Composition / PRIMITIVE_CLICK / TICK / THUD），
+ *   彻底解决国产 ROM 上 WebView CLOCK_TICK 几乎无感的问题；
+ * - 支持四档强度：off / light（轻柔） / medium（清晰，默认） / strong（强劲）；
+ * - 兼容旧版 hapticsEnabled 布尔字段。
  */
-export type HapticStyle = 'tick' | 'click' | 'confirm' | 'reject' | 'heavy';
+export type HapticStyle = 'tick' | 'click' | 'confirm' | 'reject' | 'heavy' | 'lock';
+export type HapticStrength = 'off' | 'light' | 'medium' | 'strong';
 
 const MIN_STEP_GAP_MS = 28;
 let lastStepAt = 0;
 
-export function isHapticsEnabled(): boolean {
+export function getHapticStrength(): HapticStrength {
   try {
-    return profileStore.getState().profile.hapticsEnabled !== false;
+    const p = profileStore.getState().profile;
+    if (p.hapticStrength) return p.hapticStrength;
+    if (p.hapticsEnabled === false) return 'off';
+    return 'medium';
   } catch {
-    return true;
+    return 'medium';
   }
+}
+
+export function isHapticsEnabled(): boolean {
+  return getHapticStrength() !== 'off';
 }
 
 function webVibrate(pattern: number | number[]): void {
   try {
     if (typeof navigator === 'undefined' || !('vibrate' in navigator)) return;
-    // Chromium 干预守卫：冷启动 DeepLink 等非用户手势触发时跳过 Web 振动，避免控制台报错
     const ua = (navigator as Navigator & { userActivation?: { hasBeenActive?: boolean } }).userActivation;
     if (ua && ua.hasBeenActive === false) return;
     navigator.vibrate(pattern);
@@ -35,12 +41,25 @@ function webVibrate(pattern: number | number[]): void {
   }
 }
 
-function triggerHaptic(style: HapticStyle, fallbackPattern: number | number[]): void {
-  if (!isHapticsEnabled()) return;
+function scalePattern(pattern: number | number[], strength: Exclude<HapticStrength, 'off'>): number | number[] {
+  const k = strength === 'light' ? 0.7 : strength === 'strong' ? 1.45 : 1;
+  if (Array.isArray(pattern)) {
+    return pattern.map((v, i) => (i % 2 === 0 ? Math.max(5, Math.round(v * k)) : v));
+  }
+  return Math.max(5, Math.round(pattern * k));
+}
+
+export function triggerHaptic(
+  style: HapticStyle,
+  fallbackPattern: number | number[] = 12,
+  overrideStrength?: Exclude<HapticStrength, 'off'>,
+): void {
+  const strength = overrideStrength ?? getHapticStrength();
+  if (strength === 'off') return;
   try {
     const core = nativePlugin('SleepCore');
     if (core && typeof core.hapticFeedback === 'function') {
-      void Promise.resolve(core.hapticFeedback({ style })).catch(() => {
+      void Promise.resolve(core.hapticFeedback({ style, strength })).catch(() => {
         /* 原生异常静默降级 */
       });
       return;
@@ -48,43 +67,48 @@ function triggerHaptic(style: HapticStyle, fallbackPattern: number | number[]): 
   } catch {
     /* 降级到 Web Vibration */
   }
-  webVibrate(fallbackPattern);
+  webVibrate(scalePattern(fallbackPattern, strength));
 }
 
 /** 通用轻按落章（按钮点击、开启子页、确认动作） */
-export function tapTick(ms = 8): void {
+export function tapTick(ms = 10): void {
   triggerHaptic(ms <= 6 ? 'tick' : 'click', ms);
 }
 
-/** 开关拨动 / 轻量选档（极清脆机械微刻度） */
+/** 开关拨动 / 轻量选档（清脆机械微刻度） */
 export function hapticSwitch(): void {
-  triggerHaptic('tick', 5);
+  triggerHaptic('tick', 10);
 }
 
 /** 确认记录 / 保存成功（双脉冲落章感） */
 export function hapticConfirm(): void {
-  triggerHaptic('confirm', [10, 35, 10]);
+  triggerHaptic('confirm', [12, 42, 18]);
+}
+
+/** 纪念碑谷「路径连通落锁」双脉冲震感 */
+export function hapticPathLock(): void {
+  triggerHaptic('lock', [14, 48, 22]);
 }
 
 /** 否定 / 撤回 / 删除提醒 */
 export function hapticNegate(): void {
-  triggerHaptic('reject', 6);
+  triggerHaptic('reject', [10, 36, 10]);
 }
 
-/** 滑杆步进 / 图表跨点（带 28ms 节流，快速拖动输出均匀清脆刻度而非糊震） */
+/** 旋转机关每格 / 滑杆步进（带 28ms 节流，快速旋转输出均匀清脆机械咔哒） */
 export function hapticStep(): void {
   const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
   if (now - lastStepAt < MIN_STEP_GAP_MS) return;
   lastStepAt = now;
-  triggerHaptic('tick', 4);
+  triggerHaptic('tick', 9);
 }
 
-/** 分区翻页 / 拖拽过阈吸附提示 */
+/** 分区翻页 / 吸附到位 */
 export function hapticPage(): void {
-  triggerHaptic('tick', 5);
+  triggerHaptic('tick', 10);
 }
 
-/** 重要落位 / 拖拽越过提交阈值时的干脆点按 */
+/** 拖拽越过提交阈值时的干脆点按 */
 export function hapticThreshold(): void {
-  triggerHaptic('click', 7);
+  triggerHaptic('click', 14);
 }

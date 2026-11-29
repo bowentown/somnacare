@@ -1,10 +1,23 @@
-import React from 'react';
-import { Palette } from 'lucide-react';
+import React, { useState } from 'react';
+import { Palette, Sparkles, Vibrate, Volume2 } from 'lucide-react';
 import { SubpageShell } from '../../shared/ui/SubpageShell';
 import { APP_THEMES } from '../../shared/theme/themeStyles';
 import { getCurrentTheme, updateProfile, useProfileStore } from '../../shared/store/profileStore';
 import { nativePlugin } from '../../shared/native/nativeBridge';
-import { hapticSwitch, tapTick } from '../../shared/utils/haptics';
+import {
+  getHapticStrength,
+  hapticPathLock,
+  hapticSwitch,
+  tapTick,
+  triggerHaptic,
+  type HapticStrength,
+} from '../../shared/utils/haptics';
+import {
+  playPathConnectChord,
+  playSwitchTone,
+  playWheelDetent,
+} from '../../shared/utils/monumentAudio';
+import { AMBIENT_SKIES, getAmbientSkySpec } from '../../shared/utils/ambientLight';
 
 /** 主题切换时同步切换桌面图标（原生 activity-alias 启停；Web 环境跳过） */
 function switchLauncherIcon(themeId: string) {
@@ -16,12 +29,26 @@ function switchLauncherIcon(themeId: string) {
   }
 }
 
+const HAPTIC_OPTIONS: { id: HapticStrength; label: string; desc: string }[] = [
+  { id: 'off', label: '关闭', desc: '完全静默' },
+  { id: 'light', label: '轻柔', desc: '细微点触' },
+  { id: 'medium', label: '清晰', desc: '机械刻度' },
+  { id: 'strong', label: '强劲', desc: '扎实落锁' },
+];
+
 export const AppearanceSubpage: React.FC = () => {
   const userProfile = useProfileStore((s) => s.profile);
   const theme = getCurrentTheme(userProfile);
 
+  const ambientOn = userProfile.ambientLightEnabled !== false;
+  const soundOn = userProfile.monumentSoundEnabled !== false;
+  const hapticStrength = getHapticStrength();
+  const currentSky = getAmbientSkySpec(new Date().getHours());
+  const [wheelDemoStep, setWheelDemoStep] = useState(0);
+
   return (
-    <SubpageShell title="外观与主题" subtitle="配色风格、动态图标与环境光" theme={theme}>
+    <SubpageShell title="外观与主题" subtitle="主题配色、建筑天光、线性马达与动态音效" theme={theme}>
+      {/* 1. 界面主题 */}
       <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-4`}>
         <div className="flex items-center gap-2.5 pb-2.5 border-b border-slate-700/60">
           <div className={`w-8 h-8 rounded-xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder}`}>
@@ -41,7 +68,8 @@ export const AppearanceSubpage: React.FC = () => {
                 key={t.id}
                 type="button"
                 onClick={() => {
-                  tapTick(6);
+                  tapTick(8);
+                  playSwitchTone(true);
                   updateProfile({ themeColor: t.id });
                   switchLauncherIcon(t.id);
                 }}
@@ -71,66 +99,222 @@ export const AppearanceSubpage: React.FC = () => {
             );
           })}
         </div>
+      </div>
 
-        {/* 环境光：时段色温 + 极光缓动，不改变主题本身 */}
-        <div className={`flex items-center justify-between gap-3 ${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-2xl p-3.5`}>
-          <div className="min-w-0">
-            <p className="text-xs font-bold text-slate-200">环境光</p>
-            <p className="text-[10px] text-slate-400">随早中晚时段叠加极淡色温氛围</p>
+      {/* 2. 建筑天光环境光（开启/关闭肉眼立判 + 四时段色卡实时预览） */}
+      <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-3.5`}>
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className={`w-8 h-8 rounded-xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
+              <Sparkles className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm font-bold text-white">建筑天光环境光</h3>
+              <p className="text-[10px] text-slate-400">
+                当前时段：{currentSky.label}（{currentSky.hoursLabel}）· 关闭即彻底归零
+              </p>
+            </div>
           </div>
           <button
             type="button"
             onClick={() => {
+              const next = !ambientOn;
               hapticSwitch();
-              updateProfile({ ambientLightEnabled: userProfile.ambientLightEnabled === false });
+              playSwitchTone(next);
+              updateProfile({ ambientLightEnabled: next });
             }}
-            aria-pressed={userProfile.ambientLightEnabled !== false}
+            aria-pressed={ambientOn}
             aria-label="环境光"
             className="relative inline-flex items-center cursor-pointer shrink-0 active:scale-95 transition-transform duration-150"
           >
             <span
               className="block w-10 h-5 rounded-full transition-colors duration-200 relative"
-              style={{ background: userProfile.ambientLightEnabled !== false ? theme.accentHex : '#475569' }}
+              style={{ background: ambientOn ? theme.accentHex : '#475569' }}
             >
               <span
                 className="absolute top-0.5 left-0.5 w-4 h-4 bg-white rounded-full shadow-sm will-change-transform switch-thumb"
                 style={{
-                  transform: userProfile.ambientLightEnabled !== false ? 'translate3d(20px, 0, 0)' : 'translate3d(0, 0, 0)',
+                  transform: ambientOn ? 'translate3d(20px, 0, 0)' : 'translate3d(0, 0, 0)',
                 }}
               />
             </span>
           </button>
         </div>
 
-        {/* 线性马达触感反馈（v1.45.0） */}
-        <div className={`flex items-center justify-between gap-3 ${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-2xl p-3.5`}>
-          <div className="min-w-0">
-            <p className="text-xs font-bold text-slate-200">触感反馈（线性马达）</p>
-            <p className="text-[10px] text-slate-400">开关、底栏切页、子页拖拽与滑杆步进的清脆微震</p>
+        {/* 实时建筑天光预览窗：开关瞬间立判视觉差异 */}
+        <div
+          className={`relative rounded-2xl border ${theme.cardInnerBorder} overflow-hidden px-4 py-3 transition-colors duration-300`}
+          style={{
+            background: ambientOn
+              ? `${currentSky.topGlow}, ${currentSky.bottomGlow}, #070b18`
+              : '#070b18',
+          }}
+        >
+          <div className="relative z-10 flex items-center justify-between gap-2">
+            <div>
+              <p className="text-[11px] font-black text-white">
+                {ambientOn ? `${currentSky.label} · 天光已点亮` : '已关闭 · 纯粹静谧暗夜'}
+              </p>
+              <p className="text-[10px] text-slate-300/80 mt-0.5">
+                {ambientOn ? currentSky.accentHint : '整屏光幕与顶部极光带完全退场'}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {Object.values(AMBIENT_SKIES).map((sky) => (
+                <span
+                  key={sky.id}
+                  title={`${sky.label} ${sky.hoursLabel}`}
+                  className="w-3 h-3 rounded-full border border-white/25 transition-opacity duration-300"
+                  style={{
+                    background: sky.swatchHex,
+                    opacity: !ambientOn ? 0.18 : sky.id === currentSky.id ? 1 : 0.45,
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 3. 线性马达触感强度 + 纪念碑谷五声音阶动态音效 + 实时试震试听 */}
+      <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-4`}>
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className={`w-8 h-8 rounded-xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
+              <Vibrate className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm font-bold text-white">触感反馈（线性马达）</h3>
+              <p className="text-[10px] text-slate-400">硬件波形直驱 · 切换档位即时试震感知差异</p>
+            </div>
           </div>
           <button
             type="button"
             onClick={() => {
-              const next = userProfile.hapticsEnabled === false;
-              updateProfile({ hapticsEnabled: next });
-              if (next) hapticSwitch();
+              const nextOn = hapticStrength === 'off';
+              const nextStrength: HapticStrength = nextOn ? 'medium' : 'off';
+              updateProfile({ hapticsEnabled: nextOn, hapticStrength: nextStrength });
+              if (nextOn) triggerHaptic('click', 14, 'medium');
             }}
-            aria-pressed={userProfile.hapticsEnabled !== false}
+            aria-pressed={hapticStrength !== 'off'}
             aria-label="触感反馈（线性马达）"
             className="relative inline-flex items-center cursor-pointer shrink-0 active:scale-95 transition-transform duration-150"
           >
             <span
               className="block w-10 h-5 rounded-full transition-colors duration-200 relative"
-              style={{ background: userProfile.hapticsEnabled !== false ? theme.accentHex : '#475569' }}
+              style={{ background: hapticStrength !== 'off' ? theme.accentHex : '#475569' }}
             >
               <span
                 className="absolute top-0.5 left-0.5 w-4 h-4 bg-white rounded-full shadow-sm will-change-transform switch-thumb"
                 style={{
-                  transform: userProfile.hapticsEnabled !== false ? 'translate3d(20px, 0, 0)' : 'translate3d(0, 0, 0)',
+                  transform: hapticStrength !== 'off' ? 'translate3d(20px, 0, 0)' : 'translate3d(0, 0, 0)',
                 }}
               />
             </span>
           </button>
+        </div>
+
+        {/* 四档强度选择 */}
+        <div className="grid grid-cols-4 gap-2" data-no-subpage-swipe>
+          {HAPTIC_OPTIONS.map((opt) => {
+            const active = hapticStrength === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => {
+                  updateProfile({ hapticsEnabled: opt.id !== 'off', hapticStrength: opt.id });
+                  if (opt.id !== 'off') {
+                    triggerHaptic('click', 14, opt.id);
+                  }
+                }}
+                className={`py-2 px-1.5 rounded-xl border text-center cursor-pointer active:scale-95 transition-transform transition-colors duration-150 ${
+                  active
+                    ? `${theme.accentBorder} ${theme.cardInnerBg} text-white`
+                    : `${theme.cardInnerBg} ${theme.cardInnerBorder} text-slate-400 hover:text-slate-200`
+                }`}
+                style={active ? { boxShadow: `0 0 0 1px ${theme.accentHex}80` } : undefined}
+              >
+                <span className="text-xs font-black block">{opt.label}</span>
+                <span className="text-[9px] opacity-75 block mt-0.5">{opt.desc}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* 纪念碑谷动态音效开关 */}
+        <div className={`flex items-center justify-between gap-3 ${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-2xl p-3.5`}>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Volume2 className={`w-4 h-4 ${theme.accentText} shrink-0`} />
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-slate-200">纪念碑谷动态音效</p>
+              <p className="text-[10px] text-slate-400">旋转机关五声音阶、路径连通和弦与折页气韵微音</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const next = !soundOn;
+              updateProfile({ monumentSoundEnabled: next });
+              hapticSwitch();
+              if (next) playPathConnectChord(true);
+            }}
+            aria-pressed={soundOn}
+            aria-label="纪念碑谷动态音效"
+            className="relative inline-flex items-center cursor-pointer shrink-0 active:scale-95 transition-transform duration-150"
+          >
+            <span
+              className="block w-10 h-5 rounded-full transition-colors duration-200 relative"
+              style={{ background: soundOn ? theme.accentHex : '#475569' }}
+            >
+              <span
+                className="absolute top-0.5 left-0.5 w-4 h-4 bg-white rounded-full shadow-sm will-change-transform switch-thumb"
+                style={{
+                  transform: soundOn ? 'translate3d(20px, 0, 0)' : 'translate3d(0, 0, 0)',
+                }}
+              />
+            </span>
+          </button>
+        </div>
+
+        {/* 三枚实时试震试听体验按钮 */}
+        <div className="space-y-1.5">
+          <p className="text-[10px] font-bold text-slate-400">实时手感与音效试玩（遵循上方开关与强度）</p>
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                hapticSwitch();
+                playSwitchTone(true);
+              }}
+              className={`py-2.5 px-2 rounded-xl ${theme.cardInnerBg} border ${theme.cardInnerBorder} text-[11px] font-bold text-slate-200 active:scale-95 transition-transform cursor-pointer`}
+            >
+              微刻度
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const next = wheelDemoStep + 1;
+                setWheelDemoStep(next);
+                triggerHaptic('tick', 10);
+                playWheelDetent(next);
+              }}
+              className={`py-2.5 px-2 rounded-xl ${theme.cardInnerBg} border ${theme.cardInnerBorder} text-[11px] font-bold text-slate-200 active:scale-95 transition-transform cursor-pointer`}
+            >
+              旋转机关
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                hapticPathLock();
+                playPathConnectChord();
+              }}
+              className={`py-2.5 px-2 rounded-xl ${theme.cardInnerBg} border ${theme.accentBorder} text-[11px] font-bold ${theme.accentText} active:scale-95 transition-transform cursor-pointer`}
+            >
+              路径落锁
+            </button>
+          </div>
         </div>
       </div>
     </SubpageShell>

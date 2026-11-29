@@ -1,5 +1,6 @@
 import React from 'react';
 import { hapticSwitch } from '../utils/haptics';
+import { playSwitchTone } from '../utils/monumentAudio';
 
 /**
  * 统一开关（v1.45.0 升级纯 GPU 位移 + 弹性弹簧阻尼 + 线性马达微触感）：
@@ -28,6 +29,7 @@ export const Switch: React.FC<{
       disabled={disabled}
       onChange={(e) => {
         hapticSwitch();
+        playSwitchTone(e.target.checked);
         onChange(e.target.checked);
       }}
       className="sr-only peer"

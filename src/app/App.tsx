@@ -37,6 +37,7 @@ import { syncPetDebounced, syncPetEnabledFromNative } from '../features/pet/util
 import { syncWidgetsDebounced } from '../features/widgets/syncWidgets';
 import { subscribeAppResume } from '../shared/utils/appResume';
 import { registerMainStage } from '../shared/utils/subpageParallax';
+import { getAmbientSkySpec } from '../shared/utils/ambientLight';
 
 // 非首屏分区统一按需懒加载，压低首包体积与冷启动解析开销
 const TrendsTab = lazy(() => import('../features/trends/TrendsTab').then((m) => ({ default: m.TrendsTab })));
@@ -235,34 +236,32 @@ export const App: React.FC = () => {
   };
 
   const ambientOn = userProfile.ambientLightEnabled !== false;
-  const ambientTint = !ambientOn
-    ? null
-    : ambientHour >= 5 && ambientHour < 9
-      ? 'rgba(255,138,76,0.055)'
-      : ambientHour >= 9 && ambientHour < 17
-        ? 'rgba(80,170,255,0.035)'
-        : ambientHour >= 17 && ambientHour < 20
-          ? 'rgba(255,110,70,0.05)'
-          : 'rgba(40,80,200,0.06)';
+  const ambientSky = getAmbientSkySpec(ambientHour);
 
   return (
     <div
       className={`app-shell w-full theme-${currentTheme.id} ${currentTheme.pageBg} ${currentTheme.textPrimary} ${currentTheme.selectionBg} relative flex flex-col overflow-hidden transition-colors duration-300`}
     >
-      {/* 品牌氛围极光带与环境光层 */}
-      <div aria-hidden className="pointer-events-none absolute top-0 left-0 right-0 h-44 overflow-hidden">
+      {/* 建筑天光环境光系统（v1.46.0）：四时段双光源径向光幕 + 顶部极光带；关闭时彻底退场，开关肉眼立判 */}
+      <div
+        aria-hidden="true"
+        data-ambient-active={ambientOn ? ambientSky.id : 'off'}
+        className="ambient-tint pointer-events-none fixed inset-0 z-[1] transition-opacity duration-500"
+        style={{
+          opacity: ambientOn ? 1 : 0,
+          backgroundImage: `${ambientSky.topGlow}, ${ambientSky.bottomGlow}`,
+        }}
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute top-0 left-0 right-0 h-52 overflow-hidden transition-opacity duration-500"
+        style={{ opacity: ambientOn ? 1 : 0 }}
+      >
         <div
-          className={`absolute -top-28 left-[-15%] w-[130%] h-56 blur-3xl opacity-[0.2] ${ambientOn ? 'animate-aurora-drift will-change-transform' : ''}`}
-          style={{ background: `linear-gradient(100deg, transparent 12%, ${currentTheme.accentHex} 38%, transparent 52%, #8b5cf6 66%, transparent 84%)` }}
+          className={`absolute -top-28 left-[-15%] w-[130%] h-60 blur-3xl opacity-[0.34] ${ambientOn ? 'animate-aurora-drift will-change-transform' : ''}`}
+          style={{ background: ambientSky.auroraGradient }}
         />
       </div>
-      {ambientTint && (
-        <div
-          aria-hidden="true"
-          className="ambient-tint pointer-events-none fixed inset-0 z-[1]"
-          style={{ background: ambientTint, mixBlendMode: 'soft-light' }}
-        />
-      )}
 
       <LaunchSplash theme={currentTheme} ready={firstFrameReady} />
       {onboardingOpen && (
@@ -288,7 +287,7 @@ export const App: React.FC = () => {
           </header>
 
           {hydrated && (
-            <main className="flex-1 min-h-0 overflow-hidden">
+            <main className="flex-1 min-h-0 overflow-hidden depth-viewport">
               <div ref={trackRef} className="flex h-full swipe-track" style={{ width: `${TAB_ORDER.length * 100}%` }}>
                 {TAB_ORDER.map((id) => (
                   <div key={id} className="h-full overflow-y-auto no-scrollbar swipe-pane" style={{ width: `${100 / TAB_ORDER.length}%` }}>

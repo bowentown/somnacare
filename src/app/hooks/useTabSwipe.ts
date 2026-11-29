@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { NavTab } from '../../shared/ui/BottomNavBar';
 import { setActiveTab, uiStore } from '../../shared/store/uiStore';
 import { hapticPage } from '../../shared/utils/haptics';
+import { playWheelDetent } from '../../shared/utils/monumentAudio';
 import { MOTION } from '../../shared/utils/motionTokens';
 import { setGestureLive } from '../../shared/utils/gestureGate';
 import { setNavPillProgress } from '../../shared/utils/subpageParallax';
@@ -100,6 +101,36 @@ export function useTabSwipe(activeTab: NavTab, hydrated: boolean) {
     trackPosRef.current = px;
     el.style.transition = animate ? `transform ${ms}ms cubic-bezier(0.22,1,0.36,1)` : 'none';
     el.style.transform = `translate3d(${px}px,0,0)`;
+
+    // 纪念碑谷 3D 景深折翼：离场分区向后轻退微倾（scale 0.94 + rotateY ±8°），新页如建筑翼板优雅展平
+    const reduced =
+      typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const w = paneWRef.current || el.parentElement?.clientWidth || window.innerWidth || 360;
+    const frac = Math.max(0, Math.min(TAB_ORDER.length - 1, -px / w));
+    const panes = el.children;
+    for (let i = 0; i < panes.length; i++) {
+      const pane = panes[i] as HTMLElement;
+      if (reduced) {
+        pane.style.transform = '';
+        pane.style.opacity = '';
+        pane.style.transition = '';
+        continue;
+      }
+      const dist = Math.max(-1.15, Math.min(1.15, i - frac));
+      const absDist = Math.abs(dist);
+      const scale = 1 - 0.06 * Math.min(1, absDist);
+      const rotY = -dist * 8;
+      const opacity = 1 - 0.28 * Math.min(1, absDist);
+      pane.style.transformOrigin = dist >= 0 ? 'left center' : 'right center';
+      pane.style.transition = animate
+        ? `transform ${ms}ms cubic-bezier(0.22,1,0.36,1), opacity ${Math.round(ms * 0.85)}ms ease`
+        : 'none';
+      pane.style.transform =
+        absDist < 0.002
+          ? 'translate3d(0,0,0) scale(1) rotateY(0deg)'
+          : `translate3d(0,0,0) scale(${scale.toFixed(4)}) rotateY(${rotY.toFixed(2)}deg)`;
+      pane.style.opacity = absDist < 0.002 ? '1' : opacity.toFixed(3);
+    }
   };
 
   // Pointer Events 横向拖拽绑定：依赖 [hydrated] 确保轨道挂载后立即接线
@@ -207,6 +238,7 @@ export function useTabSwipe(activeTab: NavTab, hydrated: boolean) {
 
       if (idx !== d.idx) {
         hapticPage();
+        playWheelDetent(idx);
         setNavPillProgress(idx, true, ms);
         setActiveTab(TAB_ORDER[idx]);
       } else {

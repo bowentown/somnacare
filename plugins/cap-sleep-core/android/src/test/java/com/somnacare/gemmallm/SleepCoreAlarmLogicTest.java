@@ -114,7 +114,29 @@ public class SleepCoreAlarmLogicTest {
                 SleepCorePlugin.resolveHapticConstant("reject", 30));
         assertEquals(android.view.HapticFeedbackConstants.LONG_PRESS,
                 SleepCorePlugin.resolveHapticConstant("reject", 29));
+        assertEquals(android.view.HapticFeedbackConstants.CONFIRM,
+                SleepCorePlugin.resolveHapticConstant("lock", 30));
+        assertEquals(android.view.HapticFeedbackConstants.CONTEXT_CLICK,
+                SleepCorePlugin.resolveHapticConstant("lock", 29));
         assertEquals(android.view.HapticFeedbackConstants.VIRTUAL_KEY,
                 SleepCorePlugin.resolveHapticConstant("heavy", 34));
+    }
+
+    @Test
+    public void hardwareLinearMotorHelpers_scaleStrengthDurationAndAmplitudeMonotonically() {
+        assertEquals(0.42f, SleepCorePlugin.resolveHapticScale("light"), 0.0001f);
+        assertEquals(0.74f, SleepCorePlugin.resolveHapticScale("medium"), 0.0001f);
+        assertEquals(1.0f, SleepCorePlugin.resolveHapticScale("strong"), 0.0001f);
+        assertEquals(0.74f, SleepCorePlugin.resolveHapticScale("unknown"), 0.0001f);
+
+        int msLight = SleepCorePlugin.resolveOneShotMs("lock", "light");
+        int msMed = SleepCorePlugin.resolveOneShotMs("lock", "medium");
+        int msStrong = SleepCorePlugin.resolveOneShotMs("lock", "strong");
+        assertTrue(msLight >= 8 && msLight < msMed && msMed < msStrong && msStrong <= 36);
+
+        int ampLight = SleepCorePlugin.resolveOneShotAmplitude("click", "light");
+        int ampMed = SleepCorePlugin.resolveOneShotAmplitude("click", "medium");
+        int ampStrong = SleepCorePlugin.resolveOneShotAmplitude("click", "strong");
+        assertTrue(ampLight >= 55 && ampLight < ampMed && ampMed < ampStrong && ampStrong <= 255);
     }
 }

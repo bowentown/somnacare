@@ -329,3 +329,80 @@ test('旅程38 分区跟手滑动：横向拖拽翻页，纵向滚动不劫持',
 
   expect(errors).toEqual([]);
 });
+
+// ─────────────────────────────────────────────────────────────
+// 旅程44 v1.46.0 纪念碑谷创意前端 + 建筑天光环境光 + 线性马达四档 + 动态音效
+// ─────────────────────────────────────────────────────────────
+test('旅程44 纪念碑谷交互体系：天光环境光/触感四档/旋转机关/错位连桥全链路', async ({ page }) => {
+  const errors = watchErrors(page);
+  await seed(page, [mkRecord(dstr(-1), '23:20', '07:20', 86)], NIGHT_SCHEMA);
+  await openAt(page, 21, 0);
+
+  // ① 首页建筑天光环境光默认开启（night 时段）且存在节律连桥互动卡
+  const ambientEl = page.locator('[data-ambient-active]');
+  await expect(ambientEl).toHaveAttribute('data-ambient-active', 'night');
+  const homeBridge = page.locator('[data-monument-bridge="compact"]');
+  await expect(homeBridge).toBeVisible();
+  await expect(homeBridge).toHaveAttribute('data-bridge-connected', 'true');
+  // 点击重演错位 ↔ 连通落锁
+  await homeBridge.click();
+  await expect(homeBridge).toHaveAttribute('data-bridge-connected', 'false');
+  await homeBridge.click();
+  await expect(homeBridge).toHaveAttribute('data-bridge-connected', 'true');
+
+  // ② 睡前仪式子页：安眠之桥随打卡推进直至连通落锁
+  await page.getByRole('button', { name: /睡前仪式/ }).first().click();
+  const heroBridge = page.locator('[data-monument-bridge="hero"]');
+  await expect(heroBridge).toBeVisible();
+  await expect(heroBridge).toHaveAttribute('data-bridge-connected', 'false');
+  // 依次打卡所有仪式清单项
+  const ritualButtons = page.locator('[aria-pressed="false"]');
+  const count = await ritualButtons.count();
+  expect(count).toBeGreaterThanOrEqual(3);
+  for (let i = 0; i < count; i++) {
+    await page.locator('[aria-pressed="false"]').first().click();
+  }
+  await expect(heroBridge).toHaveAttribute('data-bridge-connected', 'true');
+  await page.getByRole('button', { name: '返回' }).click();
+
+  // ③ 护眼 Tab：光影日晷旋转机关键盘步进与模式切换
+  await navTo(page, '护眼');
+  const eyeWheel = page.getByRole('slider', { name: '光影日晷滤镜强度转轮' });
+  await expect(eyeWheel).toBeVisible();
+  const beforeWarm = Number(await eyeWheel.getAttribute('aria-valuenow'));
+  await eyeWheel.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(eyeWheel).toHaveAttribute('aria-valuenow', String(Math.min(90, beforeWarm + 5)));
+  await page.getByRole('button', { name: '减光', exact: true }).click();
+  await expect(page.getByRole('slider', { name: '光影日晷屏幕减光转轮' })).toBeVisible();
+
+  // ④ 偏好 → 外观：建筑天光环境光开关、四档触感、动态音效开关与试震按钮
+  await navTo(page, '偏好');
+  await page.getByRole('button', { name: /界面主题/ }).click();
+  await page.getByRole('button', { name: '环境光' }).click();
+  await expect(ambientEl).toHaveAttribute('data-ambient-active', 'off');
+  await page.getByRole('button', { name: '环境光' }).click();
+  await expect(ambientEl).toHaveAttribute('data-ambient-active', 'night');
+
+  await page.getByRole('button', { name: /强劲/ }).click();
+  await expect(page.getByRole('button', { name: /强劲/ })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: /路径落锁/ }).click();
+
+  const soundBtn = page.getByRole('button', { name: '纪念碑谷动态音效' });
+  await expect(soundBtn).toHaveAttribute('aria-pressed', 'true');
+  await soundBtn.click();
+  await expect(soundBtn).toHaveAttribute('aria-pressed', 'false');
+  await page.getByRole('button', { name: '返回' }).click();
+
+  // ⑤ 偏好 → 我的作息与闹钟：昼夜天文旋转机关调整就寝时刻
+  await page.getByRole('button', { name: /我的作息与闹钟/ }).click();
+  const astroWheel = page.getByRole('slider', { name: '昼夜天文转轮调整目标就寝时刻' });
+  await expect(astroWheel).toBeVisible();
+  const beforeBed = Number(await astroWheel.getAttribute('aria-valuenow'));
+  await astroWheel.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(astroWheel).toHaveAttribute('aria-valuenow', String((beforeBed + 15) % 1440));
+  await page.getByRole('button', { name: '返回' }).click();
+
+  expect(errors).toEqual([]);
+});

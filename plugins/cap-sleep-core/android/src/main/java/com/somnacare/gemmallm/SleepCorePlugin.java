@@ -966,17 +966,12 @@ public class SleepCorePlugin extends Plugin {
 
     /**
      * 语义触感样式 → Android HapticFeedbackConstants 常量（纯逻辑，供 JVM JUnit 4 单测验证）。
-     * - tick:    CLOCK_TICK (4)，最清脆的线性马达微刻度（开关/滑杆/底栏/拖拽过阈）
-     * - click:   CONTEXT_CLICK (6)，干脆利落的机械按压（按钮/子页提交）
-     * - confirm: API 30+ CONFIRM (16)，低版本回退 CONTEXT_CLICK (6)
-     * - reject:  API 30+ REJECT (17)，低版本回退 LONG_PRESS (0)
-     * - heavy:   VIRTUAL_KEY (1)
      */
     static int resolveHapticConstant(String style, int sdkInt) {
         if ("click".equals(style)) {
             return android.view.HapticFeedbackConstants.CONTEXT_CLICK;
         }
-        if ("confirm".equals(style)) {
+        if ("confirm".equals(style) || "lock".equals(style)) {
             return sdkInt >= 30
                     ? android.view.HapticFeedbackConstants.CONFIRM
                     : android.view.HapticFeedbackConstants.CONTEXT_CLICK;
@@ -992,38 +987,70 @@ public class SleepCorePlugin extends Plugin {
         return android.view.HapticFeedbackConstants.CLOCK_TICK;
     }
 
+    /** 线性马达强度档位缩放因子（light=轻柔 / medium=清晰 / strong=强劲）。 */
+    static float resolveHapticScale(String strength) {
+        if ("light".equals(strength)) return 0.42f;
+        if ("strong".equals(strength)) return 1.0f;
+        return 0.74f;
+    }
+
+    /** 低版本/兜底短脉冲时长（ms），确保在所有安卓马达上可清晰辨识且绝不拖沓。 */
+    static int resolveOneShotMs(String style, String strength) {
+        int base = 12;
+        if ("click".equals(style)) base = 16;
+        else if ("confirm".equals(style) || "lock".equals(style)) base = 20;
+        else if ("heavy".equals(style)) base = 26;
+        else if ("reject".equals(style)) base = 18;
+        if ("light".equals(strength)) return Math.max(8, (int) (base * 0.7f));
+        if ("strong".equals(strength)) return Math.min(36, (int) (base * 1.35f));
+        return base;
+    }
+
+    /** 兜底短脉冲振幅（1..255）。 */
+    static int resolveOneShotAmplitude(String style, String strength) {
+        float base = "tick".equals(style) ? 150f : ("heavy".equals(style) ? 240f : 200f);
+        int amp = Math.round(base * resolveHapticScale(strength) * 1.15f);
+        return Math.max(55, Math.min(255, amp));
+    }
+
     /**
-     * Android 原生线性马达触感反馈（v1.45.0）：
-     * 优先走 WebView.performHapticFeedback 触发系统 X 轴线性马达预置波形（零权限、自动尊重系统触感开关）；
-     * 若视图尚未附着且 API >= 29，兜底调用 VibrationEffect.createPredefined。
+     * Android 原生线性马达硬件直驱（v1.46.0 彻底解决国产 ROM 上 WebView CLOCK_TICK 几乎无感的问题）：
+     * - 优先通过 Vibrator 硬件直驱（API 30+ VibrationEffect.Composition 精准控制 PRIMITIVE_TICK /
+     *   PRIMITIVE_CLICK / PRIMITIVE_THUD 力度；API 29 走系统预置或可控振幅；API 26–28 走可控振幅 OneShot），
+     *   让「关闭 / 轻柔 / 清晰 / 强劲」四档与「刻度 / 机关 / 落锁双脉冲」在真机上差异清晰立判；
+     * - 仅在无硬件马达或异常时才兜底 WebView.performHapticFeedback(constant, FLAG_IGNORE_VIEW_SETTING)。
      */
     @PluginMethod
     public void hapticFeedback(PluginCall call) {
         final String style = call.getString("style", "tick");
-        final int constant = resolveHapticConstant(style, Build.VERSION.SDK_INT);
-        try {
-            android.webkit.WebView wv = getBridge() != null ? getBridge().getWebView() : null;
-            if (wv != null) {
-                wv.post(() -> {
-                    try {
-                        boolean fired = wv.performHapticFeedback(constant);
-                        if (!fired && Build.VERSION.SDK_INT >= 29) {
-                            triggerPredefinedVibration(getContext(), style);
+        final String strength = call.getString("strength", "medium");
+        if ("off".equals(strength)) {
+            call.resolve();
+            return;
+        }
+        boolean fired = triggerHardwareLinearMotor(getContext(), style, strength);
+        if (!fired) {
+            final int constant = resolveHapticConstant(style, Build.VERSION.SDK_INT);
+            try {
+                android.webkit.WebView wv = getBridge() != null ? getBridge().getWebView() : null;
+                if (wv != null) {
+                    wv.post(() -> {
+                        try {
+                            wv.performHapticFeedback(constant,
+                                    android.view.HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+                        } catch (Exception ignored) {
                         }
-                    } catch (Exception ignored) {
-                    }
-                });
-            } else if (Build.VERSION.SDK_INT >= 29) {
-                triggerPredefinedVibration(getContext(), style);
+                    });
+                }
+            } catch (Exception ignored) {
             }
-        } catch (Exception ignored) {
         }
         call.resolve();
     }
 
     @SuppressWarnings("deprecation")
-    private static void triggerPredefinedVibration(Context ctx, String style) {
-        if (ctx == null || Build.VERSION.SDK_INT < 29) return;
+    private static boolean triggerHardwareLinearMotor(Context ctx, String style, String strength) {
+        if (ctx == null) return false;
         try {
             android.os.Vibrator vib = null;
             if (Build.VERSION.SDK_INT >= 31) {
@@ -1033,17 +1060,109 @@ public class SleepCorePlugin extends Plugin {
             } else {
                 vib = (android.os.Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
             }
-            if (vib == null || !vib.hasVibrator()) return;
-            int effectId = android.os.VibrationEffect.EFFECT_TICK;
-            if ("click".equals(style)) {
-                effectId = android.os.VibrationEffect.EFFECT_CLICK;
-            } else if ("confirm".equals(style)) {
-                effectId = android.os.VibrationEffect.EFFECT_DOUBLE_CLICK;
-            } else if ("heavy".equals(style)) {
-                effectId = android.os.VibrationEffect.EFFECT_HEAVY_CLICK;
+            if (vib == null || !vib.hasVibrator()) return false;
+
+            float scale = resolveHapticScale(strength);
+            android.os.VibrationEffect effect = null;
+
+            if (Build.VERSION.SDK_INT >= 30) {
+                try {
+                    boolean hasClick = vib.areAllPrimitivesSupported(
+                            android.os.VibrationEffect.Composition.PRIMITIVE_CLICK);
+                    boolean hasTick = vib.areAllPrimitivesSupported(
+                            android.os.VibrationEffect.Composition.PRIMITIVE_TICK);
+                    boolean hasThud = Build.VERSION.SDK_INT >= 31
+                            && vib.areAllPrimitivesSupported(android.os.VibrationEffect.Composition.PRIMITIVE_THUD);
+
+                    if (hasClick || hasTick) {
+                        android.os.VibrationEffect.Composition comp = android.os.VibrationEffect.startComposition();
+                        int tickPrim = hasTick
+                                ? android.os.VibrationEffect.Composition.PRIMITIVE_TICK
+                                : android.os.VibrationEffect.Composition.PRIMITIVE_CLICK;
+                        int clickPrim = hasClick
+                                ? android.os.VibrationEffect.Composition.PRIMITIVE_CLICK
+                                : tickPrim;
+                        int heavyPrim = hasThud
+                                ? android.os.VibrationEffect.Composition.PRIMITIVE_THUD
+                                : clickPrim;
+
+                        if ("confirm".equals(style) || "lock".equals(style)) {
+                            // 纪念碑谷「路径连通落锁」双脉冲：轻扣 → 52ms → 沉稳落锁
+                            comp.addPrimitive(clickPrim, Math.min(1f, 0.68f * scale));
+                            comp.addPrimitive(heavyPrim, Math.min(1f, 1.0f * scale), 52);
+                        } else if ("reject".equals(style)) {
+                            comp.addPrimitive(tickPrim, Math.min(1f, 0.72f * scale));
+                            comp.addPrimitive(tickPrim, Math.min(1f, 0.55f * scale), 38);
+                        } else if ("heavy".equals(style)) {
+                            comp.addPrimitive(heavyPrim, Math.min(1f, 1.0f * scale));
+                        } else if ("click".equals(style)) {
+                            comp.addPrimitive(clickPrim, Math.min(1f, 0.88f * scale));
+                        } else {
+                            // tick（机关每格/开关/切页）：在 light 档走轻 TICK，medium/strong 走清晰机械 CLICK
+                            if ("light".equals(strength)) {
+                                comp.addPrimitive(tickPrim, 0.55f);
+                            } else {
+                                comp.addPrimitive(clickPrim, Math.min(1f, ("strong".equals(strength) ? 0.92f : 0.64f)));
+                            }
+                        }
+                        effect = comp.compose();
+                    }
+                } catch (Exception ignored) {
+                    effect = null;
+                }
             }
-            vib.vibrate(android.os.VibrationEffect.createPredefined(effectId));
+
+            if (effect == null && Build.VERSION.SDK_INT >= 26) {
+                if ("confirm".equals(style) || "lock".equals(style)) {
+                    int ms1 = resolveOneShotMs("tick", strength);
+                    int ms2 = resolveOneShotMs("heavy", strength);
+                    int a1 = resolveOneShotAmplitude("tick", strength);
+                    int a2 = resolveOneShotAmplitude("heavy", strength);
+                    effect = android.os.VibrationEffect.createWaveform(
+                            new long[]{0, ms1, 48, ms2},
+                            new int[]{0, a1, 0, a2},
+                            -1);
+                } else if ("reject".equals(style)) {
+                    int ms = resolveOneShotMs("tick", strength);
+                    int a = resolveOneShotAmplitude("click", strength);
+                    effect = android.os.VibrationEffect.createWaveform(
+                            new long[]{0, ms, 36, ms},
+                            new int[]{0, a, 0, Math.max(50, a - 45)},
+                            -1);
+                } else if (Build.VERSION.SDK_INT >= 29 && "medium".equals(strength)) {
+                    int predefined = "heavy".equals(style)
+                            ? android.os.VibrationEffect.EFFECT_HEAVY_CLICK
+                            : android.os.VibrationEffect.EFFECT_CLICK;
+                    effect = android.os.VibrationEffect.createPredefined(predefined);
+                } else {
+                    effect = android.os.VibrationEffect.createOneShot(
+                            resolveOneShotMs(style, strength),
+                            resolveOneShotAmplitude(style, strength));
+                }
+            }
+
+            if (effect != null && Build.VERSION.SDK_INT >= 26) {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    android.os.VibrationAttributes attrs =
+                            new android.os.VibrationAttributes.Builder()
+                                    .setUsage(android.os.VibrationAttributes.USAGE_TOUCH)
+                                    .build();
+                    vib.vibrate(effect, attrs);
+                } else {
+                    android.media.AudioAttributes attrs =
+                            new android.media.AudioAttributes.Builder()
+                                    .setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                    .build();
+                    vib.vibrate(effect, attrs);
+                }
+                return true;
+            }
+
+            vib.vibrate(resolveOneShotMs(style, strength));
+            return true;
         } catch (Exception ignored) {
+            return false;
         }
     }
 }
