@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { NavTab } from '../../shared/ui/BottomNavBar';
 import { setActiveTab, uiStore } from '../../shared/store/uiStore';
 import { hapticPage } from '../../shared/utils/haptics';
-import { playWheelDetent } from '../../shared/utils/monumentAudio';
+import { playTabStep } from '../../shared/utils/monumentAudio';
 import { MOTION } from '../../shared/utils/motionTokens';
 import { setGestureLive } from '../../shared/utils/gestureGate';
 import { setNavPillProgress } from '../../shared/utils/subpageParallax';
@@ -238,7 +238,7 @@ export function useTabSwipe(activeTab: NavTab, hydrated: boolean) {
 
       if (idx !== d.idx) {
         hapticPage();
-        playWheelDetent(idx);
+        playTabStep(idx);
         setNavPillProgress(idx, true, ms);
         setActiveTab(TAB_ORDER[idx]);
       } else {

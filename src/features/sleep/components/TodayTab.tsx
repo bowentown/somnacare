@@ -37,7 +37,6 @@ import {
 import { PondCard } from './PondCard';
 import { SleepDial } from './SleepDial';
 import { MoonEnergy } from './MoonEnergy';
-import { MonumentPathBridge } from '../../../shared/ui/MonumentPathBridge';
 
 // 助眠音景弹窗含 730 行 Web Audio 合成器，仅点击打开时懒加载
 const SoundscapePlayer = lazy(() =>
@@ -120,16 +119,6 @@ const TodayTabInner: React.FC = () => {
   }, [windDownKey, records.length, userProfile.chronotype]);
 
   const [mixerOpen, setMixerOpen] = useState(false);
-  const [bridgePreviewOverride, setBridgePreviewOverride] = useState<boolean | null>(null);
-
-  // 节律连桥默认连通态：已有昨晚/今日睡眠记录且达标即自动连通，点击可随时试演错位 ↔ 连通声触落锁
-  const naturalBridgeConnected = useMemo(() => {
-    if (!latestRecord) return false;
-    const recentKeys = new Set([localDateOffset(-1), toLocalDateString()]);
-    return recentKeys.has(latestRecord.date) || latestRecord.sleepScore >= 78;
-  }, [latestRecord]);
-  const bridgeConnected = bridgePreviewOverride ?? naturalBridgeConnected;
-  const bridgeProgress = latestRecord ? (bridgeConnected ? 1 : 0.42) : 0;
 
   const [proposalPresence, setProposalPresence] = useState(false);
   const nowHour = phaseNow.getHours();
@@ -223,36 +212,14 @@ const TodayTabInner: React.FC = () => {
         )}
       </div>
 
-      {/* 2. 锦鲤池 + 纪念碑谷节律连桥（错位 ↔ 路径连通正向反馈） */}
-      <div style={{ order: sectionOrder.pond }} className="space-y-3.5">
+      {/* 2. 锦鲤池 */}
+      <div style={{ order: sectionOrder.pond }}>
         <PondCard
           theme={theme}
           records={records}
           userProfile={userProfile}
           celebrateSignal={celebrateSignal}
           streak={streak}
-        />
-
-        <MonumentPathBridge
-          variant="compact"
-          connected={bridgeConnected}
-          progress={bridgeProgress}
-          accentHex={theme.accentHex}
-          celebrateSignal={celebrateSignal}
-          title={bridgeConnected ? '节律连桥 · 已连通' : '节律连桥 · 待对齐'}
-          subtitle={
-            bridgeConnected
-              ? streak >= 2
-                ? `已连续 ${streak} 晚保持节律，轻触可重演连桥落锁声触`
-                : '昨晚记录已与作息连成光径，轻触可重演错位与连通'
-              : '完成一次睡眠记录即可连通双塔，或轻触先行体验旋转落锁'
-          }
-          badgeText={bridgeConnected ? '已连通' : '轻触旋转'}
-          onInteract={() => setBridgePreviewOverride((prev) => !(prev ?? naturalBridgeConnected))}
-          interactAriaLabel="节律连桥：点击旋转中央石桥体验视觉错位到路径连通"
-          cardBgClass={theme.cardBg}
-          cardBorderClass={theme.cardBorder}
-          accentTextClass={theme.accentText}
         />
       </div>
 

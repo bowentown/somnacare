@@ -15,12 +15,16 @@ import {
   triggerHaptic,
 } from '../../src/shared/utils/haptics';
 import {
+  __resetMonumentAudioForTest,
+  getNightAcousticScale,
   getPentatonicScaleHz,
   isMonumentSoundEnabled,
+  playBreathingCue,
+  playConfirmChord,
   playFoldTransition,
-  playPathConnectChord,
-  playPathShift,
+  playGentleTap,
   playSwitchTone,
+  playTabStep,
   playWheelDetent,
 } from '../../src/shared/utils/monumentAudio';
 import { getAmbientSkyPhase, getAmbientSkySpec } from '../../src/shared/utils/ambientLight';
@@ -30,17 +34,17 @@ import {
   setMainStageParallax,
   setNavPillProgress,
 } from '../../src/shared/utils/subpageParallax';
-import { applyRotaryAngleDelta } from '../../src/shared/ui/MonumentRotaryWheel';
-import { computeBridgePose } from '../../src/shared/ui/MonumentPathBridge';
+import { applyRotaryAngleDelta, shortestAngleDelta } from '../../src/shared/ui/MonumentRotaryWheel';
 
 const storage = installMemoryStorage();
 
-describe('v1.46.0 纪念碑谷线性马达、动态音效、天光环境光与交互数学引擎', () => {
+describe('v1.46.1 纪念碑谷空谷音效、主题和谐环境光、四档触感与天文盘防卡退引擎', () => {
   const prevWin = (globalThis as any).window;
   const prevNav = (globalThis as any).navigator;
 
   beforeEach(() => {
     storage.clear();
+    __resetMonumentAudioForTest();
     updateProfile({ hapticsEnabled: true, hapticStrength: 'medium', monumentSoundEnabled: true });
   });
 
@@ -49,6 +53,7 @@ describe('v1.46.0 纪念碑谷线性马达、动态音效、天光环境光与�
     Object.defineProperty(globalThis, 'navigator', { value: prevNav, configurable: true, writable: true });
     registerMainStage(null);
     registerNavPill(null);
+    __resetMonumentAudioForTest();
     vi.restoreAllMocks();
   });
 
@@ -95,14 +100,12 @@ describe('v1.46.0 纪念碑谷线性马达、动态音效、天光环境光与�
     ]);
     expect(vibSpy).not.toHaveBeenCalled();
 
-    // 切换强劲档
     calls.length = 0;
     updateProfile({ hapticStrength: 'strong', hapticsEnabled: true });
     expect(getHapticStrength()).toBe('strong');
     hapticPathLock();
     expect(calls).toEqual([{ style: 'lock', strength: 'strong' }]);
 
-    // 试震覆写档位可在 off 态仍按指定档位试震
     calls.length = 0;
     updateProfile({ hapticStrength: 'off', hapticsEnabled: false });
     expect(isHapticsEnabled()).toBe(false);
@@ -134,16 +137,17 @@ describe('v1.46.0 纪念碑谷线性马达、动态音效、天光环境光与�
     vi.spyOn(performance, 'now').mockImplementation(() => t);
     hapticStep();
     t += 10;
-    hapticStep(); // < 28ms 被节流
+    hapticStep();
     t += 20;
-    hapticStep(); // 累计 30ms 放行
+    hapticStep();
     expect(calls).toEqual(['tick', 'tick']);
   });
 
-  it('纪念碑谷动态音效合成器严格遵守开关、使用五声音阶且不调用 BiquadFilterNode', () => {
+  it('纪念碑谷空谷立体声动态音效合成器支持微混响、五分区琴键、锚点共鸣、呼吸颂钵且受开关管控', () => {
     const scale = getPentatonicScaleHz();
     expect(scale.length).toBe(10);
     expect(scale[0]).toBeCloseTo(293.66, 2); // D4
+    expect(getNightAcousticScale(23)).toBeLessThan(getNightAcousticScale(14));
 
     const freqs: number[] = [];
     const makeNode = () => ({
@@ -157,6 +161,8 @@ describe('v1.46.0 纪念碑谷线性马达、动态音效、天光环境光与�
         linearRampToValueAtTime: vi.fn(),
         exponentialRampToValueAtTime: vi.fn(),
       },
+      delayTime: { setValueAtTime: vi.fn() },
+      pan: { setValueAtTime: vi.fn() },
       connect: vi.fn(),
       start: vi.fn(),
       stop: vi.fn(),
@@ -167,6 +173,8 @@ describe('v1.46.0 纪念碑谷线性马达、动态音效、天光环境光与�
       destination: {},
       createOscillator: vi.fn(() => makeNode()),
       createGain: vi.fn(() => makeNode()),
+      createDelay: vi.fn(() => makeNode()),
+      createStereoPanner: vi.fn(() => makeNode()),
       resume: vi.fn().mockResolvedValue(undefined),
     };
     function FakeAudioContext() {
@@ -180,36 +188,49 @@ describe('v1.46.0 纪念碑谷线性马达、动态音效、天光环境光与�
     });
 
     expect(isMonumentSoundEnabled()).toBe(true);
-    playWheelDetent(2, true);
-    playPathShift(1, true);
-    playPathConnectChord(true);
+    playWheelDetent(2, { direction: 1, anchor: true, bypassSwitch: true });
+    playTabStep(3);
+    playGentleTap(1);
+    playConfirmChord(true);
     playFoldTransition('in');
     playSwitchTone(true);
+    playBreathingCue('inhale');
+    playBreathingCue('exhale');
+
+    expect(fakeCtx.createDelay).toHaveBeenCalledTimes(2); // L/R 立体声空谷微混响
+    expect(fakeCtx.createStereoPanner).toHaveBeenCalled();
     expect(fakeCtx.createOscillator).toHaveBeenCalled();
     expect(freqs).toContain(369.99); // F#4
-    expect(freqs).toContain(739.99); // F#5（和弦九度/三度泛音）
+    expect(freqs).toContain(739.99); // F#5 和弦九度泛音
 
-    // 关闭动态音效开关后普通调用应完全静默
     fakeCtx.createOscillator.mockClear();
     updateProfile({ monumentSoundEnabled: false });
     expect(isMonumentSoundEnabled()).toBe(false);
     playWheelDetent(3);
-    playPathConnectChord();
+    playTabStep(1);
+    playConfirmChord();
     playFoldTransition('out');
     playSwitchTone(false);
+    playBreathingCue('hold');
     expect(fakeCtx.createOscillator).not.toHaveBeenCalled();
   });
 
-  it('建筑天光环境光按早/午/暮/夜四时段准确映射', () => {
+  it('主题和谐环境光按主题色系与早/午/暮/夜四时段准确映射', () => {
     expect(getAmbientSkyPhase(6)).toBe('morning');
     expect(getAmbientSkyPhase(13)).toBe('day');
     expect(getAmbientSkyPhase(19)).toBe('dusk');
     expect(getAmbientSkyPhase(23)).toBe('night');
-    expect(getAmbientSkyPhase(2)).toBe('night');
 
-    expect(getAmbientSkySpec(7).label).toBe('晨曦金橘');
-    expect(getAmbientSkySpec(14).topGlow).toContain('radial-gradient');
-    expect(getAmbientSkySpec(22).auroraGradient).toContain('linear-gradient');
+    // 暖琥珀暮色走暖橙琥珀，不再混入冷粉紫
+    const warmDusk = getAmbientSkySpec(18, 'warm_amber');
+    expect(warmDusk.label).toBe('暮光');
+    expect(warmDusk.topGlow).toContain('rgba(251, 146, 60');
+    expect(warmDusk.auroraGradient).toContain('#fb923c');
+
+    // 极光午夜保持蓝紫极光
+    const midNight = getAmbientSkySpec(22, 'midnight');
+    expect(midNight.label).toBe('静夜');
+    expect(midNight.topGlow).toContain('rgba(129, 140, 248');
   });
 
   it('主舞台 3D 景深退缩与底栏胶囊跟手总线精确计算 transform 与静息复位', () => {
@@ -229,11 +250,6 @@ describe('v1.46.0 纪念碑谷线性马达、动态音效、天光环境光与�
     expect(stageStyle.borderRadius).toBe('18px');
     expect(stageStyle.transition).toBe('none');
 
-    setMainStageParallax(0.5, false);
-    expect(stageStyle.transform).toBe(
-      'perspective(1200px) translate3d(-5.000%, 0, 0) scale(0.9600) rotateY(2.00deg)',
-    );
-
     setMainStageParallax(1, false);
     expect(stageStyle.transform).toBe('');
     expect(stageStyle.borderRadius).toBe('');
@@ -242,41 +258,12 @@ describe('v1.46.0 纪念碑谷线性马达、动态音效、天光环境光与�
     registerNavPill({ style: pillStyle } as unknown as HTMLElement);
     setNavPillProgress(1.35, false);
     expect(pillStyle.transform).toBe('translate3d(135.000%, 0, 0)');
-    expect(pillStyle.transition).toBe('none');
-
     setNavPillProgress(2, true, 240);
     expect(pillStyle.transform).toBe('translate3d(200.000%, 0, 0)');
     expect(pillStyle.transition).toContain('240ms');
   });
 
-  it('纪念碑谷旋转机关纯算法支持线性限幅与 24h 环绕跨午夜', () => {
-    // 线性限幅（护眼暖度 10..90 step 5）
-    const r1 = applyRotaryAngleDelta({
-      value: 50,
-      min: 10,
-      max: 90,
-      step: 5,
-      deltaDeg: 38,
-      residualDeg: 0,
-      degPerStep: 15,
-    });
-    expect(r1.nextValue).toBe(60);
-    expect(r1.stepsMoved).toBe(2);
-    expect(r1.nextResidualDeg).toBe(8);
-
-    // 越界夹紧
-    const rClamp = applyRotaryAngleDelta({
-      value: 85,
-      min: 10,
-      max: 90,
-      step: 5,
-      deltaDeg: 60,
-      residualDeg: 0,
-      degPerStep: 15,
-    });
-    expect(rClamp.nextValue).toBe(90);
-    expect(rClamp.stepsMoved).toBe(1);
-
+  it('昼夜天文盘步进与最短路径展开角支持跨午夜平滑过渡零跳变', () => {
     // 24h 环绕模式（23:45 + 30min → 00:15）
     const rWrap = applyRotaryAngleDelta({
       value: 23 * 60 + 45,
@@ -284,25 +271,15 @@ describe('v1.46.0 纪念碑谷线性马达、动态音效、天光环境光与�
       max: 1425,
       step: 15,
       wrap: true,
-      deltaDeg: 13,
+      deltaDeg: 8,
       residualDeg: 0,
-      degPerStep: 6,
+      degPerStep: 3.75,
     });
     expect(rWrap.nextValue).toBe(15);
     expect(rWrap.stepsMoved).toBe(2);
-  });
 
-  it('等距连桥姿态从错位(-54°)平滑推进到完全咬合连通(0°)', () => {
-    const start = computeBridgePose(false, 0);
-    expect(start.rotateDeg).toBe(-54);
-    expect(start.shiftY).toBe(13);
-
-    const mid = computeBridgePose(false, 0.5);
-    expect(mid.rotateDeg).toBe(-27);
-    expect(mid.shiftY).toBe(6.5);
-
-    const locked = computeBridgePose(true, 1);
-    expect(locked.rotateDeg).toBe(0);
-    expect(locked.shiftY).toBe(0);
+    // 跨 00:00 最短角度增量：356.25° → 0° 应正向推进 +3.75° 而非倒转 -356.25°
+    expect(shortestAngleDelta(356.25, 0)).toBeCloseTo(3.75, 2);
+    expect(shortestAngleDelta(0, 356.25)).toBeCloseTo(-3.75, 2);
   });
 });

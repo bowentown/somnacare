@@ -4,6 +4,7 @@ import { showToast, uiStore } from '../../../shared/store/uiStore';
 import { confirmDialog } from '../../../shared/ui/ConfirmDialogHost';
 import type { SleepRecord } from '../../../shared/types/sleep';
 import { hapticConfirm } from '../../../shared/utils/haptics';
+import { playConfirmChord } from '../../../shared/utils/monumentAudio';
 import { getInitialSleepLogs } from '../utils/sleepScore';
 import { mergeRecord, nightsOnly } from '../utils/recordFilter';
 import { markRecordDateMigrationDone, migrateRecordDatesToNightKey } from '../utils/recordDateMigration';
@@ -116,6 +117,7 @@ export function saveActiveSleepRecord(newRecord: SleepRecord): void {
     uiStore.setState({ pendingPostcardId: travelRes.newCard.id });
   }
   sleepStore.setState((s) => ({ pondCelebrateCount: s.pondCelebrateCount + 1 }));
+  playConfirmChord();
   showToast(
     `🌙 记录已保存！本次睡眠记录时长 ${
       newRecord.durationMinutes < 60
@@ -145,6 +147,7 @@ export function saveManualSleepRecord(newRecord: SleepRecord): void {
     uiStore.setState({ pendingPostcardId: travelRes.newCard.id });
   }
   sleepStore.setState((s) => ({ pondCelebrateCount: s.pondCelebrateCount + 1 }));
+  playConfirmChord();
   showToast(`📝 睡眠记录已保存！综合健康得分 ${newRecord.sleepScore} 分`);
 }
 

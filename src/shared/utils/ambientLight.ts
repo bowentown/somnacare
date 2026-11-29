@@ -1,62 +1,139 @@
+import type { ThemeMode } from '../theme/themeStyles';
+
 /**
- * 建筑天光环境光系统（v1.46.0）：
- * 彻底修复旧版 0.035 soft-light 在暗色底上像素只偏 1/255 导致肉眼完全无感的缺陷。
- * 随早/午/暮/夜 4 个时段生成清晰可辨、柔和不刺眼的双光源径向建筑天光幕 + 顶栏极光带；
- * 关闭 ambientLightEnabled 时整层平滑淡出至 opacity: 0，开关前后对比一眼立判。
+ * 主题和谐环境光系统（v1.46.1）：
+ * - 按当前主题色系（极光午夜 / 暖琥珀 / 静谧深海 / 深空纯黑）与早/午/暮/夜 4 个时段
+ *   计算和谐不突兀的顶部柔和天光漫射与极光带；
+ * - 不再在暖琥珀等暖色主题里强叠冷粉紫；关闭 ambientLightEnabled 时整层平滑淡出至 opacity: 0。
  */
 export type AmbientSkyPhase = 'morning' | 'day' | 'dusk' | 'night';
 
 export interface AmbientSkySpec {
   id: AmbientSkyPhase;
   label: string;
-  hoursLabel: string;
   topGlow: string;
   bottomGlow: string;
   auroraGradient: string;
-  swatchHex: string;
-  accentHint: string;
 }
 
-export const AMBIENT_SKIES: Record<AmbientSkyPhase, AmbientSkySpec> = {
-  morning: {
-    id: 'morning',
-    label: '晨曦金橘',
-    hoursLabel: '05:00–09:00',
-    topGlow: 'radial-gradient(ellipse 88% 42% at 50% -6%, rgba(255, 166, 94, 0.30) 0%, rgba(251, 146, 60, 0.11) 46%, transparent 78%)',
-    bottomGlow: 'radial-gradient(ellipse 75% 36% at 86% 102%, rgba(253, 186, 116, 0.18) 0%, transparent 72%)',
-    auroraGradient: 'linear-gradient(100deg, transparent 8%, #fb923c 36%, #f472b6 58%, transparent 88%)',
-    swatchHex: '#fb923c',
-    accentHint: '柔和日出琥珀暖光漫过建筑顶沿',
+const PHASE_LABELS: Record<AmbientSkyPhase, string> = {
+  morning: '晨曦',
+  day: '晴昼',
+  dusk: '暮光',
+  night: '静夜',
+};
+
+interface PaletteStop {
+  topA: string;
+  topB: string;
+  bottom: string;
+  aurora: string;
+}
+
+const THEME_AMBIENT_PALETTES: Record<ThemeMode, Record<AmbientSkyPhase, PaletteStop>> = {
+  midnight: {
+    morning: {
+      topA: 'rgba(251, 176, 114, 0.24)',
+      topB: 'rgba(129, 140, 248, 0.11)',
+      bottom: 'rgba(251, 146, 60, 0.12)',
+      aurora: 'linear-gradient(100deg, transparent 10%, #fb923c 38%, #818cf8 66%, transparent 90%)',
+    },
+    day: {
+      topA: 'rgba(99, 179, 237, 0.22)',
+      topB: 'rgba(129, 140, 248, 0.11)',
+      bottom: 'rgba(56, 189, 248, 0.12)',
+      aurora: 'linear-gradient(100deg, transparent 10%, #38bdf8 38%, #818cf8 66%, transparent 90%)',
+    },
+    dusk: {
+      topA: 'rgba(192, 132, 252, 0.24)',
+      topB: 'rgba(129, 140, 248, 0.12)',
+      bottom: 'rgba(167, 139, 250, 0.14)',
+      aurora: 'linear-gradient(100deg, transparent 10%, #c084fc 36%, #818cf8 66%, transparent 90%)',
+    },
+    night: {
+      topA: 'rgba(129, 140, 248, 0.26)',
+      topB: 'rgba(45, 212, 191, 0.10)',
+      bottom: 'rgba(99, 102, 241, 0.14)',
+      aurora: 'linear-gradient(100deg, transparent 10%, #818cf8 38%, #2dd4bf 64%, transparent 90%)',
+    },
   },
-  day: {
-    id: 'day',
-    label: '晴空青蓝',
-    hoursLabel: '09:00–17:00',
-    topGlow: 'radial-gradient(ellipse 88% 42% at 50% -6%, rgba(56, 189, 248, 0.26) 0%, rgba(45, 212, 191, 0.11) 48%, transparent 78%)',
-    bottomGlow: 'radial-gradient(ellipse 75% 36% at 18% 102%, rgba(56, 189, 248, 0.16) 0%, transparent 72%)',
-    auroraGradient: 'linear-gradient(100deg, transparent 8%, #38bdf8 38%, #2dd4bf 62%, transparent 88%)',
-    swatchHex: '#38bdf8',
-    accentHint: '清澈晴空天青与纪念碑谷水池反光',
+  warm_amber: {
+    morning: {
+      topA: 'rgba(253, 210, 128, 0.26)',
+      topB: 'rgba(245, 158, 11, 0.11)',
+      bottom: 'rgba(251, 191, 36, 0.14)',
+      aurora: 'linear-gradient(100deg, transparent 10%, #fcd34d 38%, #f59e0b 66%, transparent 90%)',
+    },
+    day: {
+      topA: 'rgba(251, 191, 36, 0.22)',
+      topB: 'rgba(217, 119, 6, 0.10)',
+      bottom: 'rgba(245, 158, 11, 0.12)',
+      aurora: 'linear-gradient(100deg, transparent 10%, #fbbf24 38%, #d97706 66%, transparent 90%)',
+    },
+    dusk: {
+      topA: 'rgba(251, 146, 60, 0.27)',
+      topB: 'rgba(234, 88, 12, 0.12)',
+      bottom: 'rgba(245, 158, 11, 0.15)',
+      aurora: 'linear-gradient(100deg, transparent 10%, #fb923c 36%, #f59e0b 66%, transparent 90%)',
+    },
+    night: {
+      topA: 'rgba(217, 119, 6, 0.26)',
+      topB: 'rgba(180, 83, 9, 0.11)',
+      bottom: 'rgba(245, 158, 11, 0.13)',
+      aurora: 'linear-gradient(100deg, transparent 10%, #f59e0b 38%, #b45309 68%, transparent 90%)',
+    },
   },
-  dusk: {
-    id: 'dusk',
-    label: '暮色玫瑰',
-    hoursLabel: '17:00–21:00',
-    topGlow: 'radial-gradient(ellipse 88% 44% at 50% -6%, rgba(244, 114, 182, 0.28) 0%, rgba(251, 146, 60, 0.13) 48%, transparent 80%)',
-    bottomGlow: 'radial-gradient(ellipse 75% 38% at 84% 102%, rgba(167, 139, 250, 0.20) 0%, transparent 74%)',
-    auroraGradient: 'linear-gradient(100deg, transparent 8%, #f472b6 34%, #fb923c 56%, #818cf8 74%, transparent 92%)',
-    swatchHex: '#f472b6',
-    accentHint: '暮色陶土玫瑰与晚霞紫罗兰渐变',
+  serene_blue: {
+    morning: {
+      topA: 'rgba(125, 211, 252, 0.24)',
+      topB: 'rgba(45, 212, 191, 0.10)',
+      bottom: 'rgba(56, 189, 248, 0.13)',
+      aurora: 'linear-gradient(100deg, transparent 10%, #7dd3fc 38%, #2dd4bf 66%, transparent 90%)',
+    },
+    day: {
+      topA: 'rgba(56, 189, 248, 0.24)',
+      topB: 'rgba(14, 165, 233, 0.10)',
+      bottom: 'rgba(56, 189, 248, 0.13)',
+      aurora: 'linear-gradient(100deg, transparent 10%, #38bdf8 38%, #0ea5e9 66%, transparent 90%)',
+    },
+    dusk: {
+      topA: 'rgba(96, 165, 250, 0.24)',
+      topB: 'rgba(45, 212, 191, 0.12)',
+      bottom: 'rgba(56, 189, 248, 0.14)',
+      aurora: 'linear-gradient(100deg, transparent 10%, #60a5fa 38%, #2dd4bf 66%, transparent 90%)',
+    },
+    night: {
+      topA: 'rgba(56, 189, 248, 0.22)',
+      topB: 'rgba(30, 64, 175, 0.14)',
+      bottom: 'rgba(14, 165, 233, 0.12)',
+      aurora: 'linear-gradient(100deg, transparent 10%, #38bdf8 38%, #3b82f6 66%, transparent 90%)',
+    },
   },
-  night: {
-    id: 'night',
-    label: '深夜极光',
-    hoursLabel: '21:00–05:00',
-    topGlow: 'radial-gradient(ellipse 90% 44% at 50% -6%, rgba(129, 140, 248, 0.30) 0%, rgba(139, 92, 246, 0.13) 48%, transparent 80%)',
-    bottomGlow: 'radial-gradient(ellipse 75% 36% at 20% 102%, rgba(56, 189, 248, 0.17) 0%, transparent 72%)',
-    auroraGradient: 'linear-gradient(100deg, transparent 8%, #818cf8 36%, #2dd4bf 60%, #a78bfa 76%, transparent 92%)',
-    swatchHex: '#818cf8',
-    accentHint: '深海静谧靛紫极光伴随月石微光',
+  pure_dark: {
+    morning: {
+      topA: 'rgba(226, 232, 240, 0.16)',
+      topB: 'rgba(148, 163, 184, 0.06)',
+      bottom: 'rgba(203, 213, 225, 0.08)',
+      aurora: 'linear-gradient(100deg, transparent 12%, #cbd5e1 44%, #94a3b8 68%, transparent 90%)',
+    },
+    day: {
+      topA: 'rgba(203, 213, 225, 0.15)',
+      topB: 'rgba(148, 163, 184, 0.06)',
+      bottom: 'rgba(148, 163, 184, 0.08)',
+      aurora: 'linear-gradient(100deg, transparent 12%, #e2e8f0 44%, #94a3b8 68%, transparent 90%)',
+    },
+    dusk: {
+      topA: 'rgba(212, 212, 216, 0.17)',
+      topB: 'rgba(161, 161, 170, 0.07)',
+      bottom: 'rgba(161, 161, 170, 0.09)',
+      aurora: 'linear-gradient(100deg, transparent 12%, #d4d4d8 44%, #71717a 68%, transparent 90%)',
+    },
+    night: {
+      topA: 'rgba(161, 161, 170, 0.18)',
+      topB: 'rgba(113, 113, 122, 0.07)',
+      bottom: 'rgba(148, 163, 184, 0.08)',
+      aurora: 'linear-gradient(100deg, transparent 12%, #a1a1aa 44%, #52525b 68%, transparent 90%)',
+    },
   },
 };
 
@@ -67,6 +144,14 @@ export function getAmbientSkyPhase(hour: number): AmbientSkyPhase {
   return 'night';
 }
 
-export function getAmbientSkySpec(hour: number): AmbientSkySpec {
-  return AMBIENT_SKIES[getAmbientSkyPhase(hour)];
+export function getAmbientSkySpec(hour: number, themeId: ThemeMode = 'midnight'): AmbientSkySpec {
+  const phase = getAmbientSkyPhase(hour);
+  const palette = (THEME_AMBIENT_PALETTES[themeId] ?? THEME_AMBIENT_PALETTES.midnight)[phase];
+  return {
+    id: phase,
+    label: PHASE_LABELS[phase],
+    topGlow: `radial-gradient(ellipse 92% 40% at 50% -8%, ${palette.topA} 0%, ${palette.topB} 46%, transparent 78%)`,
+    bottomGlow: `radial-gradient(ellipse 74% 32% at 84% 102%, ${palette.bottom} 0%, transparent 72%)`,
+    auroraGradient: palette.aurora,
+  };
 }

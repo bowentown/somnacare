@@ -2,7 +2,7 @@ import React from 'react';
 import { Moon, BarChart2, Sparkles, Sliders, Eye } from 'lucide-react';
 import { ThemeConfig } from '../theme/themeStyles';
 import { hapticPage } from '../utils/haptics';
-import { playWheelDetent } from '../utils/monumentAudio';
+import { playTabStep } from '../utils/monumentAudio';
 import { registerNavPill } from '../utils/subpageParallax';
 
 export type NavTab = 'today' | 'trends' | 'coach' | 'eyecare' | 'settings';
@@ -61,7 +61,7 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = React.memo(function Bot
               onClick={() => {
                 if (!isActive) {
                   hapticPage();
-                  playWheelDetent(idx);
+                  playTabStep(idx);
                 }
                 onChangeTab(t.key);
               }}

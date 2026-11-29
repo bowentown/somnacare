@@ -7,6 +7,7 @@ import { setGestureLive } from '../shared/utils/gestureGate';
 import { hapticThreshold, tapTick } from '../shared/utils/haptics';
 import { playFoldTransition } from '../shared/utils/monumentAudio';
 import { setMainStageParallax } from '../shared/utils/subpageParallax';
+import { getAmbientSkySpec } from '../shared/utils/ambientLight';
 import { PaneErrorBoundary } from '../shared/ui/PaneErrorBoundary';
 
 // 统一子页模块加载器：lazy() 与按 Tab 空闲预热共用同一份 import，零首屏包体增长且点开 0ms 就绪
@@ -421,6 +422,8 @@ export const SubpageHost: React.FC = () => {
   if (!displayEntry) return null;
 
   const isClosing = !top;
+  const ambientOn = userProfile.ambientLightEnabled !== false;
+  const subpageAmbient = getAmbientSkySpec(new Date().getHours(), theme.id);
 
   return (
     <>
@@ -467,6 +470,16 @@ export const SubpageHost: React.FC = () => {
             : 'animate-subpage-in'
         }`}
       >
+        {/* 子页内同步呈现主题和谐顶部环境光，在外观页开关瞬间所见即所得 */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-0 transition-opacity duration-500"
+          style={{
+            opacity: ambientOn ? 1 : 0,
+            backgroundImage: `${subpageAmbient.topGlow}, ${subpageAmbient.bottomGlow}`,
+          }}
+        />
+        <div className="relative z-[1] flex-1 flex flex-col min-h-0">
         <PaneErrorBoundary label={displayEntry.id}>
           <Suspense fallback={<DelayedSubpageFallback />}>
             {displayEntry.id === 'settings/appearance' && <AppearanceSubpage />}
@@ -489,6 +502,7 @@ export const SubpageHost: React.FC = () => {
             {displayEntry.id === 'eyecare/health' && <EyeCareHealthSubpage />}
           </Suspense>
         </PaneErrorBoundary>
+        </div>
       </div>
     </>
   );

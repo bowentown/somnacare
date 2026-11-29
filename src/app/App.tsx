@@ -236,7 +236,7 @@ export const App: React.FC = () => {
   };
 
   const ambientOn = userProfile.ambientLightEnabled !== false;
-  const ambientSky = getAmbientSkySpec(ambientHour);
+  const ambientSky = getAmbientSkySpec(ambientHour, currentTheme.id);
 
   return (
     <div

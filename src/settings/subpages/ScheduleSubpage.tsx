@@ -1,10 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { BellRing, Clock, Moon, Sun } from 'lucide-react';
 import { SubpageShell } from '../../shared/ui/SubpageShell';
 import { Switch } from '../../shared/ui';
 import { MonumentRotaryWheel } from '../../shared/ui/MonumentRotaryWheel';
-import { hapticSwitch } from '../../shared/utils/haptics';
-import { playWheelDetent } from '../../shared/utils/monumentAudio';
+import { hapticStep, hapticSwitch } from '../../shared/utils/haptics';
+import { playGentleTap, playWheelDetent } from '../../shared/utils/monumentAudio';
 import type { CustomAlarmSetting } from '../../shared/types/sleep';
 import type { ThemeConfig } from '../../shared/theme/themeStyles';
 import { getCurrentTheme, updateProfile, useProfileStore } from '../../shared/store/profileStore';
@@ -76,11 +76,34 @@ export const ScheduleSubpage: React.FC = () => {
   const [bedtimePerm, setBedtimePerm] = useState<boolean | null>(null);
   const [dialMode, setDialMode] = useState<'bed' | 'wake'>('bed');
 
-  const bedMin = toMin(userProfile.targetBedtime);
-  const wakeMin = toMin(userProfile.targetWakeTime);
+  // 拖拽期纯本地草稿态：零 localStorage 序列化、零原生 AlarmManager 频繁重建，松手再一次性提交
+  const [draft, setDraft] = useState<{ bedMin: number; wakeMin: number; durH: number } | null>(null);
+
+  useEffect(() => {
+    setDraft(null);
+  }, [userProfile.targetBedtime, userProfile.targetWakeTime, userProfile.targetDurationHours]);
+
+  const bedMin = draft ? draft.bedMin : toMin(userProfile.targetBedtime);
+  const wakeMin = draft ? draft.wakeMin : toMin(userProfile.targetWakeTime);
+  const displayDurH = draft ? draft.durH : userProfile.targetDurationHours;
+  const displayBedClock = toClock(bedMin);
+  const displayWakeClock = toClock(wakeMin);
   const snappedBedMin = Math.round(bedMin / 15) * 15 % 1440;
   const snappedWakeMin = Math.round(wakeMin / 15) * 15 % 1440;
-  const sleepSpanMin = ((wakeMin - bedMin) % 1440 + 1440) % 1440 || Math.round(userProfile.targetDurationHours * 60);
+  const sleepSpanMin = ((wakeMin - bedMin) % 1440 + 1440) % 1440 || Math.round(displayDurH * 60);
+
+  const computeNextSchedule = (nextMin: number) => {
+    if (dialMode === 'bed') {
+      const nextWake = (nextMin + Math.round(userProfile.targetDurationHours * 60)) % 1440;
+      return { bedMin: nextMin, wakeMin: nextWake, durH: userProfile.targetDurationHours };
+    }
+    const baseBed = toMin(userProfile.targetBedtime);
+    const durH = Math.min(
+      12,
+      Math.max(4, Math.round((((nextMin - baseBed) % 1440 + 1440) % 1440) / 30) * 0.5),
+    );
+    return { bedMin: baseBed, wakeMin: nextMin, durH };
+  };
 
   const suggestion = (() => {
     const needMin = computeSleepNeed(
@@ -108,7 +131,7 @@ export const ScheduleSubpage: React.FC = () => {
             <div>
               <h3 className="text-sm font-black text-white">作息目标</h3>
               <p className="text-[10px] font-mono text-slate-400">
-                {userProfile.targetBedtime} 入睡 · {userProfile.targetDurationHours}h · {userProfile.targetWakeTime} 醒来
+                {displayBedClock} 入睡 · {displayDurH}h · {displayWakeClock} 醒来
               </p>
             </div>
           </div>
@@ -137,43 +160,41 @@ export const ScheduleSubpage: React.FC = () => {
           </button>
         )}
 
-        {/* 纪念碑谷「昼夜天文旋转机关」：24h 表盘每 15 分钟一格机械声触反馈 */}
-        <div className={`${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-2xl p-4 space-y-3`}>
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <p className="text-xs font-black text-white">昼夜天文机关</p>
-              <p className="text-[10px] text-slate-400">转动星盘每 15 分钟一格，精准对齐作息弧段</p>
-            </div>
-            <div className="flex rounded-xl bg-slate-950/70 border border-white/10 p-0.5 shrink-0">
-              <button
-                type="button"
-                aria-pressed={dialMode === 'bed'}
-                onClick={() => {
-                  hapticSwitch();
-                  playWheelDetent(3);
-                  setDialMode('bed');
-                }}
-                className={`px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer transition-colors ${
-                  dialMode === 'bed' ? 'bg-indigo-500/30 text-indigo-200' : 'text-slate-400'
-                }`}
-              >
-                拨动就寝
-              </button>
-              <button
-                type="button"
-                aria-pressed={dialMode === 'wake'}
-                onClick={() => {
-                  hapticSwitch();
-                  playWheelDetent(6);
-                  setDialMode('wake');
-                }}
-                className={`px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer transition-colors ${
-                  dialMode === 'wake' ? 'bg-amber-500/25 text-amber-200' : 'text-slate-400'
-                }`}
-              >
-                拨动醒来
-              </button>
-            </div>
+        {/* 昼夜天文盘：极简版面 + 整块隔离右滑返回 + 拖拽本地草稿零卡退 */}
+        <div
+          data-no-swipe
+          data-no-subpage-swipe
+          className={`${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-2xl px-4 py-3.5 flex flex-col items-center gap-3`}
+        >
+          <div className="flex rounded-xl bg-slate-950/65 border border-white/10 p-0.5">
+            <button
+              type="button"
+              aria-pressed={dialMode === 'bed'}
+              onClick={() => {
+                hapticSwitch();
+                playGentleTap(2);
+                setDialMode('bed');
+              }}
+              className={`px-4 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                dialMode === 'bed' ? 'bg-indigo-500/30 text-indigo-200' : 'text-slate-400'
+              }`}
+            >
+              就寝
+            </button>
+            <button
+              type="button"
+              aria-pressed={dialMode === 'wake'}
+              onClick={() => {
+                hapticSwitch();
+                playGentleTap(4);
+                setDialMode('wake');
+              }}
+              className={`px-4 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                dialMode === 'wake' ? 'bg-amber-500/25 text-amber-200' : 'text-slate-400'
+              }`}
+            >
+              醒来
+            </button>
           </div>
 
           <MonumentRotaryWheel
@@ -182,36 +203,30 @@ export const ScheduleSubpage: React.FC = () => {
             max={1425}
             step={15}
             wrap
-            degPerStep={6}
             accentHex={dialMode === 'bed' ? theme.accentHex : '#fbbf24'}
             arcRangeDeg={{
               startDeg: (bedMin / 1440) * 360,
               sweepDeg: (sleepSpanMin / 1440) * 360,
             }}
+            cardinalLabels={['00', '06', '12', '18']}
+            isAnchorValue={(v) => v % 360 === 0}
             ariaLabel={dialMode === 'bed' ? '昼夜天文转轮调整目标就寝时刻' : '昼夜天文转轮调整目标醒来时刻'}
             ariaValueText={
               dialMode === 'bed'
-                ? `目标就寝 ${userProfile.targetBedtime}`
-                : `目标醒来 ${userProfile.targetWakeTime}`
+                ? `目标就寝 ${displayBedClock}`
+                : `目标醒来 ${displayWakeClock}`
             }
-            hint={dialMode === 'bed' ? '转动星盘调整就寝时刻（±15分）' : '转动星盘调整醒来时刻（±15分）'}
             onChange={(nextMin) => {
-              const nextClock = toClock(nextMin);
-              if (dialMode === 'bed') {
-                updateProfile({
-                  targetBedtime: nextClock,
-                  targetWakeTime: toClock(nextMin + Math.round(userProfile.targetDurationHours * 60)),
-                });
-              } else {
-                const durH = Math.min(
-                  12,
-                  Math.max(4, Math.round((((nextMin - bedMin) % 1440 + 1440) % 1440) / 30) * 0.5),
-                );
-                updateProfile({
-                  targetWakeTime: nextClock,
-                  targetDurationHours: durH,
-                });
-              }
+              setDraft(computeNextSchedule(nextMin));
+            }}
+            onCommit={(finalMin) => {
+              const next = computeNextSchedule(finalMin);
+              setDraft(null);
+              updateProfile({
+                targetBedtime: toClock(next.bedMin),
+                targetWakeTime: toClock(next.wakeMin),
+                targetDurationHours: next.durH,
+              });
             }}
           >
             <div className="flex flex-col items-center">
@@ -221,22 +236,22 @@ export const ScheduleSubpage: React.FC = () => {
                 <Sun className="w-4 h-4 mb-1 text-amber-300" />
               )}
               <span className="text-xl font-black font-mono text-white leading-none tabular-nums">
-                {dialMode === 'bed' ? userProfile.targetBedtime : userProfile.targetWakeTime}
+                {dialMode === 'bed' ? displayBedClock : displayWakeClock}
               </span>
               <span className="text-[10px] font-bold text-slate-400 mt-1">
-                {dialMode === 'bed' ? '就寝时刻' : '醒来时刻'} · {userProfile.targetDurationHours}h
+                {displayDurH} 小时
               </span>
             </div>
           </MonumentRotaryWheel>
         </div>
 
-        <div className="grid grid-cols-2 gap-3">
-          <div className={`${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-2xl p-3.5 shadow-inner`}>
-            <span className="text-xs font-bold text-slate-200 block mb-1">目标就寝</span>
+        <div className="grid grid-cols-2 gap-2.5">
+          <div className={`${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-2xl px-3.5 py-2.5 shadow-inner`}>
+            <span className="text-[11px] font-bold text-slate-400 block">目标就寝</span>
             <input
               type="time"
               aria-label="目标就寝"
-              value={userProfile.targetBedtime}
+              value={displayBedClock}
               onChange={(e) => {
                 if (!e.target.value) return;
                 updateProfile({
@@ -244,15 +259,15 @@ export const ScheduleSubpage: React.FC = () => {
                   targetWakeTime: toClock(toMin(e.target.value) + Math.round(userProfile.targetDurationHours * 60)),
                 });
               }}
-              className={`w-full bg-transparent text-2xl font-black text-white font-mono focus:outline-none ${theme.focusRing} cursor-pointer`}
+              className={`w-full bg-transparent text-xl font-black text-white font-mono focus:outline-none ${theme.focusRing} cursor-pointer`}
             />
           </div>
-          <div className={`${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-2xl p-3.5 shadow-inner`}>
-            <span className="text-xs font-bold text-slate-200 block mb-1">目标醒来</span>
+          <div className={`${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-2xl px-3.5 py-2.5 shadow-inner`}>
+            <span className="text-[11px] font-bold text-slate-400 block">目标醒来</span>
             <input
               type="time"
               aria-label="目标醒来"
-              value={userProfile.targetWakeTime}
+              value={displayWakeClock}
               onChange={(e) => {
                 if (!e.target.value) return;
                 const durH = Math.min(
@@ -265,15 +280,15 @@ export const ScheduleSubpage: React.FC = () => {
                 if (!Number.isFinite(durH)) return;
                 updateProfile({ targetWakeTime: e.target.value, targetDurationHours: durH });
               }}
-              className={`w-full bg-transparent text-2xl font-black text-white font-mono focus:outline-none ${theme.focusRing} cursor-pointer`}
+              className={`w-full bg-transparent text-xl font-black text-white font-mono focus:outline-none ${theme.focusRing} cursor-pointer`}
             />
           </div>
         </div>
 
-        <div className={`${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-2xl p-3.5 shadow-inner space-y-2`}>
+        <div className={`${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-2xl px-3.5 py-3 shadow-inner space-y-2`}>
           <div className="flex justify-between text-xs font-bold">
             <span className="text-slate-200">目标睡眠时长</span>
-            <span className={`${theme.accentText} font-display text-sm`}>{userProfile.targetDurationHours} 小时</span>
+            <span className={`${theme.accentText} font-display text-sm`}>{displayDurH} 小时</span>
           </div>
           <input
             type="range"
@@ -281,9 +296,11 @@ export const ScheduleSubpage: React.FC = () => {
             max={12}
             step={0.5}
             aria-label="目标睡眠时长"
-            value={userProfile.targetDurationHours}
+            value={displayDurH}
             onChange={(e) => {
               const h = Number(e.target.value);
+              hapticStep();
+              playWheelDetent(Math.round((h - 4) * 2), { anchor: h === 8 });
               updateProfile({
                 targetDurationHours: h,
                 targetWakeTime: toClock(toMin(userProfile.targetBedtime) + Math.round(h * 60)),

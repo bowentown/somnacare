@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Heart, Pause, Play, RotateCcw, Wind } from 'lucide-react';
 import { tapTick } from '../../shared/utils/haptics';
+import { playBreathingCue, playGentleTap } from '../../shared/utils/monumentAudio';
 import {
   setPreferredBreathMode,
   useInterventionStore,
@@ -75,6 +76,7 @@ export const BreathingExercise: React.FC<BreathingExerciseProps> = ({ onRoundCom
   const phase: BreathPhase = isActive ? spec.steps[stepIdx].phase : 'idle';
 
   const handleSelectMode = (nextMode: BreathModeId) => {
+    playGentleTap(MODE_ORDER.indexOf(nextMode));
     setPreferredBreathMode(nextMode);
     setIsActive(false);
     setStepIdx(0);
@@ -89,6 +91,7 @@ export const BreathingExercise: React.FC<BreathingExerciseProps> = ({ onRoundCom
         tapTick();
         const nextIdx = (stepIdx + 1) % spec.steps.length;
         setStepIdx(nextIdx);
+        playBreathingCue(spec.steps[nextIdx].phase);
         if (nextIdx === 0) {
           setCompletedRounds((r) => {
             const next = r + 1;
@@ -104,6 +107,7 @@ export const BreathingExercise: React.FC<BreathingExerciseProps> = ({ onRoundCom
 
   const handleStart = () => {
     tapTick();
+    playBreathingCue(spec.steps[0].phase);
     setStepIdx(0);
     setCountdown(spec.steps[0].seconds);
     setIsActive(true);
