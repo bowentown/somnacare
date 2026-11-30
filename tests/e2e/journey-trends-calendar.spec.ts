@@ -107,7 +107,7 @@ test('旅程34 科学建议作息：需求卡一键采用 → 目标落库双入
   const adopt = page.getByRole('button', { name: /按科学建议采用作息/ });
   await expect(adopt).toBeVisible();
   await expect(adopt).toContainText('01:00 – 09:00');
-  await expect(adopt).toContainText('MSFsc 锚定');
+  await expect(adopt).toContainText('生物钟锚定');
 
   // 采用 → 与目标一致 → 按钮消失；档案落库（就寝提醒/深夜救援由既有 watcher 重排）
   await adopt.click();

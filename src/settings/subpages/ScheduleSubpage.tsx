@@ -155,7 +155,7 @@ export const ScheduleSubpage: React.FC = () => {
               按科学建议采用 <span className="font-display">{suggestion.bed} – {suggestion.wake}</span>
             </span>
             <span className={`text-[10px] font-bold ${theme.accentText}`}>
-              {suggestion.basis === 'msf' ? 'MSFsc 锚定 ›' : '需求推算 ›'}
+              {suggestion.basis === 'msf' ? '生物钟锚定 ›' : '需求推算 ›'}
             </span>
           </button>
         )}
