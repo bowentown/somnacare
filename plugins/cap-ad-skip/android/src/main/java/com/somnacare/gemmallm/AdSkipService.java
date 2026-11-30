@@ -670,7 +670,7 @@ public class AdSkipService extends AccessibilityService {
         scanInFlight = true;
         final String activity = lastActivity;
         final boolean siblingOk = splashPossible && elapsed <= APP_RULE_HARD_LIMIT_MS;
-        scan.post(() -> {
+        boolean posted = scan.post(() -> {
             Candidate best = null;
             int nodeCount = 0;
             AccessibilityNodeInfo root = null;
@@ -688,8 +688,8 @@ public class AdSkipService extends AccessibilityService {
                     // 广告 SDK 常用独立窗口承载：启动窗口内再扫同包窗口（含活动窗口同包的情况）
                     if (best == null && siblingOk) best = findBestInSiblings(pkg, elapsed, root, activity);
                 }
-            } catch (Exception ignored) {
-                // 节点在遍历中途失效 / ROM 权限异常：静默跳过本次扫描
+            } catch (Throwable ignored) {
+                // 节点在遍历中途失效 / ROM 权限异常 / Error：静默跳过本次扫描，绝不锁死 scanInFlight
             } finally {
                 currentScanOwned = null;
                 // 跨线程节点安全：不提前 recycle 胜出目标/匹配节点（留到主线程 executeHit 完毕后释放），
@@ -705,17 +705,16 @@ public class AdSkipService extends AccessibilityService {
             final Candidate fbest = best;
             final int fnodes = nodeCount;
             Handler main = this.handler;
-            if (main != null) {
-                // 回主线程：二次校验 + 点击执行 + 全部状态记账 + 目标节点回收
-                main.post(() -> {
-                    scanInFlight = false;
-                    executeHit(fbest, pkg, elapsed, source, fnodes, activity);
-                });
-            } else {
-                recycleCandidate(fbest);
+            if (main != null && main.post(() -> {
                 scanInFlight = false;
+                executeHit(fbest, pkg, elapsed, source, fnodes, activity);
+            })) {
+                return;
             }
+            recycleCandidate(fbest);
+            scanInFlight = false;
         });
+        if (!posted) scanInFlight = false;
     }
 
     private void trackOwned(AccessibilityNodeInfo node) {

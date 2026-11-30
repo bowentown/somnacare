@@ -150,7 +150,7 @@ export const App: React.FC = () => {
         localStorage.setItem('somnacare_bedtime_start', String(now));
         uiStore.setState({ sleepStartSignal: now });
         setActiveTab('today');
-        showToast('晚安💤');
+        showToast('晚安，已进入伴眠监测');
       } catch {
         /* ignore */
       }
@@ -276,6 +276,7 @@ export const App: React.FC = () => {
       <div ref={registerMainStage} className="relative z-[2] w-full flex-1 flex flex-col min-h-0">
         <div
           aria-hidden={hasSubpage || undefined}
+          inert={hasSubpage || undefined}
           className="w-full flex-1 max-w-lg mx-auto flex flex-col min-h-0"
         >
           <header className={`px-5 pt-5 pb-3.5 flex items-center justify-between border-b ${currentTheme.cardBorder} shrink-0`}>

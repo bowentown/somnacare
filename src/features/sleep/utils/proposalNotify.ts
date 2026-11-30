@@ -73,6 +73,11 @@ function writeAction(action: ProposalAction): void {
   for (const fn of subscribers) fn(action);
 }
 
+/** 显式清除已消费的待办动作（供前台内存订阅直接消费时同步清盘，避免重启重复触发）。 */
+export function clearProposalAction(): void {
+  try { localStorage.removeItem(ACTION_KEY); } catch { /* ignore */ }
+}
+
 /** 消费一次待办动作（冷启动先读盘；6 小时内有效，避免隔天误确认）。 */
 export function consumeProposalAction(): ProposalAction | null {
   const action = readAction();

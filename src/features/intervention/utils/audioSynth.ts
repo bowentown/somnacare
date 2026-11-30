@@ -106,6 +106,9 @@ class SleepAudioSynthesizer {
       if (epoch === this.sessionEpoch) {
         this.isPlaying = false;
         this.currentType = null;
+        if (this.ctx && this.ctx.state === 'running' && typeof this.ctx.suspend === 'function') {
+          this.ctx.suspend().catch(() => { /* ignore */ });
+        }
       }
     }, 150);
   }
@@ -213,6 +216,13 @@ class SleepAudioSynthesizer {
     if (this.layers.size === 0 && this.currentType !== 'alarm') {
       this.isPlaying = false;
       this.currentType = null;
+      const epoch = this.sessionEpoch;
+      window.setTimeout(() => {
+        if (!this.isPlaying && this.layers.size === 0 && epoch === this.sessionEpoch
+          && this.ctx && this.ctx.state === 'running' && typeof this.ctx.suspend === 'function') {
+          this.ctx.suspend().catch(() => { /* ignore */ });
+        }
+      }, 240);
     } else if (this.currentType === type) {
       const remaining = [...this.layers.keys()];
       this.currentType = remaining[remaining.length - 1] ?? null;
@@ -299,6 +309,7 @@ class SleepAudioSynthesizer {
       dropGain.gain.exponentialRampToValueAtTime(0.0001, this.ctx.currentTime + 0.06);
       osc.connect(dropGain); dropGain.connect(dest);
       osc.start(); osc.stop(this.ctx.currentTime + 0.07);
+      osc.onended = () => { try { osc.disconnect(); dropGain.disconnect(); } catch { /* ignore */ } };
     }, 300);
     collect(drops);
 
@@ -478,6 +489,7 @@ class SleepAudioSynthesizer {
           noteGain.connect(master);
           osc.start(noteTime);
           osc.stop(noteTime + 2.0);
+          osc.onended = () => { try { osc.disconnect(); noteGain.disconnect(); } catch { /* ignore */ } };
         });
       };
       playChimeNote();
@@ -503,6 +515,7 @@ class SleepAudioSynthesizer {
         noteGain.connect(master);
         osc.start(noteTime);
         osc.stop(noteTime + 1.0);
+        osc.onended = () => { try { osc.disconnect(); noteGain.disconnect(); } catch { /* ignore */ } };
       };
       playStep();
       const interval = window.setInterval(playStep, 600);
@@ -522,6 +535,7 @@ class SleepAudioSynthesizer {
         noteGain.connect(master);
         osc.start(now);
         osc.stop(now + 0.25);
+        osc.onended = () => { try { osc.disconnect(); noteGain.disconnect(); } catch { /* ignore */ } };
       };
       playBeep();
       const interval = window.setInterval(playBeep, 1000);
@@ -579,6 +593,7 @@ class SleepAudioSynthesizer {
       dropGain.connect(dest);
       osc.start();
       osc.stop(this.ctx.currentTime + 0.07);
+      osc.onended = () => { try { osc.disconnect(); dropGain.disconnect(); } catch { /* ignore */ } };
     }, 180);
 
     collect(dropInterval);
@@ -687,6 +702,7 @@ class SleepAudioSynthesizer {
 
       osc.start();
       osc.stop(this.ctx.currentTime + 0.09);
+      osc.onended = () => { try { osc.disconnect(); chirpGain.disconnect(); } catch { /* ignore */ } };
     }, 320);
 
     collect(chirpTimer);

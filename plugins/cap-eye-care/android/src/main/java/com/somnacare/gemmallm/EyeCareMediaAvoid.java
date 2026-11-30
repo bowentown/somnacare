@@ -141,15 +141,15 @@ final class EyeCareMediaAvoid {
         long now = System.currentTimeMillis();
         String a11yPkg = "";
         long a11yTs = 0L;
-        // 1) 仅在本应用无障碍服务真实在跑时才信任 fg_pkg，防止服务被杀后陈旧相机包名锁死滤镜
+        // 1) 仅在本应用无障碍服务真实在跑时才信任 fg_pkg，命中即直接短路返回，
+        //    彻底省去每 2.5s 扫描 5 分钟 UsageEvents 的 IPC 功耗
         if (isOwnAccessibilityEnabled(context)) {
             try {
                 SharedPreferences sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
                 String fg = sp.getString("fg_pkg", "");
                 long since = sp.getLong("fg_pkg_since", 0L);
                 if (fg != null && !fg.isEmpty() && (now - since) <= 30 * 60_000L) {
-                    a11yPkg = fg;
-                    a11yTs = since;
+                    return fg;
                 }
             } catch (Exception ignored) {
             }

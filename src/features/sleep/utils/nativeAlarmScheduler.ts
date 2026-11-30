@@ -72,10 +72,23 @@ function hashStringToInt(str: string): number {
   return Math.abs(hash) % 100000;
 }
 
+/** 串行队列：防止启动同步与用户新增/编辑闹钟并发执行时交错 cancel/schedule 导致闹钟丢失 */
+let alarmSyncQueue: Promise<unknown> = Promise.resolve();
+
 /**
- * 将启用的闹钟集合全量同步到 Android 系统级通知调度队列
+ * 将启用的闹钟集合全量同步到 Android 系统级通知调度队列（串行执行，避免并发竞态）
  */
-export async function syncAlarmsToNative(alarms: CustomAlarmSetting[]): Promise<{ success: boolean; nativeScheduledCount: number; invalidCount: number }> {
+export function syncAlarmsToNative(alarms: CustomAlarmSetting[]): Promise<{ success: boolean; nativeScheduledCount: number; invalidCount: number }> {
+  const snapshot = alarms.map((a) => ({ ...a, repeatDays: [...(a.repeatDays || [])] }));
+  const task = alarmSyncQueue.then(
+    () => syncAlarmsToNativeImpl(snapshot),
+    () => syncAlarmsToNativeImpl(snapshot),
+  );
+  alarmSyncQueue = task.catch(() => {});
+  return task;
+}
+
+async function syncAlarmsToNativeImpl(alarms: CustomAlarmSetting[]): Promise<{ success: boolean; nativeScheduledCount: number; invalidCount: number }> {
   const plugin = nativePlugin<CapacitorLocalNotificationsPlugin>('LocalNotifications');
   if (!plugin) {
     return { success: false, nativeScheduledCount: 0, invalidCount: 0 };

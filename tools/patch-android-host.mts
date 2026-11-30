@@ -25,12 +25,35 @@ export interface PatchSummary {
 const UPDATES_PATH_ENTRY =
   '    <external-files-path name="somnacare_updates" path="Download/" />';
 
+const DATA_EXTRACTION_RULES_XML = `<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+    </device-transfer>
+</data-extraction-rules>
+`;
+
 export function patchFilePathsXml(xml: string): string {
-  if (xml.includes('name="somnacare_updates"')) return xml;
   if (!xml.includes('</paths>')) {
     throw new Error('file_paths.xml 缺少 </paths> 闭合锚点，拒绝静默跳过');
   }
-  return xml.replace('</paths>', `${UPDATES_PATH_ENTRY}\n</paths>`);
+  // 收紧 Capacitor 模板过宽的外部根目录暴露（path="."）
+  let out = xml.replace(/^[ \t]*<external-path\b[^>]*path="\."[^>]*\/>\r?\n?/gm, '');
+  if (!out.includes('name="somnacare_updates"')) {
+    out = out.replace('</paths>', `${UPDATES_PATH_ENTRY}\n</paths>`);
+  }
+  return out;
 }
 
 export function patchHostManifest(manifest: string): string {
@@ -47,6 +70,15 @@ export function patchHostManifest(manifest: string): string {
     attrs = `${attrs}\n        android:allowBackup="false"`;
   }
 
+  if (/android:dataExtractionRules\s*=\s*"[^"]*"/.test(attrs)) {
+    attrs = attrs.replace(
+      /android:dataExtractionRules\s*=\s*"[^"]*"/,
+      'android:dataExtractionRules="@xml/data_extraction_rules"',
+    );
+  } else {
+    attrs = `${attrs}\n        android:dataExtractionRules="@xml/data_extraction_rules"`;
+  }
+
   if (/android:usesCleartextTraffic\s*=\s*"[^"]*"/.test(attrs)) {
     attrs = attrs.replace(
       /android:usesCleartextTraffic\s*=\s*"[^"]*"/,
@@ -57,7 +89,11 @@ export function patchHostManifest(manifest: string): string {
   }
 
   const next = manifest.replace(appTagRe, `<application${attrs}>`);
-  if (!next.includes('android:allowBackup="false"') || !next.includes('android:usesCleartextTraffic="false"')) {
+  if (
+    !next.includes('android:allowBackup="false"')
+    || !next.includes('android:dataExtractionRules="@xml/data_extraction_rules"')
+    || !next.includes('android:usesCleartextTraffic="false"')
+  ) {
     throw new Error('AndroidManifest.xml 安全属性加固断言失败');
   }
   return next;
@@ -88,13 +124,15 @@ export function patchGradleProperties(props: string): string {
     }
   };
   ensure('android.useAndroidX', 'true');
-  ensure('android.enableJetifier', 'true');
+  // AGP 8+ 已废弃 Jetifier，全部插件已使用 AndroidX，显式禁用加速构建并消除废弃告警
+  ensure('android.enableJetifier', 'false');
   return lines.join('\n').replace(/\n*$/, '\n');
 }
 
 export function patchAndroidHost(androidDir: string): PatchSummary {
   const root = resolve(androidDir);
   const filePathsPath = join(root, 'app/src/main/res/xml/file_paths.xml');
+  const dataExtractionPath = join(root, 'app/src/main/res/xml/data_extraction_rules.xml');
   const manifestPath = join(root, 'app/src/main/AndroidManifest.xml');
   const variablesPath = join(root, 'variables.gradle');
   const gradlePropsPath = join(root, 'gradle.properties');
@@ -105,10 +143,11 @@ export function patchAndroidHost(androidDir: string): PatchSummary {
     }
   }
 
-  // 1. file_paths.xml
+  // 1. file_paths.xml + data_extraction_rules.xml (Android 12+ 阻断云备份与 D2D 迁移明文/掩码密钥)
   const origFilePaths = readFileSync(filePathsPath, 'utf-8');
   const nextFilePaths = patchFilePathsXml(origFilePaths);
   writeFileSync(filePathsPath, nextFilePaths, 'utf-8');
+  writeFileSync(dataExtractionPath, DATA_EXTRACTION_RULES_XML, 'utf-8');
 
   // 2. AndroidManifest.xml (A2 / A13)
   const origManifest = readFileSync(manifestPath, 'utf-8');

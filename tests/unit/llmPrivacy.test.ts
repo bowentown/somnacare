@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildAnalysisPrompts } from '../../src/features/coach/utils/clinicalAnalysisPrompt';
 import { maskProfileSecrets, unmaskProfileSecrets } from '../../src/shared/utils/secretMask';
+import { isSafeLlmEndpoint } from '../../src/shared/utils/llmCompat';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 
@@ -12,9 +13,11 @@ describe('LLM 提示词隐私剥离与落盘密钥掩码', () => {
     const DEEPSEEK_KEY = 'sk-SECRET-deepseek';
     const CUSTOM_KEY = 'ck-SECRET-custom';
     const profile = {
-      name: '鱼片',
+      name: '私密真名张三',
       age: 30,
       targetDurationHours: 8,
+      alarms: [{ id: 'a1', time: '07:00', label: '私人医院复查备注', enabled: true, repeatDays: [] }],
+      eyeCare: { enabled: true, warmStrength: 40 },
       aiConfig: {
         provider: 'deepseek' as const,
         deepseekApiKey: DEEPSEEK_KEY,
@@ -31,12 +34,23 @@ describe('LLM 提示词隐私剥离与落盘密钥掩码', () => {
     expect(blob).not.toContain(DEEPSEEK_KEY);
     expect(blob).not.toContain(CUSTOM_KEY);
     expect(blob).not.toContain('aiConfig');
+    // 严格白名单：绝不外发真实姓名、私人闹钟备注与护眼配置
+    expect(blob).not.toContain('私密真名张三');
+    expect(blob).not.toContain('私人医院复查备注');
+    expect(blob).not.toContain('eyeCare');
     expect(blob).toContain('"age":30');
     expect(blob).toContain('"targetDurationHours":8');
     expect(blob).toContain('2026-10-20');
     expect(blob).toContain('23:30');
     expect(systemPrompt.length).toBeGreaterThan(1000);
     expect(systemPrompt).toContain('JSON');
+
+    // 传输层 HTTPS 二次校验：放行 https 与本机调试，拒绝公网明文 http
+    expect(isSafeLlmEndpoint('https://api.deepseek.com/chat/completions')).toBe(true);
+    expect(isSafeLlmEndpoint('http://127.0.0.1:11434/v1/chat/completions')).toBe(true);
+    expect(isSafeLlmEndpoint('http://localhost:11434/v1/chat/completions')).toBe(true);
+    expect(isSafeLlmEndpoint('http://evil.example.com/v1/chat/completions')).toBe(false);
+    expect(isSafeLlmEndpoint('javascript:alert(1)')).toBe(false);
   });
 
   it('UserProfile 不新增 aiConfig 之外的凭据字段（防黑名单遗漏）', () => {

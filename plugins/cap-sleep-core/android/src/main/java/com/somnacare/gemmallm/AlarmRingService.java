@@ -192,7 +192,18 @@ public class AlarmRingService extends Service {
                 SleepCorePlugin.onRingStateChanged(true);
                 return;
             } catch (Exception fgErr) {
-                android.util.Log.w("AlarmRingService", "startForeground(specialUse) 被拒绝: " + fgErr);
+                // API 34+ 严禁降级两参 startForeground（必抛 MissingForegroundServiceTypeException）；
+                // 改为发出高优先级兜底通知并安全退出服务，避免前台超时崩溃
+                android.util.Log.w("AlarmRingService", "startForeground(specialUse) 被拒绝，回退高优通知: " + fgErr);
+                try {
+                    NotificationManager nm = getSystemService(NotificationManager.class);
+                    if (nm != null) nm.notify(20260931, n);
+                } catch (Exception ignored) {
+                }
+                ringing = false;
+                SleepCorePlugin.onRingStateChanged(false);
+                stopSelf();
+                return;
             }
         }
         startForeground(20260931, n);

@@ -43,16 +43,25 @@ export function withAutoStrength(cfg: EyeCareConfig, now: Date = new Date()): Ey
     const v = (Number.isFinite(h) ? h : 0) + (Number.isFinite(m) ? m : 0) / 60;
     return v >= 0 && v < 24 ? v : fb;
   };
-  let startH = toH(cfg.autoStart, 19);
-  let endH = toH(cfg.autoEnd, 23);
-  if (endH <= startH) {
-    endH = Math.min(23.99, startH + 4);
-  }
+  const startH = toH(cfg.autoStart, 19);
+  const rawEndH = toH(cfg.autoEnd, 23);
   const h = now.getHours() + now.getMinutes() / 60;
   let f: number;
-  if (h >= 7 && h < startH) f = 0.35;
-  else if (h >= startH && h < endH) f = 0.35 + 0.65 * ((h - startH) / (endH - startH));
-  else f = 1;
+  if (rawEndH > startH) {
+    // 常规同日渐强（如 19:00 → 23:00）
+    if (h >= 7 && h < startH) f = 0.35;
+    else if (h >= startH && h < rawEndH) f = 0.35 + 0.65 * ((h - startH) / (rawEndH - startH));
+    else f = 1;
+  } else if (rawEndH < startH) {
+    // 跨午夜渐强（如 22:00 → 01:00），不再强行钳位到 23:59
+    const span = 24 - startH + rawEndH;
+    if (h >= startH) f = 0.35 + 0.65 * ((h - startH) / span);
+    else if (h < rawEndH) f = 0.35 + 0.65 * ((24 - startH + h) / span);
+    else if (h >= 7 && h < startH) f = 0.35;
+    else f = 1;
+  } else {
+    f = h >= 7 && h < startH ? 0.35 : 1;
+  }
   return {
     ...cfg,
     warmStrength: Math.round(cfg.warmStrength * f),

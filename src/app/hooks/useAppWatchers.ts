@@ -44,35 +44,44 @@ export function useStartupAlarmSync(
           );
         }
       } catch { /* 读不到原生表时不动档案，只做常规同步 */ }
-      let alarms = userProfile.alarms || [];
+      let latestAlarms = userProfile.alarms || [];
+      // 使用函数式更新基于最新 prev.alarms 计算，绝不把异步等待期间用户刚新增的闹钟覆写掉
       if (consumedIds) {
-        let changed = false;
-        alarms = alarms.map((a) => {
-          if (!a.enabled || a.repeatDays.length !== 0) return a;
-          if (consumedIds!.has(a.id) && !nativeIds?.has(a.id)) {
-            changed = true;
-            return { ...a, enabled: false };
-          }
-          return a;
+        setUserProfile((prev) => {
+          const cur = prev.alarms || [];
+          let changed = false;
+          const next = cur.map((a) => {
+            if (!a.enabled || a.repeatDays.length !== 0) return a;
+            if (consumedIds!.has(a.id) && !nativeIds?.has(a.id)) {
+              changed = true;
+              return { ...a, enabled: false };
+            }
+            return a;
+          });
+          latestAlarms = changed ? next : cur;
+          return changed ? { ...prev, alarms: next } : prev;
         });
-        if (changed) setUserProfile((prev) => ({ ...prev, alarms }));
       } else if (nativeIds) {
         const now = new Date();
-        let changed = false;
-        alarms = alarms.map((a) => {
-          if (!a.enabled || a.repeatDays.length !== 0 || nativeIds!.has(a.id)) return a;
-          const [h, m] = a.time.split(':').map(Number);
-          const t = new Date();
-          t.setHours(h, m, 0, 0);
-          if (t.getTime() <= now.getTime()) {
-            changed = true;
-            return { ...a, enabled: false };
-          }
-          return a;
+        setUserProfile((prev) => {
+          const cur = prev.alarms || [];
+          let changed = false;
+          const next = cur.map((a) => {
+            if (!a.enabled || a.repeatDays.length !== 0 || nativeIds!.has(a.id)) return a;
+            const [h, m] = a.time.split(':').map(Number);
+            const t = new Date();
+            t.setHours(h, m, 0, 0);
+            if (t.getTime() <= now.getTime()) {
+              changed = true;
+              return { ...a, enabled: false };
+            }
+            return a;
+          });
+          latestAlarms = changed ? next : cur;
+          return changed ? { ...prev, alarms: next } : prev;
         });
-        if (changed) setUserProfile((prev) => ({ ...prev, alarms }));
       }
-      syncAlarmsToNative(alarms);
+      syncAlarmsToNative(latestAlarms);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -280,6 +289,8 @@ export function useBedtimeReminderWatch(
   active: BedtimeReminderPhase | null,
   set: (phase: BedtimeReminderPhase) => void,
 ): void {
+  const setRef = useRef(set);
+  setRef.current = set;
   useEffect(() => {
     const check = () => {
       if (active || isNativePlatform()) return; // 原生端由悬浮窗提醒（跨应用）
@@ -304,7 +315,7 @@ export function useBedtimeReminderWatch(
           const nightKey = `${nightDate.getFullYear()}-${String(nightDate.getMonth() + 1).padStart(2, '0')}-${String(nightDate.getDate()).padStart(2, '0')}`;
           if (localStorage.getItem('somnacare_reminder_fired') === nightKey) return;
           localStorage.setItem('somnacare_reminder_fired', nightKey);
-          set('ask');
+          setRef.current('ask');
         }
       } catch {
         // ignore
@@ -313,7 +324,7 @@ export function useBedtimeReminderWatch(
     check();
     const t = setInterval(check, 20_000);
     return () => clearInterval(t);
-  }, [targetBedtime, enabled, active, set]);
+  }, [targetBedtime, enabled, active]);
 }
 
 /**

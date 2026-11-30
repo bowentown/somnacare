@@ -243,6 +243,14 @@ function restoreFullBackupInner(data: FullBackup): {
   if (alreadyNight) {
     markRecordDateMigrationDone();
   }
+  // Schema < 3（早期旧备份）恢复后重置打分迁移标记，重启后自动重算至最新评分口径
+  if (typeof data.schema === 'number' && data.schema < 3) {
+    try {
+      localStorage.removeItem('somnacare_score_schema');
+    } catch {
+      /* ignore */
+    }
+  }
 
   if (data.profile && typeof data.profile === 'object') {
     let existing: Record<string, any> = {};

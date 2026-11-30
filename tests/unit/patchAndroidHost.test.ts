@@ -48,15 +48,21 @@ describe('patch-android-host 宿主结构化补丁', () => {
 
       const manifestAfter = readFileSync(join(dir, 'app/src/main/AndroidManifest.xml'), 'utf-8');
       expect(manifestAfter).toContain('android:allowBackup="false"');
+      expect(manifestAfter).toContain('android:dataExtractionRules="@xml/data_extraction_rules"');
       expect(manifestAfter).toContain('android:usesCleartextTraffic="false"');
       expect(manifestAfter).not.toContain('android:allowBackup="true"');
 
       const filePathsAfter = readFileSync(join(dir, 'app/src/main/res/xml/file_paths.xml'), 'utf-8');
       expect(filePathsAfter).toContain('name="somnacare_updates"');
+      expect(filePathsAfter).not.toContain('path="."');
+
+      const rulesAfter = readFileSync(join(dir, 'app/src/main/res/xml/data_extraction_rules.xml'), 'utf-8');
+      expect(rulesAfter).toContain('<device-transfer>');
+      expect(rulesAfter).toContain('<exclude domain="sharedpref" path="." />');
 
       const propsAfter = readFileSync(join(dir, 'gradle.properties'), 'utf-8');
       expect(propsAfter).toContain('android.useAndroidX=true');
-      expect(propsAfter).toContain('android.enableJetifier=true');
+      expect(propsAfter).toContain('android.enableJetifier=false');
 
       // 第二次执行应完全幂等，不重复追加
       const second = patchAndroidHost(dir);
@@ -94,6 +100,6 @@ describe('patch-android-host 宿主结构化补丁', () => {
     const out = patchGradleProperties('android.useAndroidX=false\n');
     expect(out.match(/android\.useAndroidX=/g)?.length).toBe(1);
     expect(out).toContain('android.useAndroidX=true');
-    expect(out).toContain('android.enableJetifier=true');
+    expect(out).toContain('android.enableJetifier=false');
   });
 });

@@ -195,6 +195,18 @@ describe('规律度 / SRI / 个人需求 / MSFsc / 睡债 / 科学作息建议',
     const debtRecs = [240, 240, 240, 420, 420, 420, 420].map((d, i) => mkN(i, d));
     expect(computeSleepDebt(debtRecs, 420, 'night', NOW, 14).debtMinutes).toBe(540);
     expect(computeSleepDebt(Array.from({ length: 7 }, (_, i) => mkN(i, 420)), 420, 'night', NOW, 14).debtMinutes).toBe(0);
+    // 近 7 晚精确覆盖 D-7 .. D-1 共 7 个已完成夜晚（不再少算第 7 晚）
+    const sevenCompletedNights = Array.from({ length: 7 }, (_, idx) => {
+      const d = new Date(2026, 10, 15 - (idx + 1)); // 11-08 .. 11-14
+      const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      return { ...mkN(idx, 360), id: `d7-${idx}`, date };
+    });
+    const debt7 = computeSleepDebt(sevenCompletedNights, 420, 'night', NOW, 7);
+    expect(debt7.nights).toBe(7);
+    expect(debt7.debtMinutes).toBe(420);
+    // 白天作息当日主睡应纳入睡债统计
+    const dayToday = { ...mkN(99, 360, '10:00', '16:00'), id: 'day-today', date: '2026-11-15' };
+    expect(computeSleepDebt([dayToday], 420, 'day', NOW, 7)).toEqual({ debtMinutes: 60, nights: 1 });
 
     const stale = ['2026-08-01', '2026-08-02', '2026-08-03', '2026-08-04', '2026-08-05', '2026-08-06', '2026-08-07'].map((d, i) => ({
       ...mkN(i, 300),

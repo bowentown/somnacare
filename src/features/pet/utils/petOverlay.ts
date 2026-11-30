@@ -348,6 +348,7 @@ export async function startPet(
 export async function syncPet(
   records: SleepRecord[],
   profile: UserProfile,
+  options?: { allowLlm?: boolean },
 ): Promise<void> {
   const g = gemma();
   if (!g || !isPetEnabled()) return;
@@ -370,25 +371,25 @@ export async function syncPet(
       return;
     }
   } catch {
-    /* 桌宠没开或服务已停，忽略 */
+    // 桌宠没开或原生桥异常时立即中止，绝不继续发起付费 LLM 请求
+    return;
   }
 
-  if (!cached && !sayInFlight) {
+  const allowLlm = options?.allowLlm ?? true;
+  if (allowLlm && !cached && !sayInFlight) {
     sayInFlight = true;
     void generatePetSayLinesLlm(records, profile)
       .then((lines) => {
         if (!lines || !g || !isPetEnabled()) return;
-        try {
-          void g.petSync({
+        return Promise.resolve(
+          g.petSync({
             say: [...lines, ...localLines.slice(0, 3)].join('\n'),
             bubbleEvery: getBubbleEvery(),
             skin: getPetSkin(),
             ...petContext(records, new Date()),
             ...stimulusPayload(profile),
-          });
-        } catch {
-          /* ignore */
-        }
+          }),
+        ).catch(() => { /* ignore */ });
       })
       .catch(() => { /* ignore */ })
       .finally(() => {
@@ -397,7 +398,7 @@ export async function syncPet(
   }
 }
 
-/** 防抖同步桌宠（默认 300ms）：供 App.tsx 挂载使用，避免连续改配置时高频桥接与并发请求 */
+/** 防抖同步桌宠（默认 300ms）：后台状态联动仅刷新本地上下文与已缓存语录，绝不静默消耗付费 LLM 额度 */
 export function syncPetDebounced(
   records: SleepRecord[],
   profile: UserProfile,
@@ -409,7 +410,7 @@ export function syncPetDebounced(
   }
   syncDebounceTimer = setTimeout(() => {
     syncDebounceTimer = null;
-    void syncPet(records, profile);
+    void syncPet(records, profile, { allowLlm: false });
   }, delayMs);
   return () => {
     if (syncDebounceTimer !== null) {

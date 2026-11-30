@@ -3,6 +3,7 @@ import { classifyIntent, generateLocalChatReply } from './clinicalSleepEngine';
 import { nightsOnly } from '../../sleep/utils/recordFilter';
 import { fetchJsonWithTimeout } from '../../../shared/utils/fetchJson';
 import {
+  assertSafeLlmEndpoint,
   formatCloudLlmError,
   isOfficialDeepSeekThinkingEndpoint,
   mergeConsecutiveUserMessages,
@@ -138,9 +139,11 @@ export async function dispatchCoachChat(params: SendCoachChatParams): Promise<vo
       (cfg?.provider === 'custom_openai' && cfg.customApiKey && cfg.customBaseUrl)
     ) {
       const isCustom = cfg.provider === 'custom_openai';
-      const endpoint = isCustom
-        ? normalizeChatCompletionsEndpoint(cfg.customBaseUrl || '')
-        : 'https://api.deepseek.com/chat/completions';
+      const endpoint = assertSafeLlmEndpoint(
+        isCustom
+          ? normalizeChatCompletionsEndpoint(cfg.customBaseUrl || '')
+          : 'https://api.deepseek.com/chat/completions',
+      );
       const modelToUse = isCustom
         ? cfg.customModelName || 'deepseek-chat'
         : cfg.deepseekModel || 'deepseek-flash';

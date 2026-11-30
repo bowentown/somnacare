@@ -34,8 +34,12 @@ export function syncWidgetsDebounced(records: SleepRecord[], profile: UserProfil
       const payload = toNativeWidgetPayload(snapshot);
       const hash = JSON.stringify(payload);
       if (hash === lastPayloadHash) return;
-      lastPayloadHash = hash;
-      void Promise.resolve(plugin.syncSnapshot(payload)).catch(() => {});
+      // 桥接成功后再更新去重 hash，确保偶发失败时下次同步能够自动重试
+      void Promise.resolve(plugin.syncSnapshot(payload))
+        .then(() => {
+          lastPayloadHash = hash;
+        })
+        .catch(() => {});
     } catch {
       /* ignore */
     }

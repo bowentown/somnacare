@@ -95,7 +95,13 @@ public class BedtimeQuickWidgetProvider extends AppWidgetProvider {
         PendingIntent piBreathe = WidgetTheme.launchDeepLink(context, 4103, "intervention/wind-down");
         if (piBreathe != null) views.setOnClickPendingIntent(R.id.widget_btn_breathe, piBreathe);
 
-        PendingIntent piEye = WidgetTheme.toggleEyeCareBroadcast(context, 4104);
+        // 缺少悬浮窗权限时直接绑定 Activity DeepLink（免疫 Android 14+ BAL 广播拉起限制）；
+        // 已授权则继续走零界面显式广播就地秒切
+        boolean hasOverlayPerm = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.M
+                || android.provider.Settings.canDrawOverlays(context);
+        PendingIntent piEye = hasOverlayPerm
+                ? WidgetTheme.toggleEyeCareBroadcast(context, 4104)
+                : WidgetTheme.launchDeepLink(context, 4104, "eyecare");
         if (piEye != null) views.setOnClickPendingIntent(R.id.widget_btn_eyecare, piEye);
 
         PendingIntent piRoot = WidgetTheme.launchDeepLink(context, 4107, "today");

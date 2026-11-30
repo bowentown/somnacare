@@ -103,7 +103,14 @@ const EyeCareTabInner: React.FC = () => {
   const [pickerOpen, setPickerOpen] = useState(false);
   const pickerA11y = useModalA11y(pickerOpen, () => setPickerOpen(false), '护眼滤镜颜色选择');
 
-  const patch = (p: Partial<EyeCareConfig>) => onUpdateProfile({ eyeCare: { ...cfg, ...p } });
+  // 函数式更新基于最新 profileStore，避免快速拖滑杆或切预设时旧闭包覆写刚改的字段
+  const patch = useCallback(
+    (p: Partial<EyeCareConfig>) =>
+      onUpdateProfile((prev) => ({
+        eyeCare: { ...(prev.eyeCare ?? DEFAULT_EYE_CARE), ...p },
+      })),
+    [onUpdateProfile],
+  );
 
   // 仅负责权限、远眺与原生真实状态反同步；滤镜应用与定时轮询已收敛到 App.tsx + 原生 AlarmManager，消除重复轮询
   const syncNative = useCallback(() => {
@@ -155,11 +162,18 @@ const EyeCareTabInner: React.FC = () => {
         return;
       }
     }
+    const latest = { ...(profileStore.getState().profile.eyeCare ?? DEFAULT_EYE_CARE), enabled: next };
     patch({ enabled: next });
     if (next) {
-      const applied = await applyEyeCare({ ...cfg, enabled: true });
+      const applied = await applyEyeCare(latest);
       setNativeStatus((prev) => (prev ? { ...prev, active: applied, nightRead: false } : prev));
-      onToast(applied ? '护眼滤镜已开启，全局生效' : '护眼滤镜将在定时窗口内自动生效');
+      if (applied) {
+        onToast('护眼滤镜已开启，全局生效');
+      } else if (latest.scheduleEnabled && !isInEyeCareWindow(latest)) {
+        onToast('护眼滤镜将在定时窗口内自动生效');
+      } else {
+        onToast('护眼滤镜未能立即启动，请检查悬浮窗权限');
+      }
     } else {
       await stopEyeCareNow();
       setNativeStatus((prev) => (prev ? { ...prev, active: false, nightRead: false, autoPaused: false } : prev));

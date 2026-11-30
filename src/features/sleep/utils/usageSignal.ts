@@ -221,7 +221,13 @@ export async function queryWindDownApps(
   }
 }
 
-/** 一键清除（设置页/趋势页入口）。 */
+const usageClearListeners = new Set<() => void>();
+export function registerUsageClearListener(fn: () => void): () => void {
+  usageClearListeners.add(fn);
+  return () => usageClearListeners.delete(fn);
+}
+
+/** 一键清除（设置页/趋势页入口）：同时清理本地缓存、亮屏事件缓存与上游内存订阅池。 */
 export function clearUsageData(): void {
   try {
     localStorage.removeItem(CACHE_KEY);
@@ -229,6 +235,9 @@ export function clearUsageData(): void {
   eventsCacheEpoch += 1;
   eventsCache = null;   // 亮屏事件缓存一并失效
   eventsInFlight.clear();
+  for (const fn of usageClearListeners) {
+    try { fn(); } catch { /* ignore */ }
+  }
 }
 
 // ── 原始亮屏事件（SensibleSleep 模型输入，第 26 轮）──

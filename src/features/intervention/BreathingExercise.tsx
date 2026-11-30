@@ -83,27 +83,41 @@ export const BreathingExercise: React.FC<BreathingExerciseProps> = ({ onRoundCom
     setCountdown(BREATH_MODES[nextMode].steps[0].seconds);
   };
 
+  const roundCallbackRef = React.useRef(onRoundComplete);
+  roundCallbackRef.current = onRoundComplete;
+  const phaseStateRef = React.useRef({ stepIdx: 0, countdown: spec.steps[0].seconds, rounds: 0 });
+  phaseStateRef.current.stepIdx = stepIdx;
+  phaseStateRef.current.countdown = countdown;
+  phaseStateRef.current.rounds = completedRounds;
+
   useEffect(() => {
     if (!isActive) return;
     const timer = window.setInterval(() => {
-      setCountdown((prev) => {
-        if (prev > 1) return prev - 1;
-        tapTick();
-        const nextIdx = (stepIdx + 1) % spec.steps.length;
-        setStepIdx(nextIdx);
-        playBreathingCue(spec.steps[nextIdx].phase);
-        if (nextIdx === 0) {
-          setCompletedRounds((r) => {
-            const next = r + 1;
-            onRoundComplete?.(next);
-            return next;
-          });
-        }
-        return spec.steps[nextIdx].seconds;
-      });
+      const cur = phaseStateRef.current;
+      if (cur.countdown > 1) {
+        const nextCd = cur.countdown - 1;
+        cur.countdown = nextCd;
+        setCountdown(nextCd);
+        return;
+      }
+      // 副作用移出 React state updater，杜绝严格模式下音频与马达双重触发
+      tapTick();
+      const nextIdx = (cur.stepIdx + 1) % spec.steps.length;
+      const nextCd = spec.steps[nextIdx].seconds;
+      cur.stepIdx = nextIdx;
+      cur.countdown = nextCd;
+      setStepIdx(nextIdx);
+      setCountdown(nextCd);
+      playBreathingCue(spec.steps[nextIdx].phase);
+      if (nextIdx === 0) {
+        const nextRounds = cur.rounds + 1;
+        cur.rounds = nextRounds;
+        setCompletedRounds(nextRounds);
+        roundCallbackRef.current?.(nextRounds);
+      }
     }, 1000);
     return () => clearInterval(timer);
-  }, [isActive, stepIdx, spec, onRoundComplete]);
+  }, [isActive, spec]);
 
   const handleStart = () => {
     tapTick();

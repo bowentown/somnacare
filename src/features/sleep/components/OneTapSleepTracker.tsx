@@ -8,18 +8,20 @@ import { formatDurationChinese } from '../utils/sleepScore';
 import { buildRecordFromWindow } from '../utils/recordBuilder';
 import { Smartphone } from 'lucide-react';
 import { computeProposal, computeModelProposal, type Proposal } from '../utils/proposal';
-import { recordEngineRun, recordOutcome, recordAdjustment, recordNegativeLabel } from '../utils/modelShadow';
+import { recordEngineRun, recordAdjustment, recordNegativeLabel } from '../utils/modelShadow';
 import { ensureUsageLoaded, subscribeUsage, getCachedUsageDays } from '../utils/usageStore';
 import { getScreenOnEventsCacheAt, queryScreenOnEvents, usageHasPermission, usageOpenSettings } from '../utils/usageSignal';
 import { clearProposalUnlock, getProposalUnlock, initProposalUnlockFromStorage, subscribeProposalUnlock } from '../utils/proposalUnlock';
 import { recordResumeOutcome, subscribeAppResume } from '../../../shared/utils/appResume';
 import {
   cancelProposalNotification,
+  clearProposalAction,
   consumeProposalAction,
   scheduleProposalNotification,
   subscribeProposalAction,
   type ProposalAction,
 } from '../utils/proposalNotify';
+import { uiStore } from '../../../shared/store/uiStore';
 import { isNativePlatform } from '../utils/nativeAlarmScheduler';
 import { ThemeConfig } from '../../../shared/theme/themeStyles';
 import { useModalA11y } from '../../../shared/utils/modalA11y';
@@ -353,7 +355,7 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
       recordAdjustment(adjustedProposal.targetDate, bedShift, wakeShift);
     }
     markHandled();
-    recordOutcome(adjustedProposal.targetDate, built.record.bedtime, built.record.wakeTime, 'confirmed');
+    // recordOutcome('confirmed') 由 onSaveRecord → saveManualSleepRecord 统一记录一次，避免双重计数
     setCompletedRecord(built.record);
     setSessionTruncated(built.truncated);
     setShowSummaryModal(true);
@@ -389,10 +391,11 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
     });
   }, [visibleProposal?.targetDate, visibleProposal?.bedtime, visibleProposal?.wakeTime, recordMode, sessionActive]);
 
-  // 消费通知动作：确认/改一下只在目标夜匹配时执行（隔夜残留自然失效）
+  // 消费通知动作：确认/改一下只在目标夜匹配时执行（隔夜残留自然失效），并同步清除持久化待办键
   useEffect(() => {
     if (!pendingAction || !visibleProposal) return;
     if (pendingAction.date !== visibleProposal.targetDate) return;
+    clearProposalAction();
     if (pendingAction.type === 'confirm') handleAcceptProposal();
     else handleEditProposal();
     setPendingAction(null);
@@ -434,6 +437,8 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
     const now = Date.now();
     setSleepStartTime(now);
     try { localStorage.setItem('somnacare_bedtime_start', String(now)); } catch { /* 持久化丢失可接受 */ }
+    // 通知全局 uiStore 同步刷新桌面小组件实时监测态
+    uiStore.setState({ sleepStartSignal: now });
     onMonitoringStart?.();   // 晨间确认提醒随监测开始排定（第 124 轮）
   };
 
@@ -487,6 +492,7 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
 
     localStorage.removeItem('somnacare_bedtime_start');
     setSleepStartTime(null);
+    uiStore.setState({ sleepStartSignal: 0 });
     setCompletedRecord(newRecord);
     setSessionTruncated(sessionTruncated);
     setShowSummaryModal(true);
@@ -504,6 +510,7 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
     if (!ok) return;
     localStorage.removeItem('somnacare_bedtime_start');
     setSleepStartTime(null);
+    uiStore.setState({ sleepStartSignal: 0 });
   };
 
   const formatElapsed = (mins: number) => {

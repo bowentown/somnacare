@@ -145,18 +145,24 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
     // 申请 WakeLock——按系统超时自动息屏后计时器冻结、进程可能被杀。
     // WebView 的 https://localhost 满足安全上下文；不支持的环境静默跳过。
     let wakeLock: any = null;
+    let wakeLockCancelled = false;
     const acquireWakeLock = async () => {
       try {
         const wl = (navigator as any).wakeLock;
         if (!wl) return;
         // 已持有但被系统释放过的 sentinel 重复 request 是安全的（返回新句柄）
-        wakeLock = await wl.request('screen');
+        const sentinel = await wl.request('screen');
+        if (wakeLockCancelled) {
+          sentinel?.release?.().catch(() => {});
+          return;
+        }
+        wakeLock = sentinel;
       } catch { /* 息屏策略拒绝或不受支持：不影响监测本身 */ }
     };
     void acquireWakeLock();
     const onVisibility = () => {
       // 解锁回到前台时系统会释放 wakeLock，需要重新申请
-      if (document.visibilityState === 'visible') void acquireWakeLock();
+      if (document.visibilityState === 'visible' && !wakeLockCancelled) void acquireWakeLock();
     };
     document.addEventListener('visibilitychange', onVisibility);
 
@@ -164,6 +170,7 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
     startNoiseDetection();
 
     return () => {
+      wakeLockCancelled = true;
       clearInterval(clockTimer);
       document.removeEventListener('visibilitychange', onVisibility);
       if (wakeLock?.release) wakeLock.release().catch(() => {});
@@ -387,7 +394,28 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
     onClose();
   };
 
-  const { ref: a11yRef, dialogProps } = useModalA11y(isOpen, onClose, '整夜睡眠记录');
+  const handleRequestClose = async () => {
+    // 会话进行中（>2 分钟）的关闭 = 丢弃未保存的整晚记录——破坏性操作必须二次确认；
+    // 无论是点右上角关闭还是按系统返回键/Escape，均统一停止白噪音并清理会话键
+    if (elapsedSeconds > 120) {
+      const ok = await confirmDialog({
+        title: '放弃未保存的记录',
+        message: `已记录 ${Math.floor(elapsedSeconds / 60)} 分钟，关闭将丢弃本次未保存的整夜记录，确定？`,
+        confirmText: '确认放弃',
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    sleepAudio.stop();
+    setIsAudioPlaying(false);
+    clearActiveSleepSession();
+    onClose();
+  };
+
+  // 按日历日期缓存月相计算，避免 4Hz 麦克风采样触发每帧重复天文计算
+  const moonInfo = useMemo(() => getMoonInfo(), [currentDate]);
+
+  const { ref: a11yRef, dialogProps } = useModalA11y(isOpen, () => { void handleRequestClose(); }, '整夜睡眠记录');
   if (!isOpen) return null;
 
   const elapsedHours = Math.floor(elapsedSeconds / 3600);
@@ -397,7 +425,7 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
   // portal 到 body：分区滑动容器带 translate3d，fixed 退化 → 跨页
   return createPortal(
     <div ref={a11yRef} {...dialogProps} className={`fixed inset-0 z-[100] ${theme.pageBg} ${theme.textPrimary} flex flex-col justify-between p-6 select-none overflow-y-auto`}>
-      {/* 氛围背景：星点闪烁 + 顶部主题色极光辉光 */}
+      {/* 氛围背景：星点闪烁 + 轻量顶部径向微光（移除整夜常驻 blur-3xl 高斯模糊省电） */}
       <div className="absolute inset-0 pointer-events-none overflow-hidden">
         {stars.map((s, i) => (
           <span
@@ -414,8 +442,8 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
           />
         ))}
         <div
-          className="absolute -top-32 left-0 right-0 mx-auto w-[28rem] h-[28rem] rounded-full blur-3xl"
-          style={{ background: `radial-gradient(circle, ${theme.accentHex}1f 0%, transparent 70%)` }}
+          className="absolute -top-32 left-0 right-0 mx-auto w-[28rem] h-[28rem] rounded-full"
+          style={{ background: `radial-gradient(circle, ${theme.accentHex}1f 0%, transparent 68%)` }}
         />
       </div>
 
@@ -426,21 +454,8 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
           <span className={`text-xs font-medium ${theme.textSecondary}`}>极光睡眠监测中</span>
         </div>
         <button
-          onClick={async () => {
-            // 会话进行中（>2 分钟）的关闭 = 丢弃未保存的整晚记录——破坏性
-            // 操作与"取消记录"同防护级，必须确认（第 51 轮审计）
-            if (elapsedSeconds > 120) {
-              const ok = await confirmDialog({
-                title: '放弃未保存的记录',
-                message: `已记录 ${Math.floor(elapsedSeconds / 60)} 分钟，关闭将丢弃本次未保存的整夜记录，确定？`,
-                confirmText: '确认放弃',
-                danger: true,
-              });
-              if (!ok) return;
-            }
-            clearActiveSleepSession();
-            onClose();
-          }}
+          type="button"
+          onClick={() => { void handleRequestClose(); }}
           aria-label="关闭整夜记录"
           className={`p-2 rounded-full ${theme.cardInnerBg} ${theme.textMuted} hover:opacity-80 transition-opacity`}
         >
@@ -461,14 +476,14 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
               <MoonDisc
                 size={76}
                 litColor={theme.accentHex}
-                darkColor={theme.pageBg.includes('amber') ? '#1c130b' : '#0a1120'}
+                darkColor={theme.id === 'warm_amber' ? '#1c130b' : theme.id === 'pure_dark' ? '#08080a' : '#0a1120'}
                 strokeColor={theme.accentHex}
               />
             </div>
           </div>
 
           <div className={`text-xs ${theme.accentText} font-medium tracking-wide mb-1`}>
-            {currentDate} · {getMoonInfo().phaseName}（月龄 {getMoonInfo().age.toFixed(1)} 天）
+            {currentDate} · {moonInfo.phaseName}（月龄 {moonInfo.age.toFixed(1)} 天）
           </div>
           <div className="text-5xl font-display font-bold tracking-tight text-white mb-2 tabular-nums">
             {currentTime || '23:45:00'}

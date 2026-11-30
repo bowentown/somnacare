@@ -123,6 +123,8 @@ const CoachTabInner: React.FC = () => {
 
   const [inputText, setInputText] = useState('');
   const [isSendingChat, setIsSendingChat] = useState(false);
+  /** 同步发送锁：防止快速双击在同一事件循环内绕过 React 异步 state 并发发出两条流式请求 */
+  const sendingChatRef = useRef(false);
   const [showSessions, setShowSessions] = useState(false);
   const chatStickRef = useRef(true);
   const chatInputRef = useRef<HTMLInputElement>(null);
@@ -226,7 +228,8 @@ const CoachTabInner: React.FC = () => {
 
   const handleSendMessage = async (textToSend?: string) => {
     const text = textToSend || inputText;
-    if (!text.trim() || isSendingChat) return;
+    if (!text.trim() || sendingChatRef.current || isSendingChat) return;
+    sendingChatRef.current = true;
     const targetId = chat.activeId;
     const targetMessages = chat.sessions.find((s) => s.id === targetId)?.messages ?? [];
 
@@ -262,6 +265,7 @@ const CoachTabInner: React.FC = () => {
         },
       });
     } finally {
+      sendingChatRef.current = false;
       setIsSendingChat(false);
     }
   };

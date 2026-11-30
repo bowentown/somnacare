@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Share2, Sparkles } from 'lucide-react';
 import type { SleepRecord, UserProfile } from '../../shared/types/sleep';
 import type { ThemeConfig } from '../../shared/theme/themeStyles';
@@ -32,29 +32,32 @@ export const TrendsSummarySection: React.FC<TrendsSummarySectionProps> = React.m
   onUpdateProfile,
   onOpenShare,
 }) {
-  if (records.length === 0) return null;
+  const derived = useMemo(() => {
+    if (records.length === 0) return null;
+    const sum = summarizeWeek(records);
+    const weekReport = computeWeekReport(records);
+    const sri = computeSRI(records, chronotype);
+    const need = computeSleepNeed(records, Math.round((targetDurationHours || 8) * 60), chronotype);
+    const msf = computeMSFsc(records, chronotype);
+    const debt = computeSleepDebt(records, need.needMinutes, chronotype);
+    const scheduleSuggestion = computeSuggestedSchedule(need.needMinutes, msf ? msf.msfMinutes : null, {
+      bed: targetBedtime ?? '23:30',
+      wake: targetWakeTime ?? '07:30',
+      durationHours: targetDurationHours ?? 8,
+    });
+    const recentNights = nightsOnly(records).slice(0, 7);
+    const avgEfficiency = recentNights.length
+      ? Math.round(recentNights.reduce((a, r) => a + r.sleepEfficiency, 0) / recentNights.length)
+      : null;
+    return { sum, weekReport, sri, need, msf, debt, scheduleSuggestion, avgEfficiency };
+  }, [records, chronotype, targetDurationHours, targetBedtime, targetWakeTime]);
+
+  if (!derived) return null;
 
   const innerBg = theme.cardInnerBg || 'bg-[#0a0f1d]';
   const innerBorder = theme.cardInnerBorder || 'border-slate-700/80';
   const textMuted = theme.textMuted || 'text-slate-400';
-
-  const sum = summarizeWeek(records);
-  const weekReport = computeWeekReport(records);
-  const sri = computeSRI(records, chronotype);
-  const need = computeSleepNeed(records, Math.round((targetDurationHours || 8) * 60), chronotype);
-  const msf = computeMSFsc(records, chronotype);
-  const debt = computeSleepDebt(records, need.needMinutes, chronotype);
-
-  const scheduleSuggestion = computeSuggestedSchedule(need.needMinutes, msf ? msf.msfMinutes : null, {
-    bed: targetBedtime ?? '23:30',
-    wake: targetWakeTime ?? '07:30',
-    durationHours: targetDurationHours ?? 8,
-  });
-
-  const recentNights = nightsOnly(records).slice(0, 7);
-  const avgEfficiency = recentNights.length
-    ? Math.round(recentNights.reduce((a, r) => a + r.sleepEfficiency, 0) / recentNights.length)
-    : null;
+  const { sum, weekReport, sri, need, msf, debt, scheduleSuggestion, avgEfficiency } = derived;
 
   return (
     <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-4`}>

@@ -178,11 +178,12 @@ export function useTabSwipe(activeTab: NavTab, hydrated: boolean) {
 
     const finish = (e: PointerEvent) => {
       const d = dragRef.current;
-      if (!d) return;
+      // 多指触控防护：先核对 pointerId，次指抬起绝不能清空主指 dragRef 导致轨道卡死半屏
+      if (!d || d.id !== e.pointerId) return;
       dragRef.current = null;
       setGestureLive(false);
       document.documentElement.classList.remove('gesture-live');
-      if (d.skip || d.id !== e.pointerId || d.locked !== 'h') return;
+      if (d.skip || d.locked !== 'h') return;
 
       const now = performance.now();
       const recent = d.samples.filter((s) => now - s.t <= VEL_WINDOW);

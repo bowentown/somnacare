@@ -63,7 +63,7 @@ public class BedtimeOverlayService extends Service {
     private final android.os.Handler mainHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private Runnable autoDismiss;                          // 未触发的超时回调引用，dismiss 时取消
     private boolean dismissing = false;
-    private static WindowManager wmRef;
+    private WindowManager wmRef;
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -144,10 +144,14 @@ public class BedtimeOverlayService extends Service {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
-        @Override
+    @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         try {
-            startForegroundCompat();
+            if (!startForegroundCompat()) {
+                fallbackNotification();
+                stopSelf();
+                return START_NOT_STICKY;
+            }
             showOverlay();
         } catch (Exception ignored) {
         }
@@ -161,7 +165,17 @@ public class BedtimeOverlayService extends Service {
             stopSelf();
             return;
         }
-        if (overlay != null) return; // 已在显示
+        if (overlay != null) {
+            if (!dismissing) return; // 已在正常显示
+            // 若旧浮层正处于退场动画期间又收到新触发，立即清理旧实例不吞事件
+            mainHandler.removeCallbacksAndMessages(null);
+            try {
+                if (wmRef != null) wmRef.removeViewImmediate(overlay);
+            } catch (Exception ignored) {
+            }
+            overlay = null;
+            dismissing = false;
+        }
         dismissing = false;
 
         WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
@@ -456,7 +470,7 @@ public class BedtimeOverlayService extends Service {
         }
     }
 
-    private void startForegroundCompat() {
+    private boolean startForegroundCompat() {
         try {
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (nm != null && Build.VERSION.SDK_INT >= 26) {
@@ -479,18 +493,14 @@ public class BedtimeOverlayService extends Service {
                     .setOnlyAlertOnce(true)
                     .build();
             if (Build.VERSION.SDK_INT >= 34) {
-                try {
-                    startForeground(NOTIFICATION_ID, notif,
-                            android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-                    return;
-                } catch (Exception ignored) {
-                }
+                startForeground(NOTIFICATION_ID, notif,
+                        android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                return true;
             }
-            try {
-                startForeground(NOTIFICATION_ID, notif);
-            } catch (Exception ignored) {
-            }
+            startForeground(NOTIFICATION_ID, notif);
+            return true;
         } catch (Exception ignored) {
+            return false;
         }
     }
 

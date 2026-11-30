@@ -8,6 +8,7 @@
  */
 import { nativePlugin } from '../../../shared/native/nativeBridge';
 import {
+  assertSafeLlmEndpoint,
   isOfficialDeepSeekThinkingEndpoint,
   normalizeChatCompletionsEndpoint,
 } from '../../../shared/utils/llmCompat';
@@ -15,7 +16,7 @@ import {
 export async function callLlm(cfg: any, system: string, user: string, kind?: string): Promise<string | null> {
   try {
     const isCustom = cfg.provider === 'custom_openai';
-    const endpoint = llmEndpoint(cfg);
+    const endpoint = assertSafeLlmEndpoint(llmEndpoint(cfg));
     const model = llmModel(cfg);
     const includeThinking = isOfficialDeepSeekThinkingEndpoint(endpoint, model, isCustom);
     // 25s 超时：此前裸 fetch 挂起会让 busy 永远 true、整个弹窗像坏了

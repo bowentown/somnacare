@@ -59,9 +59,25 @@ export interface AnalysisPrompts {
   userPrompt: string;
 }
 
+/** 严格字段白名单：仅向云端模型发送睡眠医学相关脱敏字段，绝不透传姓名、私人闹钟备注、护眼配置或任何凭据 */
+const SAFE_PROFILE_KEYS = [
+  'age',
+  'chronotype',
+  'targetBedtime',
+  'targetWakeTime',
+  'targetDurationHours',
+  'smartWakeWindowMinutes',
+] as const;
+
 export function buildAnalysisPrompts(recentLogs: unknown, userProfile: unknown): AnalysisPrompts {
-  const { aiConfig: _stripAi, ...safeProfile } = (userProfile || {}) as Record<string, unknown>;
-  const userPrompt = `用户档案：${JSON.stringify(Object.keys(safeProfile).length ? safeProfile : { age: 28, targetHours: 8 })}
+  const raw = (userProfile && typeof userProfile === 'object' ? userProfile : {}) as Record<string, unknown>;
+  const safeProfile: Record<string, unknown> = {};
+  for (const k of SAFE_PROFILE_KEYS) {
+    if (raw[k] !== undefined && raw[k] !== null && raw[k] !== '') {
+      safeProfile[k] = raw[k];
+    }
+  }
+  const userPrompt = `用户档案：${JSON.stringify(Object.keys(safeProfile).length ? safeProfile : { age: 28, targetDurationHours: 8 })}
 近期睡眠记录数据：
         ${JSON.stringify(recentLogs)}
 

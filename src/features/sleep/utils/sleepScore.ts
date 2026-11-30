@@ -195,10 +195,18 @@ export function computeSleepDebt(
   now: Date = new Date(),
   days = 7,
 ): { debtMinutes: number; nights: number } {
-  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (days - 1));
+  // 排除今晚时窗口起点须回溯完整的 days 天（如 days=7 → [D-7 .. D-1] 共 7 晚）；
+  // 白天作息主睡已在当日完成，窗口为 [D-(days-1) .. D] 共 days 天
+  const includeToday = chronotype === 'day';
+  const start = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() - (includeToday ? days - 1 : days),
+  );
   const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   const nights = nightsOnly(records).filter((r) => {
-    if (r.date >= todayKey) return false;   // 今晚未完成，不计
+    if (!includeToday && r.date >= todayKey) return false;   // 夜间作息今晚未完成，不计
+    if (includeToday && r.date > todayKey) return false;
     const t = new Date(r.date + 'T12:00:00').getTime();
     return t >= start.getTime();
   });
@@ -209,19 +217,17 @@ export function computeSleepDebt(
 /**
  * 近 7 夜欠觉比 0（睡饱）~1（严重欠觉）（第 116 轮抽共享）：池塘天气的
  * 唯一数据源（氛围用，刻意单档宽阈值，不是仪表盘指标）。与 computeSleepDebt
- * 的差别：这里按平均时长比值计（睡多的夜不抵扣欠的夜），且含今晚。
+ * 的差别：这里按平均时长比值计（睡多的夜不抵扣欠的夜）。
  */
 export function computeSleepDebtRatio(
   records: SleepRecord[],
   targetMinutes: number,
   days = 7,
 ): number {
-  // 近 N 夜必须按【日期窗口】过滤（第 135 轮修正）：此前只 slice 条数——
-  // 停记三个月的用户，池塘天气仍按三个月前的睡眠状态渲染（实测复现）。
-  // 与 computeSleepNeed/computeSleepDebt 同一窗口口径：本地日期界，不含今晚。
+  // 近 N 夜必须按【日期窗口】过滤（第 135 轮修正）：不含今天时起点回溯完整 days 天
   const now = new Date();
   const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const windowStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (days - 1)).getTime();
+  const windowStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - days).getTime();
   const nights = nightsOnly(records)
     .filter((r) => {
       const t = new Date(r.date + 'T12:00:00').getTime();
@@ -253,16 +259,10 @@ export function generateSleepStages(
   const [bHour, bMin] = bedtimeStr.split(':').map(Number);
   const [wHour, wMin] = wakeTimeStr.split(':').map(Number);
 
-  let bedDate = new Date();
-  bedDate.setHours(bHour, bMin, 0, 0);
-
-  let wakeDate = new Date();
-  wakeDate.setHours(wHour, wMin, 0, 0);
-  if (wakeDate.getTime() <= bedDate.getTime()) {
-    wakeDate.setDate(wakeDate.getDate() + 1);
-  }
-
-  const totalMin = Math.round((wakeDate.getTime() - bedDate.getTime()) / 60000);
+  // 纯时钟分钟算术（完全免疫夏令时 DST 切换日的 ±1 小时漂移）
+  const bedStartMin = ((Number.isFinite(bHour) ? bHour : 0) * 60 + (Number.isFinite(bMin) ? bMin : 0) + 1440) % 1440;
+  const wakeClockMin = ((Number.isFinite(wHour) ? wHour : 0) * 60 + (Number.isFinite(wMin) ? wMin : 0) + 1440) % 1440;
+  const totalMin = wakeClockMin > bedStartMin ? wakeClockMin - bedStartMin : wakeClockMin + 1440 - bedStartMin;
   const stages: SleepStageSegment[] = [];
 
   let currentMin = 0;
@@ -276,8 +276,8 @@ export function generateSleepStages(
   const latency = Math.min(Math.max(1, Math.min(120, Math.round(latencyMinutes))), Math.max(1, totalMin - 1));
   stages.push({
     stage: 'awake',
-    startTime: formatTimeOffset(bedDate, currentMin),
-    endTime: formatTimeOffset(bedDate, currentMin + latency),
+    startTime: formatClockOffset(bedStartMin, currentMin),
+    endTime: formatClockOffset(bedStartMin, currentMin + latency),
     durationMinutes: latency,
   });
   awakeMin += latency;
@@ -322,8 +322,8 @@ export function generateSleepStages(
     if (deepDuration > 5) {
       stages.push({
         stage: 'deep',
-        startTime: formatTimeOffset(bedDate, currentMin),
-        endTime: formatTimeOffset(bedDate, currentMin + deepDuration),
+        startTime: formatClockOffset(bedStartMin, currentMin),
+        endTime: formatClockOffset(bedStartMin, currentMin + deepDuration),
         durationMinutes: deepDuration,
       });
       deepMin += deepDuration;
@@ -334,8 +334,8 @@ export function generateSleepStages(
     if (lightDuration > 5 && currentMin < totalMin - 10) {
       stages.push({
         stage: 'light',
-        startTime: formatTimeOffset(bedDate, currentMin),
-        endTime: formatTimeOffset(bedDate, currentMin + lightDuration),
+        startTime: formatClockOffset(bedStartMin, currentMin),
+        endTime: formatClockOffset(bedStartMin, currentMin + lightDuration),
         durationMinutes: lightDuration,
       });
       lightMin += lightDuration;
@@ -345,8 +345,8 @@ export function generateSleepStages(
     if (remDuration > 5 && currentMin < totalMin - 10) {
       stages.push({
         stage: 'rem',
-        startTime: formatTimeOffset(bedDate, currentMin),
-        endTime: formatTimeOffset(bedDate, currentMin + remDuration),
+        startTime: formatClockOffset(bedStartMin, currentMin),
+        endTime: formatClockOffset(bedStartMin, currentMin + remDuration),
         durationMinutes: remDuration,
       });
       remMin += remDuration;
@@ -359,8 +359,8 @@ export function generateSleepStages(
         && wakeSegmentsPlaced < wakeSegmentsTarget && currentMin < totalMin - 20) {
       stages.push({
         stage: 'awake',
-        startTime: formatTimeOffset(bedDate, currentMin),
-        endTime: formatTimeOffset(bedDate, currentMin + 5),
+        startTime: formatClockOffset(bedStartMin, currentMin),
+        endTime: formatClockOffset(bedStartMin, currentMin + 5),
         durationMinutes: 5,
       });
       awakeMin += 5;
@@ -374,8 +374,8 @@ export function generateSleepStages(
     const finalDiff = totalMin - currentMin;
     stages.push({
       stage: 'light',
-      startTime: formatTimeOffset(bedDate, currentMin),
-      endTime: formatTimeOffset(bedDate, totalMin),
+      startTime: formatClockOffset(bedStartMin, currentMin),
+      endTime: formatClockOffset(bedStartMin, totalMin),
       durationMinutes: finalDiff,
     });
     lightMin += finalDiff;
@@ -390,10 +390,10 @@ export function generateSleepStages(
   };
 }
 
-function formatTimeOffset(baseDate: Date, minutesOffset: number): string {
-  const d = new Date(baseDate.getTime() + minutesOffset * 60000);
-  const h = String(d.getHours()).padStart(2, '0');
-  const m = String(d.getMinutes()).padStart(2, '0');
+function formatClockOffset(baseClockMinutes: number, minutesOffset: number): string {
+  const total = (((baseClockMinutes + Math.round(minutesOffset)) % 1440) + 1440) % 1440;
+  const h = String(Math.floor(total / 60)).padStart(2, '0');
+  const m = String(total % 60).padStart(2, '0');
   return `${h}:${m}`;
 }
 

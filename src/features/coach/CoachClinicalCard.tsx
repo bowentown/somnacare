@@ -8,6 +8,7 @@ import { nightsOnly } from '../sleep/utils/recordFilter';
 import { fetchJsonWithTimeout } from '../../shared/utils/fetchJson';
 import { attachHScroll } from '../../shared/utils/hscroll';
 import {
+  assertSafeLlmEndpoint,
   formatCloudLlmError,
   isOfficialDeepSeekThinkingEndpoint,
   normalizeChatCompletionsEndpoint,
@@ -182,6 +183,7 @@ export const CoachClinicalCard: React.FC<CoachClinicalCardProps> = React.memo(fu
 
     try {
       if (directKey && directEndpoint) {
+        const safeEndpoint = assertSafeLlmEndpoint(directEndpoint);
         const modelToUse = isCustom
           ? cfg?.customModelName || 'gpt-4o-mini'
           : cfg?.deepseekModel || 'deepseek-flash';
@@ -194,9 +196,9 @@ export const CoachClinicalCard: React.FC<CoachClinicalCardProps> = React.memo(fu
           slimLogsForAI(nightsOnly(records).slice(0, 7)),
           userProfile,
         );
-        const includeThinking = isOfficialDeepSeekThinkingEndpoint(directEndpoint, wireModel, isCustom);
+        const includeThinking = isOfficialDeepSeekThinkingEndpoint(safeEndpoint, wireModel, isCustom);
         const res = await fetchJsonWithTimeout(
-          directEndpoint,
+          safeEndpoint,
           {
             method: 'POST',
             headers: {

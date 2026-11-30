@@ -101,7 +101,9 @@ public class PetOverlayService extends Service {
     private ValueAnimator dockAnimator;
 
     private int eyeSerialAtClick;
+    private boolean eyeStateBeforeClick;
     private int adSkipSerialAtClick;
+    private boolean adSkipStateBeforeClick;
     private FrameLayout pickerRoot;
     private WindowManager.LayoutParams pickerLp;
     private boolean pickerShown;
@@ -124,7 +126,12 @@ public class PetOverlayService extends Service {
         public void run() {
             updateEyeButton();
             if (bubbleController == null || bubbleController.getSerial() != eyeSerialAtClick) return;
-            bubbleController.showBubble(isEyeCareActive()
+            boolean nowActive = isEyeCareActive();
+            if (nowActive == eyeStateBeforeClick) {
+                bubbleController.showBubble("护眼还没切成功哦，请先确认悬浮窗权限已开启～", FEEDBACK_MS);
+                return;
+            }
+            bubbleController.showBubble(nowActive
                     ? "护眼滤镜给你开了哦～别再瞪着屏幕啦，鱼片。"
                     : "滤镜关掉了……哼，记得谢本鱼。", FEEDBACK_MS);
         }
@@ -135,7 +142,12 @@ public class PetOverlayService extends Service {
         public void run() {
             updateAdSkipButton();
             if (bubbleController == null || bubbleController.getSerial() != adSkipSerialAtClick) return;
-            bubbleController.showBubble(isAdSkipActive()
+            boolean nowActive = isAdSkipActive();
+            if (nowActive == adSkipStateBeforeClick) {
+                bubbleController.showBubble("跳广告还没切成功哦，请先在设置中确认无障碍权限～", FEEDBACK_MS);
+                return;
+            }
+            bubbleController.showBubble(nowActive
                     ? "跳广告重新给你开好啦～烦人的开屏本鱼替你按！"
                     : "跳广告先暂停咯，这下不怕误触啦，鱼片。", FEEDBACK_MS);
         }
@@ -341,7 +353,7 @@ public class PetOverlayService extends Service {
     private void rebuildPetWindow() {
         cancelDockAnimator();
         main.removeCallbacks(drowsyTick);
-        if (stimulusMonitor != null) stimulusMonitor.stop();
+        if (stimulusMonitor != null) stimulusMonitor.destroy();
         if (fanShown) hideFan();
         if (bubbleController != null && bubbleController.isShown()) bubbleController.hideBubble();
         if (pickerShown) hideZonePicker();
@@ -791,6 +803,7 @@ public class PetOverlayService extends Service {
         wrap.addView(b1, p1);
 
         eyeBtn = fanButton(false, "护眼滤镜", v -> {
+            eyeStateBeforeClick = isEyeCareActive();
             toggleEyeCare();
             if (whale != null) whale.cheer();
             eyeSerialAtClick = bubbleController != null ? bubbleController.getSerial() : 0;
@@ -803,6 +816,7 @@ public class PetOverlayService extends Service {
         wrap.addView(eyeBtn, p2);
 
         adSkipBtn = fanButton(R.drawable.pet_ic_adskip, "跳广告开关", v -> {
+            adSkipStateBeforeClick = isAdSkipActive();
             toggleAdSkip();
             if (whale != null) whale.cheer();
             adSkipSerialAtClick = bubbleController != null ? bubbleController.getSerial() : 0;
@@ -1196,16 +1210,29 @@ public class PetOverlayService extends Service {
             android.util.Log.e("PetOverlay", "通知构建失败，用最小合法通知兜底", e);
         }
         if (n == null) {
-            try { n = new Notification(); } catch (Exception e2) { stopSelf(); return; }
+            try {
+                Notification.Builder fallback = Build.VERSION.SDK_INT >= 26
+                        ? new Notification.Builder(this, CHANNEL_ID)
+                        : new Notification.Builder(this);
+                n = fallback
+                        .setSmallIcon(resolveMoonSmallIcon(this, android.R.drawable.ic_menu_compass))
+                        .setContentTitle("大肥鱼陪着你")
+                        .setOngoing(true)
+                        .build();
+            } catch (Exception e2) {
+                stopSelf();
+                return;
+            }
         }
         if (Build.VERSION.SDK_INT >= 34) {
             try {
                 startForeground(NOTIFICATION_ID, n,
                         android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-                return;
             } catch (Exception e) {
-                android.util.Log.e("PetOverlay", "startForeground(34) 失败，降级两参重试", e);
+                android.util.Log.e("PetOverlay", "startForeground(34) 被拒绝，安全退出", e);
+                stopSelf();
             }
+            return;
         }
         try {
             startForeground(NOTIFICATION_ID, n);
@@ -1221,7 +1248,7 @@ public class PetOverlayService extends Service {
         sAppVisible = true;
         cancelDockAnimator();
         main.removeCallbacks(drowsyTick);
-        if (stimulusMonitor != null) stimulusMonitor.stop();
+        if (stimulusMonitor != null) stimulusMonitor.destroy();
         main.removeCallbacks(eyeFeedback);
         main.removeCallbacks(adSkipFeedback);
         main.removeCallbacks(longPressBuzz);

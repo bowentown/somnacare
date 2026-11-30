@@ -40,6 +40,14 @@ final class PetStimulusMonitor {
     private final Context context;
     private final Handler main;
     private final Listener listener;
+    private final java.util.concurrent.ExecutorService bgExec =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "pet-stimulus-scan");
+                t.setDaemon(true);
+                return t;
+            });
+    private final java.util.concurrent.atomic.AtomicBoolean scanInFlight =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     private int stimStreakMinutes;
     private String lastKnownFgPkg = "";
@@ -47,9 +55,19 @@ final class PetStimulusMonitor {
     private final Runnable stimulusTick = new Runnable() {
         @Override
         public void run() {
-            try {
-                checkLateNightStimulus();
-            } catch (Exception ignored) {
+            if (scanInFlight.compareAndSet(false, true)) {
+                try {
+                    bgExec.execute(() -> {
+                        try {
+                            checkLateNightStimulus();
+                        } catch (Exception ignored) {
+                        } finally {
+                            scanInFlight.set(false);
+                        }
+                    });
+                } catch (Exception ignored) {
+                    scanInFlight.set(false);
+                }
             }
             PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
             if (pm != null && pm.isInteractive() && listener.isPetActive()) {
@@ -71,6 +89,11 @@ final class PetStimulusMonitor {
 
     void stop() {
         main.removeCallbacks(stimulusTick);
+    }
+
+    void destroy() {
+        stop();
+        try { bgExec.shutdownNow(); } catch (Exception ignored) { }
     }
 
     void onScreenOff() {
@@ -293,10 +316,14 @@ final class PetStimulusMonitor {
                     .putString(K_STIM_NIGHT, curNight)
                     .putInt(K_STIM_COUNT, nextCount)
                     .apply();
-            String msg = nextCount == 1
+            final String msg = nextCount == 1
                     ? ("鱼片，已经连刷 " + threshold + " 分钟啦～越刷越精神的，收起来歇眼睛好不好？")
                     : ("又刷了 " + threshold + " 分钟咯……本鱼困得尾巴都抬不动啦，陪我一起睡吧，晚安～");
-            listener.onStimulusTimeout(msg);
+            main.post(() -> {
+                if (listener.isPetActive() && !listener.isBubbleShown()) {
+                    listener.onStimulusTimeout(msg);
+                }
+            });
         }
     }
 }

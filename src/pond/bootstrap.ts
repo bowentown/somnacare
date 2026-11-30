@@ -89,6 +89,7 @@ export function createPond(
 
   const staticSteps = opts.staticSteps ?? 0;
   let paused = false;
+  let contextLost = false;
   let disposed = false;
   let raf = 0;
   let staticRaf1 = 0;
@@ -102,8 +103,8 @@ export function createPond(
   const FRAME_MS = 1000 / 30;
 
   const animate = (now: number): void => {
-    // 暂停或释放态不再续排 rAF，彻底消灭切 Tab 后的 60–120Hz WebGL 空转
-    if (disposed || paused) {
+    // 暂停、WebGL 上下文丢失或释放态不再续排 rAF，彻底消灭切 Tab 后的 60–120Hz WebGL 空转
+    if (disposed || paused || contextLost) {
       raf = 0;
       return;
     }
@@ -139,9 +140,29 @@ export function createPond(
     }
   };
 
+  const onContextLost = (e: Event): void => {
+    e.preventDefault();
+    contextLost = true;
+    if (raf) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
+  };
+  const onContextRestored = (): void => {
+    contextLost = false;
+    previousTime = performance.now();
+    if (!disposed && !paused && staticSteps === 0 && !raf) {
+      raf = requestAnimationFrame(animate);
+    }
+  };
+  canvas.addEventListener("webglcontextlost", onContextLost, false);
+  canvas.addEventListener("webglcontextrestored", onContextRestored, false);
+
   const handle: PondHandle = {
     dispose(): void {
       disposed = true;
+      canvas.removeEventListener("webglcontextlost", onContextLost, false);
+      canvas.removeEventListener("webglcontextrestored", onContextRestored, false);
       if (raf) {
         cancelAnimationFrame(raf);
         raf = 0;

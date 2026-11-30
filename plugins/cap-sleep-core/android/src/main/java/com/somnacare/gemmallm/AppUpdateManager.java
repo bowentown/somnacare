@@ -115,13 +115,19 @@ final class AppUpdateManager {
         try {
             Uri uri = Uri.parse(raw);
             if (!"https".equalsIgnoreCase(uri.getScheme())) return false;
+            if (uri.getUserInfo() != null && !uri.getUserInfo().isEmpty()) return false;
+            int port = uri.getPort();
+            if (port != -1 && port != 443) return false;
             String host = uri.getHost();
             if (host == null) return false;
             host = host.toLowerCase(Locale.ROOT);
-            return host.equals("github.com")
-                    || host.equals("objects.githubusercontent.com")
-                    || host.equals("release-assets.githubusercontent.com")
-                    || host.endsWith(".githubusercontent.com");
+            String path = uri.getPath();
+            if (path == null || path.contains("..")) return false;
+            if (host.equals("github.com") || host.equals("raw.githubusercontent.com")) {
+                return path.startsWith("/bowentown/somnacare/");
+            }
+            return host.equals("objects.githubusercontent.com")
+                    || host.equals("release-assets.githubusercontent.com");
         } catch (Exception e) {
             return false;
         }
@@ -147,6 +153,16 @@ final class AppUpdateManager {
             failedVerifyReason = "";
             staleVerifyId = -1L;
         }
+        DownloadManager dm = (DownloadManager) context.getSystemService(Context.DOWNLOAD_SERVICE);
+        if (dm == null) {
+            ret.put("reason", "系统下载服务不可用");
+            return ret;
+        }
+        // 先取消旧 DownloadManager 任务再删文件，防止旧任务在删除与重排之间继续写入造成文件竞争
+        long oldId = prefs(context).getLong(KEY_DOWNLOAD_ID, -1L);
+        if (oldId > 0) {
+            try { dm.remove(new long[]{oldId}); } catch (Exception ignored) { }
+        }
         File apk = new File(dir, APK_NAME);
         if (apk.exists() && !apk.delete()) {
             ret.put("reason", "旧安装包无法删除，请重启应用后重试");
@@ -163,16 +179,6 @@ final class AppUpdateManager {
             // 静默开跑对有限流量用户不友好——移动网络需用户显式选择
             request.setAllowedOverMetered(allowMetered);
             request.setAllowedOverRoaming(false);
-            DownloadManager dm = (DownloadManager) context.getSystemService(Context.DOWNLOAD_SERVICE);
-            if (dm == null) {
-                ret.put("reason", "系统下载服务不可用");
-                return ret;
-            }
-            // 旧队列项先移除（如"等待 Wi-Fi"的暂停项被改用流量重排时），避免残留
-            long oldId = prefs(context).getLong(KEY_DOWNLOAD_ID, -1L);
-            if (oldId > 0) {
-                try { dm.remove(new long[]{oldId}); } catch (Exception ignored) { }
-            }
             long id = dm.enqueue(request);
             synchronized (VERIFY_LOCK) {
                 verifyGeneration += 1L;
@@ -436,11 +442,9 @@ final class AppUpdateManager {
             return ret;
         }
         SharedPreferences sp = prefs(context);
-        // 已校验过的包跳过整包 SHA-256（80MB 级文件在手机上要读一会儿），
-        // 但包名/签名/版本号仍然现查——缓存只代表“这个文件当时校验通过”
-        String expectedSha = sp.getLong(KEY_VERIFIED_ID, -1L) == id
-                ? ""
-                : sp.getString(KEY_SHA256, "");
+        // 安全纵深（消除 TOCTOU）：APK 仅约 10MB，拉起安装前始终重算 SHA-256 + 包名/版本号/签名校验，
+        // 杜绝下载完成后至点击安装之间外部存储文件被替换的风险
+        String expectedSha = sp.getString(KEY_SHA256, "");
         Verified verified = verify(context, apk, expectedSha);
         if (!verified.ok) {
             deleteQuietly(apk);
@@ -600,10 +604,13 @@ final class AppUpdateManager {
     @SuppressWarnings("deprecation")
     private static byte[] firstSigner(PackageInfo info) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && info.signingInfo != null) {
+            // 拒绝多签证书包（防止附加未授权第二签名绕过首签比对）
+            if (info.signingInfo.hasMultipleSigners()) return null;
             Signature[] signatures = info.signingInfo.getApkContentsSigners();
-            if (signatures != null && signatures.length > 0) return signatures[0].toByteArray();
+            if (signatures != null && signatures.length == 1) return signatures[0].toByteArray();
+            return null;
         }
-        if (info.signatures != null && info.signatures.length > 0) {
+        if (info.signatures != null && info.signatures.length == 1) {
             return info.signatures[0].toByteArray();
         }
         return null;

@@ -255,7 +255,7 @@ export class FishRenderer {
       canvas,
       antialias: false,
       alpha: false,
-      powerPreference: "high-performance",
+      powerPreference: "default",
     });
     this.renderer.setPixelRatio(1);
     this.renderer.setSize(CANVAS_WIDTH, CANVAS_HEIGHT, false);
@@ -421,10 +421,47 @@ export class FishRenderer {
   }
 
   public dispose(): void {
+    // 完整遍历释放全部 8 个场景树里的 BufferGeometry、Material 与 Texture，
+    // 消除遗漏 ~1.87MB GPU 缓冲、材质及 6 个子通道未释放导致的 WebView 显存泄漏
+    const scenes = [
+      this.bedScene,
+      this.shadowScene,
+      this.fishShadowScene,
+      this.fishScene,
+      this.surfaceScene,
+      this.surfaceShadowScene,
+      this.surfaceObjectScene,
+      this.weatherScene,
+    ];
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
+    for (const scene of scenes) {
+      scene.traverse((obj) => {
+        const meshLike = obj as unknown as {
+          geometry?: THREE.BufferGeometry;
+          material?: THREE.Material | THREE.Material[];
+        };
+        if (meshLike.geometry && !disposedGeos.has(meshLike.geometry)) {
+          disposedGeos.add(meshLike.geometry);
+          meshLike.geometry.dispose();
+        }
+        if (meshLike.material) {
+          const mats = Array.isArray(meshLike.material) ? meshLike.material : [meshLike.material];
+          for (const m of mats) {
+            if (m && !disposedMats.has(m)) {
+              disposedMats.add(m);
+              m.dispose();
+            }
+          }
+        }
+      });
+    }
     this.underwaterTarget.dispose();
     this.compositeTarget.dispose();
     this.surfaceDisturbance.dispose();
-    this.fishShadowMaterial.dispose();
+    if (!disposedMats.has(this.fishShadowMaterial)) {
+      this.fishShadowMaterial.dispose();
+    }
     this.weather.dispose();
     this.renderer.dispose();
   }

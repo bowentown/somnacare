@@ -9,6 +9,7 @@ import {
   resetEyeCareDedupCache,
   stopEyeCareNow,
   syncEyeCareFromNative,
+  withAutoStrength,
 } from '../../src/features/eyecare/utils/eyeCare';
 
 const storage = installMemoryStorage();
@@ -251,5 +252,26 @@ describe('护眼滤镜：单层数学无损合成、参数判重与跨日脏数�
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('withAutoStrength 支持跨午夜渐强（如 22:00 → 01:00）不再提前钳位到 23:59', () => {
+    const cfg: EyeCareConfig = {
+      ...DEFAULT_EYE_CARE,
+      enabled: true,
+      auto: true,
+      autoStart: '22:00',
+      autoEnd: '01:00',
+      warmStrength: 100,
+      dimStrength: 100,
+    };
+    // 23:30 处于 3h 跨午夜窗口的正中点（50%）：0.35 + 0.65 * 0.5 = 0.675 → 68
+    const at2330 = withAutoStrength(cfg, new Date(2026, 10, 28, 23, 30, 0));
+    expect(at2330.warmStrength).toBe(68);
+    // 00:30 处于 3h 窗口的 2.5/3（83.3%）：0.35 + 0.65 * (2.5/3) = 0.8917 → 89（未被错误拉满 100）
+    const at0030 = withAutoStrength(cfg, new Date(2026, 10, 29, 0, 30, 0));
+    expect(at0030.warmStrength).toBe(89);
+    // 01:30 已过渐强终点：满档 100
+    const at0130 = withAutoStrength(cfg, new Date(2026, 10, 29, 1, 30, 0));
+    expect(at0130.warmStrength).toBe(100);
   });
 });

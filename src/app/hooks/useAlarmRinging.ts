@@ -96,9 +96,11 @@ export function useAlarmRinging(alarms: CustomAlarmSetting[] | undefined) {
       const now = new Date();
       const currentTimeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       const currentDay = now.getDay() === 0 ? 7 : now.getDay();
+      const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
       const list = alarms || [];
       for (const alarm of list) {
-        const fireKey = `${alarm.id}|${alarm.time}|${currentDay}`;
+        // 带具体日历日期防碰撞：周重复闹钟 7 天后同一 weekday+HH:mm 不再与上周 fireKey 冲突
+        const fireKey = `${alarm.id}|${alarm.time}|${todayKey}`;
         if (
           alarm.enabled &&
           alarm.time === currentTimeStr &&

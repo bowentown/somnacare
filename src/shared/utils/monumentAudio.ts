@@ -30,6 +30,23 @@ interface AcousticBus {
 
 let sharedBus: AcousticBus | null = null;
 let lastDetentAt = 0;
+let idleSuspendTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** 音符余韵散尽 4 秒后自动挂起 AudioContext，避免 Android 音频混音器长期常驻耗电 */
+function scheduleIdleSuspend(delayMs = 4200): void {
+  if (idleSuspendTimer !== null) {
+    clearTimeout(idleSuspendTimer);
+    idleSuspendTimer = null;
+  }
+  if (typeof window === 'undefined') return;
+  idleSuspendTimer = setTimeout(() => {
+    idleSuspendTimer = null;
+    const ctx = sharedBus?.ctx;
+    if (ctx && ctx.state === 'running' && typeof ctx.suspend === 'function') {
+      void ctx.suspend().catch(() => { /* ignore */ });
+    }
+  }, delayMs);
+}
 
 export function isMonumentSoundEnabled(): boolean {
   try {
@@ -167,11 +184,13 @@ function strikeStone(
   const overtoneMix = opts.overtoneMix ?? 0.2;
 
   let target: AudioNode = input;
+  let pannerNode: StereoPannerNode | null = null;
   if (opts.pan && Math.abs(opts.pan) > 0.02 && typeof ctx.createStereoPanner === 'function') {
     try {
       const p = ctx.createStereoPanner();
       p.pan.setValueAtTime(Math.max(-0.85, Math.min(0.85, opts.pan)), startAt);
       p.connect(input);
+      pannerNode = p;
       target = p;
     } catch {
       target = input;
@@ -190,6 +209,13 @@ function strikeStone(
   g1.connect(target);
   osc1.start(startAt);
   osc1.stop(startAt + durationSec + 0.03);
+  osc1.onended = () => {
+    try {
+      osc1.disconnect();
+      g1.disconnect();
+      pannerNode?.disconnect();
+    } catch { /* ignore */ }
+  };
 
   // 2) 柔和八度空灵泛音
   if (overtoneMix > 0) {
@@ -204,6 +230,9 @@ function strikeStone(
     g2.connect(target);
     osc2.start(startAt);
     osc2.stop(startAt + durationSec * 0.56 + 0.02);
+    osc2.onended = () => {
+      try { osc2.disconnect(); g2.disconnect(); } catch { /* ignore */ }
+    };
   }
 
   // 3) 24ms 温润木槌/石粒轻叩瞬态（赋予机械旋转与按键清透颗粒感）
@@ -219,7 +248,11 @@ function strikeStone(
     g3.connect(target);
     osc3.start(startAt);
     osc3.stop(startAt + 0.036);
+    osc3.onended = () => {
+      try { osc3.disconnect(); g3.disconnect(); } catch { /* ignore */ }
+    };
   }
+  scheduleIdleSuspend(Math.max(4000, Math.round((durationSec + 1.5) * 1000)));
 }
 
 export interface WheelDetentOptions {

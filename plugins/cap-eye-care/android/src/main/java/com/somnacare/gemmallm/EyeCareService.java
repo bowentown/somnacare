@@ -89,6 +89,9 @@ public class EyeCareService extends Service {
     private static WindowManager.LayoutParams restLp;
     private static Handler mainHandler;
     private static volatile Handler uiHandler;
+    private java.util.concurrent.ExecutorService avoidExecutor;
+    private final java.util.concurrent.atomic.AtomicBoolean avoidInFlight =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     private static void runOnUiThread(Runnable r) {
         Looper main = Looper.getMainLooper();
@@ -172,16 +175,55 @@ public class EyeCareService extends Service {
     private final Runnable avoidPoll = new Runnable() {
         @Override
         public void run() {
-            long nextDelay = AVOID_POLL_MS;
-            try {
-                nextDelay = pollMediaAvoid();
-            } catch (Exception ignored) {
-            }
-            if (autoAvoidEnabled && overlayLayer != null && isScreenInteractive() && mainHandler != null) {
-                mainHandler.postDelayed(this, nextDelay);
-            }
+            if (!autoAvoidEnabled || overlayLayer == null || !isScreenInteractive()) return;
+            triggerMediaAvoidAsync(true);
         }
     };
+
+    private void triggerMediaAvoidAsync(boolean reschedule) {
+        java.util.concurrent.ExecutorService exec = avoidExecutor;
+        if (exec == null || exec.isShutdown()) return;
+        if (!avoidInFlight.compareAndSet(false, true)) return;
+        final boolean landscape = isDisplayLandscape();
+        final Context appCtx = getApplicationContext();
+        final String ownPkg = getPackageName();
+        try {
+            exec.execute(() -> {
+                long nextDelay = AVOID_POLL_MS;
+                boolean shouldAvoid = false;
+                boolean hasSignal = false;
+                try {
+                    hasSignal = EyeCareMediaAvoid.hasAnySignal(appCtx);
+                    if (!hasSignal) {
+                        nextDelay = AVOID_IDLE_BACKOFF_MS;
+                    } else {
+                        String fg = EyeCareMediaAvoid.resolveForegroundPackage(appCtx);
+                        shouldAvoid = EyeCareMediaAvoid.shouldAvoidForPackage(fg, ownPkg, landscape);
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    avoidInFlight.set(false);
+                }
+                final long delayToUse = nextDelay;
+                final boolean nextPause = hasSignal && shouldAvoid;
+                Handler h = mainHandler;
+                if (h != null) {
+                    h.post(() -> {
+                        if (sInstance != EyeCareService.this) return;
+                        if (autoAvoidEnabled && overlayLayer != null && nextPause != autoPaused) {
+                            setAutoPausedInternal(nextPause);
+                        }
+                        if (reschedule && autoAvoidEnabled && overlayLayer != null && isScreenInteractive()) {
+                            h.removeCallbacks(avoidPoll);
+                            h.postDelayed(avoidPoll, delayToUse);
+                        }
+                    });
+                }
+            });
+        } catch (Exception ignored) {
+            avoidInFlight.set(false);
+        }
+    }
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -201,7 +243,7 @@ public class EyeCareService extends Service {
             if (displayId == android.view.Display.DEFAULT_DISPLAY && overlayLayer != null && lastColorHex != null) {
                 try {
                     applyOverlay(EyeCareService.this, lastColorHex, lastWarm, lastDim, false);
-                    if (autoAvoidEnabled) pollMediaAvoid();
+                    if (autoAvoidEnabled) triggerMediaAvoidAsync(false);
                 } catch (Exception ignored) {
                 }
             }
@@ -240,6 +282,11 @@ public class EyeCareService extends Service {
         super.onCreate();
         sInstance = this;
         mainHandler = new Handler(Looper.getMainLooper());
+        avoidExecutor = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "eyecare-avoid");
+            t.setDaemon(true);
+            return t;
+        });
         try {
             DisplayManager dm = (DisplayManager) getSystemService(DISPLAY_SERVICE);
             if (dm != null) dm.registerDisplayListener(displayListener, null);
@@ -669,6 +716,9 @@ public class EyeCareService extends Service {
         }
         restOverlay = null;
         restLp = null;
+        // 远眺结束重置 20 分钟计时前先记账本段连续用屏，避免把已用屏时长吞掉
+        EyeCareService svc = sInstance;
+        if (svc != null) svc.accumulateContinuousUsage();
         if (screenOnAt >= 0) screenOnAt = android.os.SystemClock.elapsedRealtime();
     }
 
@@ -969,8 +1019,16 @@ public class EyeCareService extends Service {
         }
         if (notif == null) {
             try {
-                notif = new Notification();
+                Notification.Builder fallback = Build.VERSION.SDK_INT >= 26
+                        ? new Notification.Builder(this, CHANNEL_ID)
+                        : new Notification.Builder(this);
+                notif = fallback
+                        .setSmallIcon(resolveMoonSmallIcon(this, android.R.drawable.ic_lock_idle_alarm))
+                        .setContentTitle("夜间护眼运行中")
+                        .setOngoing(true)
+                        .build();
             } catch (Exception ignored) {
+                stopSelf();
                 return;
             }
         }
@@ -978,19 +1036,26 @@ public class EyeCareService extends Service {
             try {
                 startForeground(NOTIFICATION_ID, notif,
                         android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-                return;
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                android.util.Log.w("EyeCareService", "startForeground(34) 被拒绝: " + e);
+                stopSelf();
             }
+            return;
         }
         try {
             startForeground(NOTIFICATION_ID, notif);
         } catch (Exception ignored) {
+            stopSelf();
         }
     }
 
     @Override
     public void onDestroy() {
         if (sInstance == this) sInstance = null;
+        if (avoidExecutor != null) {
+            try { avoidExecutor.shutdownNow(); } catch (Exception ignored) { }
+            avoidExecutor = null;
+        }
         try {
             DisplayManager dm = (DisplayManager) getSystemService(DISPLAY_SERVICE);
             if (dm != null) dm.unregisterDisplayListener(displayListener);

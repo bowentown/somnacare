@@ -113,10 +113,14 @@ public class SleepWidgetsPlugin extends Plugin {
                 String route = intent.getStringExtra(WidgetStore.EXTRA_DEEPLINK);
                 intent.removeExtra(WidgetStore.EXTRA_DEEPLINK);
                 if (route != null && !route.isEmpty()) {
-                    WidgetStore.savePendingRoute(getContext(), route);
-                    JSObject payload = new JSObject();
-                    payload.put("route", route);
-                    notifyListeners("widgetDeepLink", payload);
+                    if (hasListeners("widgetDeepLink")) {
+                        // 热启动已有 JS 监听器时直接事件派发，不再重复写入 pendingRoute，避免 resume 二次消费
+                        JSObject payload = new JSObject();
+                        payload.put("route", route);
+                        notifyListeners("widgetDeepLink", payload);
+                    } else {
+                        WidgetStore.savePendingRoute(getContext(), route);
+                    }
                 }
             }
         } catch (Exception ignored) {

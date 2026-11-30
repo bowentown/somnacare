@@ -19,6 +19,29 @@ export function normalizeChatCompletionsEndpoint(baseUrl: string): string {
   return `${clean}/chat/completions`;
 }
 
+/** 传输层纵深校验：除本机回环调试地址（localhost / 127.0.0.1 / ::1）外，强制使用 https:// */
+export function isSafeLlmEndpoint(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    if (parsed.protocol === 'https:') return true;
+    if (parsed.protocol === 'http:') {
+      const host = parsed.hostname.toLowerCase();
+      return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function assertSafeLlmEndpoint(rawUrl: string): string {
+  const trimmed = String(rawUrl || '').trim();
+  if (!isSafeLlmEndpoint(trimmed)) {
+    throw new Error('接口地址不安全：仅允许 HTTPS 协议（本机 localhost 调试除外）');
+  }
+  return trimmed;
+}
+
 /**
  * 规范化可用模型列表端点（`/models`）：
  * - 已含路径段（如 `/v1`、`/api/v1`、`/api/paas/v4`、`/api/v3`、`/v1beta/openai`）直接拼 `/models`；
