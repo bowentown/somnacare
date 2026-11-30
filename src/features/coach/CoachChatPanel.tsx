@@ -233,7 +233,7 @@ export const CoachChatPanel: React.FC<CoachChatPanelProps> = React.memo(function
                 if (e.key === 'Enter' && !e.nativeEvent.isComposing) onSend();
               }}
               enterKeyHint="send"
-              placeholder="输入睡眠疑问…"
+              placeholder="输入睡眠疑问..."
               className={`flex-1 ${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-2xl px-4 py-2.5 text-xs text-white placeholder-slate-400 focus:outline-none ${theme.focusRing} font-medium`}
             />
             <button

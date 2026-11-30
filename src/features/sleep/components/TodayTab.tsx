@@ -177,14 +177,14 @@ const TodayTabInner: React.FC = () => {
   const enabledAlarms = (userProfile.alarms || []).filter((a) => a.enabled).length;
   const heroTitle =
     dayPhase === 'morning'
-      ? '早安，今日节律'
+      ? '今日睡眠'
       : dayPhase === 'afternoon'
-        ? '午后能量'
+        ? '今日节律'
         : dayPhase === 'evening'
           ? '夜幕安眠'
           : '深夜守护';
   const heroEyebrow = latestRecord
-    ? `昨晚 ${formatDurationChinese(latestRecord.durationMinutes)}${streak >= 2 ? ` · 连续达标 ${streak} 晚` : ''}`
+    ? `昨晚 ${formatDurationChinese(latestRecord.durationMinutes)}`
     : '离线睡眠与节律伴侣';
 
   return (
@@ -354,7 +354,7 @@ const TodayTabInner: React.FC = () => {
                 <span className={`text-[30px] leading-none font-medium font-display tabular-nums ${theme.accentText}`}>
                   {totalMin}
                 </span>
-                <span className="text-[12px] text-slate-400">分钟亮屏</span>
+                <span className="text-[12px] text-slate-400">分钟还在亮屏</span>
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {windDown.apps.slice(0, 4).map((a) => (
@@ -457,7 +457,7 @@ const TodayTabInner: React.FC = () => {
           theme={theme}
           icon={<Clock className="w-3.5 h-3.5 text-amber-300" />}
           label="作息目标"
-          value={`${userProfile.targetBedtime}–${userProfile.targetWakeTime}`}
+          value={`${userProfile.targetBedtime} – ${userProfile.targetWakeTime}`}
           meta={enabledAlarms > 0 ? `${enabledAlarms} 个闹钟 · 调整与提醒` : `${userProfile.targetDurationHours}h · 调整与提醒`}
           onClick={() => pushSubpage('settings/schedule')}
           ariaLabel={`作息目标 ${userProfile.targetBedtime} – ${userProfile.targetWakeTime}，调整与提醒`}

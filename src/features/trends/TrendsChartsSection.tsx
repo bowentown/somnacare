@@ -246,7 +246,7 @@ export const TrendsChartsSection: React.FC<TrendsChartsSectionProps> = React.mem
       : null;
 
   return (
-    <div className={`${theme.cardBg} rounded-[26px] p-4 border ${theme.cardBorder} surface-specular space-y-3`}>
+    <div className={`${theme.cardBg} rounded-3xl p-4 border ${theme.cardBorder} surface-specular space-y-3`}>
       <div className={`flex items-center justify-between gap-2 pb-2.5 border-b ${innerBorder}`}>
         <span className="text-[13px] font-semibold text-white shrink-0">趋势与结构</span>
 
