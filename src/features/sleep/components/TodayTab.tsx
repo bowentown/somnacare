@@ -5,13 +5,14 @@ import {
   ChevronRight,
   Clock,
   Hourglass,
+  MoonStar,
   Music2,
   Plus,
   Play,
   ShieldAlert,
   Wind,
 } from 'lucide-react';
-import { EmptyState } from '../../../shared/ui';
+import { BentoTile, EmptyState, PageHeader } from '../../../shared/ui';
 import { computeSleepDebt, computeSleepNeed, formatDurationChinese } from '../utils/sleepScore';
 import { OneTapSleepTracker } from './OneTapSleepTracker';
 import { nightsOnly, napsOnly } from '../utils/recordFilter';
@@ -119,8 +120,8 @@ const TodayTabInner: React.FC = () => {
   }, [windDownKey, records.length, userProfile.chronotype]);
 
   const [mixerOpen, setMixerOpen] = useState(false);
-
   const [proposalPresence, setProposalPresence] = useState(false);
+
   const nowHour = phaseNow.getHours();
   const autoRescue = (() => {
     if (!onOpenAutoCheck || !isNativePlatform()) return false;
@@ -154,7 +155,7 @@ const TodayTabInner: React.FC = () => {
     const nightCalibratedDefault =
       userProfile.chronotype === 'day' && userProfile.targetBedtime === '23:30';
     if (nightCalibratedDefault) {
-      return { target, text: '目标仍为夜间口径 · 建议改设置', tone: 'text-slate-400' };
+      return { target, text: '目标仍为夜间口径', tone: 'text-slate-400' };
     }
     const [bh, bm] = latestRecord.bedtime.split(':').map(Number);
     const [th, tm] = userProfile.targetBedtime.split(':').map(Number);
@@ -167,127 +168,68 @@ const TodayTabInner: React.FC = () => {
       : { target, text: `早于目标 ${-diff} 分钟`, tone: theme.accentText };
   })();
 
-  const sectionOrder = isEvening
-    ? { tracker: 1, actions: 2, moon: 3, pond: 4, sleep: 5, nap: 6 }
-    : dayPhase === 'morning'
-      ? { tracker: 1, sleep: 2, moon: 3, pond: 4, nap: 5, actions: 6 }
-      : { tracker: 1, nap: 2, sleep: 3, moon: 4, pond: 5, actions: 6 };
+  // 晨间自动提议或晚间准备入睡时行动槽前置；常规日间以 Oura 剧场大表盘作为视觉主角
+  const prioritizeTracker = isEvening || proposalPresence || !latestRecord;
+  const sectionOrder = prioritizeTracker
+    ? { tracker: 1, sleep: 2, pond: 3, bento: 4, nap: 5 }
+    : { sleep: 1, tracker: 2, pond: 3, bento: 4, nap: 5 };
 
   const enabledAlarms = (userProfile.alarms || []).filter((a) => a.enabled).length;
+  const heroTitle =
+    dayPhase === 'morning'
+      ? '早安，今日节律'
+      : dayPhase === 'afternoon'
+        ? '午后能量'
+        : dayPhase === 'evening'
+          ? '夜幕安眠'
+          : '深夜守护';
+  const heroEyebrow = latestRecord
+    ? `昨晚 ${formatDurationChinese(latestRecord.durationMinutes)}${streak >= 2 ? ` · 连续达标 ${streak} 晚` : ''}`
+    : '离线睡眠与节律伴侣';
 
   return (
     <div className={`flex flex-col gap-3.5 pb-28 ${theme.textPrimary}`}>
-      {/* 1. 一键就寝与自动记录提议 */}
-      <div style={{ order: sectionOrder.tracker }} className="space-y-3.5">
-        {onSaveRecord && (
-          <OneTapSleepTracker
-            onSaveRecord={onSaveRecord}
-            startSignal={startSignal}
-            onMonitoringStart={onMonitoringStart}
-            theme={theme}
-            targetDurationHours={userProfile.targetDurationHours}
-            records={records}
-            userProfile={userProfile}
-            onOpenManualLogPrefilled={onOpenManualLogPrefilled}
-            onUpdateProfile={onUpdateProfile}
-            onProposalPresenceChange={setProposalPresence}
-          />
-        )}
-
-        {autoRescue && (
+      {/* 0. Editorial 顶栏 */}
+      <PageHeader
+        eyebrow={heroEyebrow}
+        title={heroTitle}
+        rightSlot={
           <button
             type="button"
-            onClick={onOpenAutoCheck}
-            aria-label="检查自动记录链路"
-            className={`w-full ${theme.cardBg} rounded-3xl px-4 py-3 border ${theme.cardBorder} flex items-center justify-between gap-3 text-left cursor-pointer active:scale-[0.99] transition-transform shadow-md`}
+            onClick={onOpenManualLog}
+            aria-label="快速补录"
+            className={`h-9 px-3 rounded-full ${theme.cardBg} border ${theme.cardBorder} surface-specular flex items-center gap-1.5 text-[12px] font-medium text-slate-200 hover:text-white active:scale-95 transition-transform cursor-pointer`}
           >
-            <span className="flex items-center gap-2 text-[11px] font-bold text-slate-200">
-              <ShieldAlert className={`w-4 h-4 ${theme.accentText}`} />
-              自动记录没出现？
-            </span>
-            <span className={`flex items-center gap-1 text-[11px] font-black ${theme.accentText}`}>
-              检查一下 <ChevronRight className="w-3.5 h-3.5" />
-            </span>
+            <Plus className={`w-3.5 h-3.5 ${theme.accentText}`} />
+            <span>补录</span>
           </button>
-        )}
-      </div>
+        }
+      />
 
-      {/* 2. 锦鲤池 */}
-      <div style={{ order: sectionOrder.pond }}>
-        <PondCard
-          theme={theme}
-          records={records}
-          userProfile={userProfile}
-          celebrateSignal={celebrateSignal}
-          streak={streak}
-        />
-      </div>
-
-      {/* 3. 当天小睡紧凑行 */}
-      {todayNaps.length > 0 && (
-        <div style={{ order: sectionOrder.nap }}>
-          <div className={`${theme.cardBg} rounded-3xl px-4 py-3 border ${theme.cardBorder} flex items-center gap-2 text-[11px]`}>
-            <span>😴</span>
-            <span className="font-bold text-white">
-              今天已小睡 {todayNaps.length} 次 · 共{' '}
-              {Math.floor(todayNaps.reduce((a, r) => a + r.durationMinutes, 0) / 60) > 0
-                ? `${Math.floor(todayNaps.reduce((a, r) => a + r.durationMinutes, 0) / 60)} 小时 `
-                : ''}
-              {todayNaps.reduce((a, r) => a + r.durationMinutes, 0) % 60} 分
-            </span>
-            <span className="text-slate-400 ml-auto">不计入规律度</span>
-          </div>
-        </div>
-      )}
-
-      {/* 4. 梦境漫游能量条 */}
-      {onOpenCodex && (
-        <div style={{ order: sectionOrder.moon }}>
-          <button
-            type="button"
-            onClick={onOpenCodex}
-            aria-label="打开梦境旅行图鉴"
-            className={`w-full ${theme.cardBg} rounded-3xl px-4 py-3 border ${theme.cardBorder} flex items-center gap-3 text-left cursor-pointer active:scale-[0.99] transition-transform shadow-md`}
-          >
-            <MoonEnergy value={travel.currentEnergy} target={TRIP_ENERGY_TARGET} size={38} />
-            <div className="flex-1 min-w-0">
-              <p className="text-[11px] font-black text-white">梦境漫游</p>
-              <p className="text-[10px] font-mono text-slate-400 mt-0.5">
-                {travel.currentEnergy} / {TRIP_ENERGY_TARGET}
-              </p>
-            </div>
-            <span className={`flex items-center gap-1 text-[10px] font-black ${theme.accentText}`}>
-              图鉴 {travelProgress.unlockedCount}
-              <ChevronRight className="w-3.5 h-3.5" />
-            </span>
-          </button>
-        </div>
-      )}
-
-      {/* 5. 昨晚睡眠主卡 + 放下手机前的一小时 */}
+      {/* 1. Oura 剧场主舞台：居中大表盘 + 三联精简指标 + 放下手机前的一小时 */}
       <div style={{ order: sectionOrder.sleep }} className="space-y-3.5">
         {latestRecord ? (
           isEvening && !sleepExpanded ? (
-            <div className={`rounded-3xl p-4 ${theme.cardBg} border ${theme.cardBorder} shadow-xl`}>
+            <div className={`rounded-[24px] p-4 ${theme.cardBg} border ${theme.cardBorder} surface-specular`}>
               <button
                 type="button"
                 onClick={() => setSleepExpanded(true)}
                 aria-label="展开昨晚睡眠详情"
-                className="w-full flex items-center gap-3 text-left cursor-pointer active:scale-[0.99] transition-transform"
+                className="w-full flex items-center gap-3.5 text-left cursor-pointer active:scale-[0.99] transition-transform"
               >
                 <SleepDial
                   record={latestRecord}
                   scoreHex={scoreInfo.stroke}
                   scoreLabel={scoreInfo.label}
-                  size={64}
+                  size={60}
                 />
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2">
-                    <span className="text-white font-black text-xs">昨晚睡眠</span>
+                    <span className="text-white font-semibold text-[13px]">昨晚睡眠</span>
                     <span className="font-mono text-slate-400 text-[10px]">{latestRecord.date}</span>
                   </div>
-                  <p className="font-mono text-slate-200 text-[11px] mt-1">
-                    {formatDurationChinese(latestRecord.durationMinutes)} · {latestRecord.bedtime} → {latestRecord.wakeTime}
+                  <p className="font-display text-slate-200 text-[12px] mt-0.5 tabular-nums">
+                    {formatDurationChinese(latestRecord.durationMinutes)} · {latestRecord.bedtime} – {latestRecord.wakeTime}
                   </p>
                 </div>
                 <ChevronDown className={`w-4 h-4 ${theme.accentText}`} />
@@ -305,60 +247,67 @@ const TodayTabInner: React.FC = () => {
                 }
               }}
               onClick={() => onNavigateToTrends?.()}
-              className={`rounded-3xl p-5 ${theme.cardBg} border ${theme.cardBorder} shadow-xl transition-transform transition-colors cursor-pointer hover:border-white/20 active:scale-[0.99]`}
+              className={`relative rounded-[28px] p-5 ${theme.cardBg} border ${theme.cardBorder} surface-specular overflow-hidden cursor-pointer hover:border-white/15 active:scale-[0.99] transition-transform transition-colors`}
+              style={{
+                backgroundImage: `radial-gradient(circle at 50% 34%, ${scoreInfo.stroke}1a 0%, transparent 66%)`,
+              }}
             >
-              <div className="flex items-center justify-between text-xs mb-3 font-medium">
-                <span className="text-white font-black flex items-center gap-2">
-                  <span className={`w-2.5 h-2.5 rounded-full ${theme.dot}`}></span>
+              {/* 顶部轻眉标 */}
+              <div className="flex items-center justify-between text-[11px] mb-2">
+                <span className="text-slate-300 font-medium flex items-center gap-1.5">
+                  <span className={`w-1.5 h-1.5 rounded-full ${theme.dot}`} />
                   昨晚睡眠
                 </span>
-                <span className="flex items-center gap-1.5">
-                  <span className="font-mono text-slate-300 font-bold">{latestRecord.date}</span>
+                <span className="flex items-center gap-1 font-mono text-slate-400">
+                  <span>{latestRecord.date}</span>
                   <ChevronRight className={`w-3.5 h-3.5 ${theme.accentText}`} />
                 </span>
               </div>
 
-              <div className="flex items-center gap-5 my-1">
+              {/* 居中超大睡眠仪表主舞台 */}
+              <div className="flex justify-center py-2">
                 <SleepDial
                   record={latestRecord}
                   scoreHex={scoreInfo.stroke}
                   scoreLabel={scoreInfo.label}
-                  size={96}
+                  size={156}
+                  variant="hero"
                 />
+              </div>
 
-                <div className="flex-1 min-w-0 space-y-2.5 text-xs">
-                  <div className="flex items-baseline justify-between gap-3">
-                    <span className="text-slate-300 font-bold whitespace-nowrap">总睡眠时长</span>
-                    <span className="font-bold text-white font-display text-sm whitespace-nowrap">
-                      {formatDurationChinese(latestRecord.durationMinutes)}
-                    </span>
-                  </div>
-                  <div className="flex items-baseline justify-between gap-3">
-                    <span className="text-slate-300 font-bold whitespace-nowrap">入睡 / 醒来</span>
-                    <span className="font-display text-slate-100 font-bold whitespace-nowrap">
-                      {latestRecord.bedtime} - {latestRecord.wakeTime}
-                    </span>
-                  </div>
-                  <div className="flex items-baseline justify-between gap-3">
-                    <span className="text-slate-300 font-bold whitespace-nowrap">睡眠效率</span>
-                    <span className="font-display text-emerald-400 font-bold whitespace-nowrap">
-                      {latestRecord.sleepEfficiency}%
-                    </span>
-                  </div>
+              {/* 三联极简核心指标条 */}
+              <div className={`mt-3 pt-3.5 border-t ${theme.cardInnerBorder} grid grid-cols-3 gap-2 text-center`}>
+                <div className="min-w-0">
+                  <span className="text-[10px] font-medium text-slate-400 block">总睡眠时长</span>
+                  <span className="text-[14px] font-semibold font-display tabular-nums text-white mt-0.5 block truncate">
+                    {formatDurationChinese(latestRecord.durationMinutes)}
+                  </span>
+                </div>
+                <div className="min-w-0">
+                  <span className="text-[10px] font-medium text-slate-400 block">入睡 / 醒来</span>
+                  <span className="text-[13px] font-medium font-display tabular-nums text-slate-100 mt-0.5 block truncate">
+                    {latestRecord.bedtime}–{latestRecord.wakeTime}
+                  </span>
+                </div>
+                <div className="min-w-0">
+                  <span className="text-[10px] font-medium text-slate-400 block">睡眠效率</span>
+                  <span className="text-[14px] font-semibold font-display tabular-nums text-emerald-400 mt-0.5 block">
+                    {latestRecord.sleepEfficiency}%
+                  </span>
                 </div>
               </div>
 
               {targetCompare && (
-                <div className="mt-3 pt-3 border-t border-slate-700/60 flex items-center justify-between gap-3 text-[11px]">
-                  <span className="text-slate-400 font-mono whitespace-nowrap">目标 {targetCompare.target}</span>
-                  <span className={`font-bold whitespace-nowrap ${targetCompare.tone}`}>{targetCompare.text}</span>
+                <div className="mt-3 flex items-center justify-between gap-2 text-[11px] px-1">
+                  <span className="text-slate-400 font-mono">目标 {targetCompare.target}</span>
+                  <span className={`font-medium ${targetCompare.tone}`}>{targetCompare.text}</span>
                 </div>
               )}
 
               {latestRecord.dreamNotes && (
-                <div className="mt-3 pt-3 border-t border-slate-700/80 text-xs text-slate-200">
-                  <span className={`${theme.accentText} font-bold`}>梦境记录：</span>
-                  <span className="line-clamp-3 break-words">{latestRecord.dreamNotes}</span>
+                <div className={`mt-3 pt-3 border-t ${theme.cardInnerBorder} text-[12px] text-slate-300 leading-relaxed`}>
+                  <span className={`${theme.accentText} font-medium`}>梦境 · </span>
+                  <span className="line-clamp-2 break-words">{latestRecord.dreamNotes}</span>
                 </div>
               )}
             </div>
@@ -391,25 +340,27 @@ const TodayTabInner: React.FC = () => {
           const hm = `${String(putDown.getHours()).padStart(2, '0')}:${String(putDown.getMinutes()).padStart(2, '0')}`;
           return (
             <div
-              className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-3`}
+              className={`${theme.cardBg} rounded-[24px] p-4 border ${theme.cardBorder} surface-specular space-y-2.5`}
               data-testid="winddown-card"
             >
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
-                  <Hourglass className={`w-4 h-4 ${theme.accentText}`} />
-                  <h3 className="text-sm font-bold text-white">放下手机前的一小时</h3>
+                  <Hourglass className={`w-3.5 h-3.5 ${theme.accentText}`} />
+                  <h3 className="text-[13px] font-medium text-slate-200">放下手机前的一小时</h3>
                 </div>
-                <span className="text-[10px] text-slate-400 font-mono shrink-0">{hm} 放下</span>
+                <span className="text-[11px] text-slate-400 font-mono shrink-0">{hm} 放下</span>
               </div>
               <div className="flex items-baseline gap-2">
-                <span className={`text-3xl font-bold font-display tabular-nums ${theme.accentText}`}>{totalMin}</span>
-                <span className="text-xs text-slate-300">分钟还在亮屏</span>
+                <span className={`text-[30px] leading-none font-medium font-display tabular-nums ${theme.accentText}`}>
+                  {totalMin}
+                </span>
+                <span className="text-[12px] text-slate-400">分钟亮屏</span>
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {windDown.apps.slice(0, 4).map((a) => (
                   <span
                     key={a.pkg}
-                    className={`${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-full px-2.5 py-1 text-[11px] text-slate-200 font-bold`}
+                    className={`${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-full px-2.5 py-1 text-[11px] text-slate-200 font-medium`}
                   >
                     {a.label}
                     <span className={`ml-1 font-mono ${theme.accentText}`}>{a.minutes}m</span>
@@ -417,12 +368,12 @@ const TodayTabInner: React.FC = () => {
                 ))}
               </div>
               {totalMin >= 55 && (
-                <p className="text-[10px] text-amber-300 leading-relaxed">
-                  放下前手机几乎没停过——大脑可能需要更久才能平静下来。
+                <p className="text-[11px] text-amber-300 leading-relaxed">
+                  放下前手机几乎没停过，入睡前留 20 分钟暗屏缓冲会更易入眠。
                 </p>
               )}
               {debtNudge && (
-                <p className={`text-[10px] ${theme.accentText} leading-relaxed`} data-testid="winddown-debt">
+                <p className={`text-[11px] ${theme.accentText} leading-relaxed`} data-testid="winddown-debt">
                   {debtNudge}
                 </p>
               )}
@@ -431,90 +382,151 @@ const TodayTabInner: React.FC = () => {
         })()}
       </div>
 
-      {/* 6. 统一快捷入口区（2×2 紧凑网格 + 单行作息与闹钟入口） */}
-      <div style={{ order: sectionOrder.actions }} className="space-y-3">
-        <div className="grid grid-cols-2 gap-2.5">
+      {/* 2. 一键就寝与自动记录提议 */}
+      <div style={{ order: sectionOrder.tracker }} className="space-y-3">
+        {onSaveRecord && (
+          <OneTapSleepTracker
+            onSaveRecord={onSaveRecord}
+            startSignal={startSignal}
+            onMonitoringStart={onMonitoringStart}
+            theme={theme}
+            targetDurationHours={userProfile.targetDurationHours}
+            records={records}
+            userProfile={userProfile}
+            onOpenManualLogPrefilled={onOpenManualLogPrefilled}
+            onUpdateProfile={onUpdateProfile}
+            onProposalPresenceChange={setProposalPresence}
+          />
+        )}
+
+        {autoRescue && (
           <button
             type="button"
-            onClick={onOpenManualLog}
-            className={`p-3.5 rounded-3xl ${theme.cardBg} border ${theme.cardBorder} hover:border-white/20 text-left transition-transform transition-colors active:scale-[0.98] flex items-center gap-3 cursor-pointer shadow-md`}
+            onClick={onOpenAutoCheck}
+            aria-label="检查自动记录链路"
+            className={`w-full ${theme.cardBg} rounded-[20px] px-4 py-3 border ${theme.cardBorder} surface-specular flex items-center justify-between gap-3 text-left cursor-pointer active:scale-[0.99] transition-transform`}
           >
-            <div className={`w-8 h-8 rounded-xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
-              <Plus className="w-4 h-4 stroke-[3]" />
-            </div>
-            <div className="min-w-0">
-              <span className="text-xs font-black text-white block truncate">晨起手动补录</span>
-              <span className="text-[10px] text-slate-400 block truncate">补记或补小睡</span>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenActiveSleep}
-            className={`p-3.5 rounded-3xl ${theme.cardBg} border ${theme.cardBorder} hover:border-white/20 text-left transition-transform transition-colors active:scale-[0.98] flex items-center gap-3 cursor-pointer shadow-md`}
-          >
-            <div className={`w-8 h-8 rounded-xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
-              <Play className="w-4 h-4 fill-current ml-0.5" />
-            </div>
-            <div className="min-w-0">
-              <span className="text-xs font-black text-white block truncate">床头夜钟伴眠</span>
-              <span className="text-[10px] text-slate-400 block truncate">极暗时钟守护</span>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setMixerOpen(true)}
-            className={`p-3.5 rounded-3xl ${theme.cardBg} border ${theme.cardBorder} hover:border-white/20 text-left transition-transform transition-colors active:scale-[0.98] flex items-center gap-3 cursor-pointer shadow-md`}
-          >
-            <div className={`w-8 h-8 rounded-xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
-              <Music2 className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <span className="text-xs font-black text-white block truncate">助眠音景</span>
-              <span className="text-[10px] text-slate-400 block truncate">多层混音定时</span>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => pushSubpage('intervention/wind-down')}
-            className={`p-3.5 rounded-3xl ${theme.cardBg} border ${theme.cardBorder} hover:border-white/20 text-left transition-transform transition-colors active:scale-[0.98] flex items-center gap-3 cursor-pointer shadow-md`}
-          >
-            <div className={`w-8 h-8 rounded-xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
-              <Wind className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <span className="text-xs font-black text-white block truncate">睡前仪式</span>
-              <span className="text-[10px] text-slate-400 block truncate">呼吸与微习惯</span>
-            </div>
-          </button>
-        </div>
-
-        {/* 单行作息速览与调整直达（完整设置已收纳至偏好 → 我的作息与闹钟） */}
-        <button
-          type="button"
-          onClick={() => pushSubpage('settings/schedule')}
-          className={`w-full px-4 py-3 rounded-3xl ${theme.cardBg} border ${theme.cardBorder} hover:border-white/20 flex items-center justify-between gap-2 text-left cursor-pointer active:scale-[0.99] transition-transform transition-colors shadow-md`}
-        >
-          <span className="flex items-center gap-2 text-xs font-bold text-slate-200 min-w-0">
-            <Clock className="w-4 h-4 text-amber-300 shrink-0" />
-            <span className="truncate">
-              作息目标 <span className="font-mono text-white">{userProfile.targetBedtime} – {userProfile.targetWakeTime}</span>
-              {enabledAlarms > 0 ? ` · ${enabledAlarms} 个闹钟` : ''}
+            <span className="flex items-center gap-2 text-[12px] font-medium text-slate-200">
+              <ShieldAlert className={`w-4 h-4 ${theme.accentText}`} />
+              自动记录没出现？
             </span>
-          </span>
-          <span className={`flex items-center gap-0.5 text-[11px] font-bold ${theme.accentText} shrink-0`}>
-            调整与提醒 <ChevronRight className="w-3.5 h-3.5" />
-          </span>
-        </button>
-
-        {mixerOpen && (
-          <Suspense fallback={null}>
-            <SoundscapePlayer theme={theme} onClose={() => setMixerOpen(false)} />
-          </Suspense>
+            <span className={`flex items-center gap-0.5 text-[12px] font-medium ${theme.accentText}`}>
+              检查一下 <ChevronRight className="w-3.5 h-3.5" />
+            </span>
+          </button>
         )}
       </div>
+
+      {/* 3. 低高度宽幅锦鲤氛围带 */}
+      <div style={{ order: sectionOrder.pond }}>
+        <PondCard
+          theme={theme}
+          records={records}
+          userProfile={userProfile}
+          celebrateSignal={celebrateSignal}
+          streak={streak}
+        />
+      </div>
+
+      {/* 4. 2 列紧凑 Bento 瓷砖网格 */}
+      <div style={{ order: sectionOrder.bento }} className="grid grid-cols-2 gap-3">
+        {onOpenCodex && (
+          <BentoTile
+            theme={theme}
+            label="梦境漫游"
+            onClick={onOpenCodex}
+            ariaLabel="打开梦境旅行图鉴"
+            showChevron
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[17px] leading-snug font-semibold font-display tabular-nums text-white">
+                  {travel.currentEnergy}
+                  <span className="text-[11px] font-normal text-slate-400"> / {TRIP_ENERGY_TARGET}</span>
+                </div>
+                <p className={`text-[11px] font-medium ${theme.accentText} mt-0.5`}>
+                  图鉴 {travelProgress.unlockedCount}
+                </p>
+              </div>
+              <MoonEnergy value={travel.currentEnergy} target={TRIP_ENERGY_TARGET} size={36} />
+            </div>
+          </BentoTile>
+        )}
+
+        <BentoTile
+          theme={theme}
+          icon={<Clock className="w-3.5 h-3.5 text-amber-300" />}
+          label="作息目标"
+          value={`${userProfile.targetBedtime}–${userProfile.targetWakeTime}`}
+          meta={enabledAlarms > 0 ? `${enabledAlarms} 个闹钟 · 调整与提醒` : `${userProfile.targetDurationHours}h · 调整与提醒`}
+          onClick={() => pushSubpage('settings/schedule')}
+          ariaLabel={`作息目标 ${userProfile.targetBedtime} – ${userProfile.targetWakeTime}，调整与提醒`}
+          showChevron
+        />
+
+        <BentoTile
+          theme={theme}
+          icon={<Wind className="w-3.5 h-3.5" />}
+          label="睡前仪式"
+          value="呼吸与微课"
+          meta="4-7-8 · 盒式"
+          onClick={() => pushSubpage('intervention/wind-down')}
+          showChevron
+        />
+
+        <BentoTile
+          theme={theme}
+          icon={<Music2 className="w-3.5 h-3.5" />}
+          label="助眠音景"
+          value="白噪音混音"
+          meta="雨声 · 颂钵"
+          onClick={() => setMixerOpen(true)}
+          showChevron
+        />
+
+        <BentoTile
+          theme={theme}
+          icon={<Plus className="w-3.5 h-3.5" />}
+          label="晨起手动补录"
+          value="记录睡眠"
+          meta="夜睡 / 小睡"
+          onClick={onOpenManualLog}
+          showChevron
+        />
+
+        <BentoTile
+          theme={theme}
+          icon={<Play className="w-3.5 h-3.5 fill-current" />}
+          label="床头夜钟伴眠"
+          value="极暗夜钟"
+          meta="防烧屏守护"
+          onClick={onOpenActiveSleep}
+          showChevron
+        />
+      </div>
+
+      {/* 5. 当天小睡紧凑条（零 Emoji） */}
+      {todayNaps.length > 0 && (
+        <div style={{ order: sectionOrder.nap }}>
+          <div className={`${theme.cardBg} rounded-[20px] px-4 py-3 border ${theme.cardBorder} surface-specular flex items-center gap-2.5 text-[12px]`}>
+            <MoonStar className={`w-4 h-4 ${theme.accentText} shrink-0`} />
+            <span className="font-medium text-white">
+              今天已小睡 {todayNaps.length} 次 · 共{' '}
+              {Math.floor(todayNaps.reduce((a, r) => a + r.durationMinutes, 0) / 60) > 0
+                ? `${Math.floor(todayNaps.reduce((a, r) => a + r.durationMinutes, 0) / 60)} 小时 `
+                : ''}
+              {todayNaps.reduce((a, r) => a + r.durationMinutes, 0) % 60} 分
+            </span>
+            <span className="text-[11px] text-slate-400 ml-auto">不计入规律度</span>
+          </div>
+        </div>
+      )}
+
+      {mixerOpen && (
+        <Suspense fallback={null}>
+          <SoundscapePlayer theme={theme} onClose={() => setMixerOpen(false)} />
+        </Suspense>
+      )}
     </div>
   );
 };

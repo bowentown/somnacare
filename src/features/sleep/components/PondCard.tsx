@@ -166,12 +166,12 @@ export const PondCard: React.FC<{
   }, [streak]);
 
   return (
-    <div className={`${theme.cardBg} rounded-3xl border ${theme.cardBorder} overflow-hidden`}>
+    <div className={`${theme.cardBg} rounded-[22px] border ${theme.cardBorder} surface-specular overflow-hidden`}>
       <canvas
         ref={canvasRef}
         width={W}
         height={H}
-        className="w-full h-auto block cursor-pointer"
+        className="w-full h-[96px] object-cover block cursor-pointer"
         role="img"
         aria-label="活的海：与你的锦鲤互动"
         data-weather={weather}

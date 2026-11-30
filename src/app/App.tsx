@@ -279,14 +279,17 @@ export const App: React.FC = () => {
           inert={hasSubpage || undefined}
           className="w-full flex-1 max-w-lg mx-auto flex flex-col min-h-0"
         >
-          <header className={`px-5 pt-5 pb-3.5 flex items-center justify-between border-b ${currentTheme.cardBorder} shrink-0`}>
-            <div className="flex items-center gap-2.5">
-              <div className={`w-9 h-9 rounded-2xl ${currentTheme.accentFg} flex items-center justify-center shadow-md`} style={{ background: `linear-gradient(135deg, ${currentTheme.accentHex}, ${currentTheme.accentHex}55)` }}>
-                <Moon className="w-5 h-5 fill-current opacity-90" />
+          <header className="px-5 pt-4 pb-1.5 flex items-center justify-between shrink-0">
+            <div className="flex items-center gap-2">
+              <div
+                className={`w-7 h-7 rounded-[10px] ${currentTheme.accentFg} flex items-center justify-center`}
+                style={{ background: `linear-gradient(135deg, ${currentTheme.accentHex}, ${currentTheme.accentHex}70)` }}
+              >
+                <Moon className="w-3.5 h-3.5 fill-current opacity-95" />
               </div>
-              <h1 className="text-xl font-black tracking-tight text-white">极光睡眠</h1>
+              <h1 className="text-[15px] font-semibold tracking-tight text-white/95">极光睡眠</h1>
             </div>
-            <span className={`text-xs ${currentTheme.textPrimary} font-bold ${currentTheme.cardBg} px-3.5 py-1.5 rounded-full border ${currentTheme.cardBorder} shadow-md`}>
+            <span className="text-[11px] font-medium font-mono text-slate-400 tracking-wide">
               {new Date().toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric', weekday: 'short' })}
             </span>
           </header>
@@ -337,9 +340,9 @@ export const App: React.FC = () => {
 const PaneSkeleton: React.FC = () => (
   <div className="space-y-3" aria-hidden>
     {[0, 1, 2].map((i) => (
-      <div key={i} className="rounded-3xl border border-slate-700/60 bg-slate-900/40 p-5">
-        <div className="h-3 w-24 rounded-full bg-slate-700/60" />
-        <div className="mt-3 h-24 rounded-2xl bg-slate-800/50" />
+      <div key={i} className="rounded-[24px] border border-white/[0.06] bg-white/[0.03] p-5">
+        <div className="h-3 w-24 rounded-full bg-white/[0.08]" />
+        <div className="mt-3 h-24 rounded-2xl bg-white/[0.04]" />
       </div>
     ))}
   </div>

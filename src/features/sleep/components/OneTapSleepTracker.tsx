@@ -522,7 +522,7 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
 
   return (
     <>
-      <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-lg transition-transform transition-colors relative overflow-hidden`}>
+      <div className={`${theme.cardBg} rounded-[24px] p-4 border ${theme.cardBorder} surface-specular transition-transform transition-colors relative overflow-hidden`}>
         {!sleepStartTime && visibleProposal ? (
           /* ── 提议态：昨晚手机使用 → 待确认（P3）。确认 = 1 次点击 ── */
           // wind-down-card（第 135 轮暴露）：e2e 断言必须收在卡内——
@@ -530,17 +530,20 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
           // "HH:MM 放下"行（审查报告 P1-5 实测的确定性污染源）
           <div className="space-y-3.5" data-testid="wind-down-card">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className={`w-11 h-11 rounded-2xl ${theme.cardInnerBg} border ${theme.cardBorder} flex items-center justify-center shadow-inner shrink-0`}>
-                  <Smartphone className={`w-5 h-5 ${theme.accentText}`} />
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className={`w-9 h-9 rounded-xl ${theme.cardInnerBg} border ${theme.cardInnerBorder} flex items-center justify-center shrink-0`}>
+                  <Smartphone className={`w-4 h-4 ${theme.accentText}`} />
                 </div>
                 <div className="min-w-0">
-                  <h3 className="text-base font-black tracking-wide text-white">昨晚的手机使用</h3>
+                  <h3 className="text-[14px] font-semibold tracking-tight text-white">昨晚的手机使用</h3>
                 </div>
               </div>
+              <span className="text-[11px] font-medium font-mono text-slate-400">
+                约 {formatDurationChinese(adjustedProposal?.windowMinutes ?? visibleProposal.windowMinutes)}
+              </span>
             </div>
 
-            <div className={`${theme.cardInnerBg} border ${theme.cardBorder} rounded-2xl p-3 flex items-center justify-between gap-1`}>
+            <div className={`${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-2xl p-3 flex items-center justify-between gap-1`}>
               <div className="flex flex-col items-center gap-1 min-w-0">
                 <div className="flex items-center gap-1">
                   <button
@@ -548,20 +551,20 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
                     aria-label="就寝提前15分钟"
                     disabled={bedShift <= -SHIFT_MAX}
                     onClick={() => { hapticStep(); setBedShift((v) => Math.max(-SHIFT_MAX, v - STEP)); }}
-                    className="w-9 h-9 rounded-lg bg-black/20 text-slate-300 font-black disabled:opacity-30 cursor-pointer active:scale-90 transition-transform"
+                    className="w-8 h-8 rounded-lg bg-white/[0.06] text-slate-300 font-semibold disabled:opacity-30 cursor-pointer active:scale-90 transition-transform"
                   >−</button>
-                  <span className="text-sm font-bold font-display text-white tabular-nums min-w-12 text-center">{adjustedProposal?.bedtime}</span>
+                  <span className="text-[15px] font-medium font-display text-white tabular-nums min-w-12 text-center">{adjustedProposal?.bedtime}</span>
                   <button
                     type="button"
                     aria-label="就寝推迟15分钟"
                     disabled={bedShift >= SHIFT_MAX}
                     onClick={() => { hapticStep(); setBedShift((v) => Math.min(SHIFT_MAX, v + STEP)); }}
-                    className="w-9 h-9 rounded-lg bg-black/20 text-slate-300 font-black disabled:opacity-30 cursor-pointer active:scale-90 transition-transform"
+                    className="w-8 h-8 rounded-lg bg-white/[0.06] text-slate-300 font-semibold disabled:opacity-30 cursor-pointer active:scale-90 transition-transform"
                   >＋</button>
                 </div>
                 <span className="text-[10px] text-slate-400">放下</span>
               </div>
-              <span className={`${theme.accentText} font-black`}>→</span>
+              <span className={`${theme.accentText} font-medium`}>→</span>
               <div className="flex flex-col items-center gap-1 min-w-0">
                 <div className="flex items-center gap-1">
                   <button
@@ -569,46 +572,47 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
                     aria-label="起床提前15分钟"
                     disabled={wakeShift <= -SHIFT_MAX}
                     onClick={() => { hapticStep(); setWakeShift((v) => Math.max(-SHIFT_MAX, v - STEP)); }}
-                    className="w-9 h-9 rounded-lg bg-black/20 text-slate-300 font-black disabled:opacity-30 cursor-pointer active:scale-90 transition-transform"
+                    className="w-8 h-8 rounded-lg bg-white/[0.06] text-slate-300 font-semibold disabled:opacity-30 cursor-pointer active:scale-90 transition-transform"
                   >−</button>
-                  <span className="text-sm font-bold font-display text-white tabular-nums min-w-12 text-center">{adjustedProposal?.wakeTime}</span>
+                  <span className="text-[15px] font-medium font-display text-white tabular-nums min-w-12 text-center">{adjustedProposal?.wakeTime}</span>
                   <button
                     type="button"
                     aria-label="起床推迟15分钟"
                     disabled={wakeShift >= SHIFT_MAX}
                     onClick={() => { hapticStep(); setWakeShift((v) => Math.min(SHIFT_MAX, v + STEP)); }}
-                    className="w-9 h-9 rounded-lg bg-black/20 text-slate-300 font-black disabled:opacity-30 cursor-pointer active:scale-90 transition-transform"
+                    className="w-8 h-8 rounded-lg bg-white/[0.06] text-slate-300 font-semibold disabled:opacity-30 cursor-pointer active:scale-90 transition-transform"
                   >＋</button>
                 </div>
                 <span className="text-[10px] text-slate-400">拿起</span>
               </div>
             </div>
 
-            <div className="flex items-center justify-between text-[11px] text-slate-300 px-1">
-              <span>约 {formatDurationChinese(adjustedProposal?.windowMinutes ?? visibleProposal.windowMinutes)}</span>
-              {visibleProposal.nightPickups > 0 && <span>睡眠中亮屏 {visibleProposal.nightPickups} 次</span>}
-            </div>
+            {visibleProposal.nightPickups > 0 && (
+              <div className="flex items-center justify-end text-[11px] text-slate-400 px-1">
+                <span>睡眠中亮屏 {visibleProposal.nightPickups} 次</span>
+              </div>
+            )}
 
             <button
               type="button"
               onClick={handleAcceptProposal}
-              className={`w-full py-3.5 px-5 rounded-2xl ${theme.accentBg} ${theme.accentFg} font-black text-xs tracking-wider flex items-center justify-center gap-2 active:scale-[0.99] transition-transform transition-colors cursor-pointer shadow-lg`}
+              className={`w-full py-3 px-5 rounded-2xl ${theme.accentBg} ${theme.accentFg} font-semibold text-[13px] tracking-wide flex items-center justify-center gap-2 active:scale-[0.99] transition-transform transition-colors cursor-pointer`}
             >
               <span>✓ 记为这次就寝</span>
             </button>
 
-            <div className="flex gap-2.5">
+            <div className="flex gap-2">
               <button
                 type="button"
                 onClick={handleEditProposal}
-                className="flex-1 py-2.5 rounded-xl bg-slate-800/70 text-slate-200 text-[11px] font-bold cursor-pointer active:scale-[0.98] transition-transform"
+                className="flex-1 py-2.5 rounded-xl bg-white/[0.06] text-slate-200 text-[12px] font-medium cursor-pointer active:scale-[0.98] transition-transform"
               >
                 改一下
               </button>
               <button
                 type="button"
                 onClick={handleNegativeLabel}
-                className="flex-1 py-2.5 rounded-xl bg-slate-800/70 text-slate-400 text-[11px] font-bold cursor-pointer active:scale-[0.98] transition-transform"
+                className="flex-1 py-2.5 rounded-xl bg-white/[0.04] text-slate-400 text-[12px] font-medium cursor-pointer active:scale-[0.98] transition-transform"
               >
                 不是我的睡眠
               </button>
@@ -617,33 +621,47 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
         ) : !sleepStartTime && modelResult.phase === 'pending' && recordMode === 'auto' && isNativePlatform() ? (
           /* 引擎计算中（第 57 轮）：此前的常规自动档文案会先闪一下再被
              提议卡替换，语义和高度都跳。用无文字骨架等结果落定 */
-          <div className="space-y-3.5" aria-busy="true" aria-label="正在检查昨晚的手机使用">
+          <div className="space-y-3" aria-busy="true" aria-label="正在检查昨晚的手机使用">
             <div className="flex items-center gap-3">
-              <div className={`w-11 h-11 rounded-2xl ${theme.cardInnerBg} border ${theme.cardBorder} flex items-center justify-center animate-pulse`}>
-                <Zap className={`w-5 h-5 ${theme.accentText} opacity-40`} />
+              <div className={`w-9 h-9 rounded-xl ${theme.cardInnerBg} border ${theme.cardInnerBorder} flex items-center justify-center animate-pulse`}>
+                <Zap className={`w-4 h-4 ${theme.accentText} opacity-40`} />
               </div>
               <div className="flex-1 space-y-2">
-                <div className="h-3 w-24 rounded-full bg-slate-600/50 animate-pulse" />
-                <div className="h-2.5 w-36 rounded-full bg-slate-700/40 animate-pulse" />
+                <div className="h-3 w-24 rounded-full bg-white/10 animate-pulse" />
+                <div className="h-2.5 w-36 rounded-full bg-white/[0.06] animate-pulse" />
               </div>
             </div>
-            <div className={`h-16 rounded-2xl ${theme.cardInnerBg} border ${theme.cardBorder} animate-pulse`} />
+            <div className={`h-14 rounded-2xl ${theme.cardInnerBg} border ${theme.cardInnerBorder} animate-pulse`} />
             <div className={`h-11 rounded-2xl ${theme.accentBg} opacity-25 animate-pulse`} />
           </div>
         ) : !sleepStartTime ? (
-          <div className="space-y-3.5">
-            {/* 手动/自动切换独立成行（仅真机；网页端无使用信号）——
-                不与标题同排，避免挤压换行的副标题文字 */}
-            {isNativePlatform() && (
-              <div className="flex justify-end">
-                <div className="flex rounded-xl bg-black/20 p-0.5">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className={`w-9 h-9 rounded-xl ${theme.cardInnerBg} border ${theme.cardInnerBorder} flex items-center justify-center shrink-0`}>
+                  {recordMode === 'auto' && isNativePlatform()
+                    ? <Zap className={`w-4 h-4 ${theme.accentText}`} />
+                    : dayPhase === 'morning'
+                      ? <Sun className={`w-4 h-4 ${theme.accentText}`} />
+                      : dayPhase === 'afternoon'
+                        ? <Coffee className={`w-4 h-4 ${theme.accentText}`} />
+                        : <Moon className={`w-4 h-4 ${theme.accentText}`} />}
+                </div>
+                <h3 className="text-[14px] font-semibold tracking-tight text-white truncate">
+                  {recordMode === 'auto' && isNativePlatform()
+                    ? (usagePerm === 'granted' ? '自动记录已开启' : '开启自动记录')
+                    : manualHeading}
+                </h3>
+              </div>
+              {isNativePlatform() && (
+                <div className="flex rounded-full bg-white/[0.05] border border-white/[0.06] p-0.5 shrink-0">
                   {(['manual', 'auto'] as const).map((m) => (
                     <button
                       key={m}
                       type="button"
                       aria-pressed={recordMode === m}
                       onClick={() => setRecordMode(m)}
-                      className={`px-3 py-1 rounded-lg text-[10px] font-black cursor-pointer transition-colors ${
+                      className={`px-2.5 py-1 rounded-full text-[10px] font-medium cursor-pointer transition-colors ${
                         recordMode === m ? `${theme.accentBg.split(' ')[0]} ${theme.accentFg}` : 'text-slate-400 hover:text-white'
                       }`}
                     >
@@ -651,25 +669,7 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
                     </button>
                   ))}
                 </div>
-              </div>
-            )}
-            <div className="flex items-center gap-3">
-              <div className={`w-11 h-11 rounded-2xl ${theme.cardInnerBg} border ${theme.cardBorder} flex items-center justify-center shadow-inner shrink-0`}>
-                {recordMode === 'auto' && isNativePlatform()
-                  ? <Zap className={`w-5 h-5 ${theme.accentText}`} />
-                  : dayPhase === 'morning'
-                    ? <Sun className={`w-5 h-5 ${theme.accentText}`} />
-                    : dayPhase === 'afternoon'
-                      ? <Coffee className={`w-5 h-5 ${theme.accentText}`} />
-                      : <Moon className={`w-5 h-5 ${theme.accentText}`} />}
-              </div>
-              <div className="min-w-0">
-                <h3 className="text-base font-black tracking-wide text-white">
-                  {recordMode === 'auto' && isNativePlatform()
-                    ? (usagePerm === 'granted' ? '自动记录已开启' : '开启自动记录')
-                    : manualHeading}
-                </h3>
-              </div>
+              )}
             </div>
 
             {recordMode === 'auto' && isNativePlatform() ? (
@@ -677,23 +677,23 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
                 <button
                   type="button"
                   onClick={handleStartSleep}
-                  className="w-full py-1.5 text-[11px] text-slate-400 hover:text-white underline cursor-pointer"
+                  className="w-full py-1.5 text-[11px] font-medium text-slate-400 hover:text-white cursor-pointer"
                 >
                   今晚还是想手动监测？
                 </button>
               ) : (
-                <div className="space-y-2.5">
+                <div className="space-y-2">
                   <button
                     type="button"
                     onClick={handleOpenAutoSettings}
-                    className={`w-full py-3.5 px-5 rounded-2xl ${theme.accentBg} ${theme.accentFg} font-black text-xs tracking-wider flex items-center justify-center gap-2 active:scale-[0.99] transition-transform transition-colors cursor-pointer shadow-lg animate-cta-breathe`}
+                    className={`w-full py-3 px-5 rounded-2xl ${theme.accentBg} ${theme.accentFg} font-semibold text-[13px] tracking-wide flex items-center justify-center gap-2 active:scale-[0.99] transition-transform transition-colors cursor-pointer animate-cta-breathe`}
                   >
                     <Zap className="w-4 h-4" />
                     <span>{usagePerm === 'checking' ? '检查权限中…' : '开启自动记录'}</span>
                     <span className="text-sm">→</span>
                   </button>
-                  <p className={`text-[10px] ${theme.textMuted} leading-relaxed px-1`}>
-                    需"使用情况访问"权限 · 只读屏幕亮灭时刻，数据留在本机
+                  <p className={`text-[10px] ${theme.textMuted} leading-relaxed px-0.5`}>
+                    需“使用情况访问”权限 · 仅读亮灭屏时刻，数据留在本机
                   </p>
                 </div>
               )
@@ -701,7 +701,7 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
               <button
                 type="button"
                 onClick={manualUsesMonitor ? handleStartSleep : handleQuickLog}
-                className={`w-full py-3.5 px-5 rounded-2xl ${theme.accentBg} ${theme.accentFg} font-black text-xs tracking-wider flex items-center justify-center gap-2 active:scale-[0.99] transition-transform transition-colors cursor-pointer shadow-lg animate-cta-breathe`}
+                className={`w-full py-3 px-5 rounded-2xl ${theme.accentBg} ${theme.accentFg} font-semibold text-[13px] tracking-wide flex items-center justify-center gap-2 active:scale-[0.99] transition-transform transition-colors cursor-pointer animate-cta-breathe`}
               >
                 <span>{manualCta}</span>
                 <span className="text-sm">→</span>
@@ -709,46 +709,42 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
             )}
           </div>
         ) : (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between text-xs px-1 font-bold">
+          <div className="space-y-3.5">
+            <div className="flex items-center justify-between text-xs px-0.5 font-medium">
               <div className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
-                <span className="text-emerald-400 font-black text-sm">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                <span className="text-emerald-400 font-semibold text-[13px]">
                   正在实时记录中 · 已就寝 {formatElapsed(elapsedMinutes)}
                 </span>
               </div>
               <button
                 type="button"
                 onClick={handleCancelSession}
-                className="text-slate-400 hover:text-white text-xs underline cursor-pointer py-2 -my-2"
+                className="text-slate-400 hover:text-white text-xs cursor-pointer py-2 -my-2"
               >
                 取消记录
               </button>
             </div>
             {elapsedMinutes > 960 && (
-              <p className="text-[10px] text-amber-300 px-1 -mt-2">
-                会话已超过 16 小时——点「已醒来」将按 16 小时上限截断保存（忘记结束的常见情形）。
+              <p className="text-[10px] text-amber-300 px-0.5 -mt-1.5">
+                会话已超过 16 小时——点「已醒来」将按 16 小时上限截断保存。
               </p>
             )}
 
-            {/* 两行布局：一行 flex 塞不下"图标+文案+CTA"三块，硬塞会把副标题挤折行。
-                琥珀色是有意保留的"晨光"语义（醒来 = 早晨），不随主题强调色变化 */}
             <button
               type="button"
               onClick={handleWakeUp}
-              className="w-full py-3.5 px-5 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black flex flex-col gap-2.5 active:scale-[0.99] transition-transform transition-colors cursor-pointer shadow-xl"
+              className="w-full py-3.5 px-5 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold flex flex-col gap-2 active:scale-[0.99] transition-transform transition-colors cursor-pointer"
             >
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-xl bg-black/10 flex items-center justify-center shrink-0">
-                  <Sun className="w-5 h-5 text-slate-950 fill-current" />
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-black/10 flex items-center justify-center shrink-0">
+                  <Sun className="w-4 h-4 text-slate-950 fill-current" />
                 </div>
-                <div className="text-left min-w-0">
-                  <span className="text-sm font-black tracking-wide block text-slate-950">
-                    已醒来 · 记录本次实际时长
-                  </span>
-                </div>
+                <span className="text-[13px] font-semibold tracking-tight text-slate-950">
+                  已醒来 · 记录本次实际时长
+                </span>
               </div>
-              <span className="text-xs font-black bg-black/10 px-3 py-2 rounded-xl text-slate-950 text-center">
+              <span className="text-xs font-semibold bg-black/10 px-3 py-1.5 rounded-xl text-slate-950 text-center">
                 完成本次睡眠 →
               </span>
             </button>
