@@ -1,12 +1,12 @@
-import React, { useEffect, useState  } from 'react';
-import { X, Moon, Clock, Check, Smartphone, Coffee, Bath, Flower2, BookOpen, Dumbbell, Wine, Utensils, Sunrise, CloudSun, CloudFog } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Moon, Clock, Check, Smartphone, Coffee, Bath, Flower2, BookOpen, Dumbbell, Wine, Utensils, Sunrise, CloudSun, CloudFog } from 'lucide-react';
 import { HABIT_OPTIONS as HABIT_CATALOG_LIST } from '../../intervention/utils/habitCatalog';
 import { buildRecordFromWindow } from '../utils/recordBuilder';
 
 const habitCatalogById: Record<string, { id: string; label: string }> = Object.fromEntries(HABIT_CATALOG_LIST.map((h) => [h.id, h]));
 import { SleepRecord, WakingMood } from '../../../shared/types/sleep';
-import { ThemeConfig } from '../../../shared/theme/themeStyles';
-import { useModalA11y } from '../../../shared/utils/modalA11y';
+import { APP_THEMES, ThemeConfig } from '../../../shared/theme/themeStyles';
+import { BottomSheet } from '../../../shared/ui';
 import { tapTick } from '../../../shared/utils/haptics';
 
 interface ManualLogModalProps {
@@ -107,14 +107,13 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
   // 表单校验的内联错误（替代原生 alert 阻塞弹窗）；必须在 isOpen 早退之前声明
   const [error, setError] = useState<string | null>(null);
 
-  const modalBg = theme?.cardBg || 'bg-[#1e293b]';
-  const innerBg = theme?.cardInnerBg || 'bg-[#0f172a]';
-  const innerBorder = theme?.cardInnerBorder || 'border-slate-700';
-  const accentBg = theme?.accentBg || 'bg-indigo-600 hover:bg-indigo-500';
-  const accentFg = theme?.accentFg || 'text-white';
+  const activeTheme = theme ?? APP_THEMES.midnight;
+  const innerBg = activeTheme.cardInnerBg;
+  const innerBorder = activeTheme.cardInnerBorder;
+  const accentBg = activeTheme.accentBg;
+  const accentFg = activeTheme.accentFg;
 
   const isEditing = !!editing;
-  const { ref: a11yRef, dialogProps } = useModalA11y(isOpen, onClose, isEditing ? '编辑睡眠记录' : '手动补录睡眠记录');
   // 文案随所选日期走（第 54 轮）：补录更早的夜时"昨晚"自相矛盾
   const nightWord = (() => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return '这一晚';
@@ -198,51 +197,52 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
   };
 
   return (
-    <div
-      ref={a11yRef}
-      {...dialogProps}
-      className="fixed inset-0 z-[100] bg-black/85 animate-fadeIn flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto"
-    >
-      <div className={`w-full max-w-md ${modalBg} border-2 ${theme?.accentBorder} rounded-t-3xl sm:rounded-3xl p-6 shadow-2xl max-h-[90vh] overflow-y-auto no-scrollbar my-auto animate-sheet-spring`}>
-        {/* Grab Handle */}
-        <div className="w-12 h-1.5 bg-slate-500 rounded-full mx-auto mb-4 sm:hidden" />
-
-        {/* Header */}
-        <div className="flex items-center justify-between pb-3.5 border-b border-slate-700/60">
-          <div className="flex items-center gap-2.5">
-            <div className={`w-9 h-9 rounded-xl ${innerBg} ${theme?.accentText} flex items-center justify-center border ${innerBorder}`}>
-              <Moon className="w-5 h-5" />
+    <BottomSheet
+      open={isOpen}
+      onClose={onClose}
+      title={isEditing ? '编辑记录' : '补录睡眠'}
+      ariaLabel={isEditing ? '编辑睡眠记录' : '手动补录睡眠记录'}
+      closeLabel="关闭"
+      headerIcon={
+        <div className={`w-8 h-8 rounded-xl ${innerBg} ${activeTheme.accentText} flex items-center justify-center border ${innerBorder}`}>
+          <Moon className="w-4 h-4" />
+        </div>
+      }
+      theme={activeTheme}
+      footer={
+        <div className="space-y-2.5">
+          {error && (
+            <div role="alert" className="px-3.5 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs font-medium">
+              {error}
             </div>
-            <div>
-              <h3 className="text-base font-black text-white">{isEditing ? '编辑记录' : '补录睡眠'}</h3>
-            </div>
-          </div>
+          )}
           <button
             type="button"
-            onClick={onClose}
-            aria-label="关闭"
-            className={`w-8 h-8 rounded-full ${innerBg} hover:opacity-80 text-white flex items-center justify-center cursor-pointer transition-colors border ${innerBorder}`}
+            onClick={handleSave}
+            className={`w-full py-3.5 rounded-2xl ${accentBg} ${accentFg} font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition-transform transition-colors cursor-pointer`}
           >
-            <X className="w-4 h-4" />
+            <Check className="w-4 h-4 stroke-[2.6]" />
+            <span>{isEditing ? '保存修改' : '保存记录并更新睡眠趋势'}</span>
           </button>
         </div>
+      }
+    >
+      {/* Body inputs */}
+      <div className="space-y-4">
+        {/* Date Selector */}
+        <div>
+          <label htmlFor="ml-date" className="block text-xs font-medium text-slate-200 mb-1.5">记录哪一晚</label>
+          <input
+            id="ml-date"
+            type="date"
+            value={date}
+            onChange={(e) => setDate(e.target.value)}
+            className={`w-full ${innerBg} border ${innerBorder} rounded-xl px-4 py-2.5 text-xs text-white focus:outline-none ${activeTheme.focusRing} font-mono cursor-pointer`}
+          />
+        </div>
 
-        {/* Body inputs */}
-        <div className="py-4 space-y-4">
-          {/* Date Selector */}
-          <div>
-            <label htmlFor="ml-date" className="block text-xs font-bold text-white mb-1.5">记录哪一晚</label>
-            <input
-              id="ml-date"
-              type="date"
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-              className={`w-full ${innerBg} border ${innerBorder} rounded-xl px-4 py-2.5 text-xs text-white focus:outline-none ${theme?.focusRing} font-mono shadow-inner cursor-pointer`}
-            />
-          </div>
-
-          {/* Times */}
-          <div className="grid grid-cols-2 gap-3">
+        {/* Times */}
+        <div className="grid grid-cols-2 gap-3">
             <div className={`${innerBg} border ${innerBorder} rounded-2xl p-3.5 shadow-inner`}>
               <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5 mb-1">
                 <Clock className={`w-3.5 h-3.5 ${theme?.accentText}`} />
@@ -376,25 +376,12 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
               className={`w-full ${innerBg} border ${innerBorder} rounded-xl p-3 text-xs text-white placeholder-slate-400 focus:outline-none ${theme?.focusRing} shadow-inner font-medium`}
             />
           </div>
-        </div>
-{isEditing && (             <p className="text-[10px] text-slate-400 leading-relaxed">               编辑将按新时刻重算分期与评分（原记录会被这一晚的新记录替换）。             </p>           )} 
-
-        {error && (
-          <div role="alert" className="mb-3 px-3.5 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs font-bold">
-            {error}
-          </div>
+        {isEditing && (
+          <p className="text-[11px] text-slate-400 leading-relaxed">
+            编辑将按新时刻重算分期与评分（原记录会被这一晚的新记录替换）。
+          </p>
         )}
-
-        {/* Save button */}
-        <button
-          type="button"
-          onClick={handleSave}
-          className={`w-full py-4 rounded-2xl ${accentBg} ${accentFg} font-black text-sm flex items-center justify-center gap-2 shadow-xl active:scale-[0.98] transition-transform transition-colors cursor-pointer`}
-        >
-          <Check className="w-5 h-5 stroke-[3]" />
-          <span>{isEditing ? '保存修改' : '保存记录并更新睡眠趋势'}</span>
-        </button>
       </div>
-    </div>
+    </BottomSheet>
   );
 };

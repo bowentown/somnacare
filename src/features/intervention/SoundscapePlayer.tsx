@@ -1,11 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { createPortal } from 'react-dom';
-import { Volume2, Play, Pause, Timer, Music2, Wind, X } from 'lucide-react';
+import { Volume2, Play, Pause, Timer, Music2, Wind } from 'lucide-react';
 import { sleepAudio } from './utils/audioSynth';
 import { SoundscapeTrack } from '../../shared/types/sleep';
 import { ThemeConfig } from '../../shared/theme/themeStyles';
 import { BreathingExercise } from './BreathingExercise';
-import { useModalA11y } from '../../shared/utils/modalA11y';
+import { BottomSheet } from '../../shared/ui';
 
 const TRACKS: SoundscapeTrack[] = [
   {
@@ -93,8 +92,6 @@ const PRESET_MIXES: { name: string; desc: string; layers: Array<[SoundscapeTrack
 const SoundscapePlayerInner: React.FC<{ theme: ThemeConfig; onClose: () => void }> = ({ theme, onClose }) => {
   const [active, setActive] = useState<Record<string, number>>({});
   const [showBreath, setShowBreath] = useState(false);
-  const playerA11y = useModalA11y(true, onClose, '白噪音伴眠');
-  const breathA11y = useModalA11y(showBreath, () => setShowBreath(false), '呼吸练习');
   const [timerMinutes, setTimerMinutes] = useState<number | null>(30);
   // 定时关闭按"墙钟截止时刻"计算（第 81 轮审计 P1）：此前每秒 -1 计数，
   // 息屏后 WebView 计时器冻结，30 分钟到点停不下（整夜播放或恢复后乱停）。
@@ -193,61 +190,47 @@ const SoundscapePlayerInner: React.FC<{ theme: ThemeConfig; onClose: () => void 
     }
   };
 
-  return createPortal(
+  return (
     <>
-    <div ref={playerA11y.ref} {...playerA11y.dialogProps} className="fixed inset-0 z-[150] bg-black/60" onClick={onClose}>
-    {/* 遮罩与内层容器的 onClick 只是鼠标便利/阻止冒泡，键盘路径是显式关闭按钮与 Escape */}
-    <div
-      data-no-swipe
-      role="presentation"
-      className="absolute bottom-0 left-0 right-0 max-w-lg mx-auto rounded-t-3xl p-5 pb-9 max-h-[88vh] overflow-y-auto no-scrollbar space-y-4"
-      style={{ background: '#0c1220' }}
-      onClick={(e) => e.stopPropagation()}
-    >
-      {/* Header */}
-      <div className="flex items-center justify-between mb-2">
-        <div className="flex items-center gap-2">
-          <div className={`w-8 h-8 rounded-xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder}`}>
+      <BottomSheet
+        open={true}
+        onClose={onClose}
+        title="助眠音景混音器"
+        ariaLabel="白噪音伴眠"
+        subtitle="多层叠加 · 实时合成"
+        closeLabel="关闭"
+        zIndexClass="z-[150]"
+        theme={theme}
+        headerIcon={
+          <div className={`w-8 h-8 rounded-xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardInnerBorder}`}>
             <Music2 className="w-4 h-4" />
           </div>
-          <div>
-            <h3 className="text-sm font-black text-white">助眠音景混音器</h3>
-            <p className="text-[10px] text-slate-400">多层叠加 · 各自调音量 · Web Audio 实时合成</p>
-          </div>
-        </div>
-        <div className="flex items-center gap-1.5">
+        }
+        headerRight={
           <button
             type="button"
             onClick={() => setShowBreath(true)}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-teal-500/15 border border-teal-500/40 text-teal-300 text-[10px] font-bold cursor-pointer"
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-teal-500/15 border border-teal-500/35 text-teal-300 text-[11px] font-medium cursor-pointer active:scale-95 transition-transform"
           >
             <Wind className="w-3 h-3" />
             呼吸放松
           </button>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭"
-            className="w-8 h-8 rounded-lg bg-white/5 text-slate-300 flex items-center justify-center cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      </div>
-
-      {/* 预设混音 */}
-      <div className="grid grid-cols-2 gap-2">
-        {PRESET_MIXES.map((m) => (
-          <button
-            key={m.name}
-            type="button"
-            onClick={() => applyMix(m)}
-            className={`${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-2xl p-2.5 text-left cursor-pointer active:scale-[0.97] transition-transform`}
-          >
-            <span className="text-[11px] font-bold text-white block">{m.name}</span>
-            <span className="text-[9px] text-slate-400 leading-tight block mt-0.5">{m.desc}</span>
-          </button>
-        ))}
+        }
+      >
+        <div className="space-y-4" data-no-swipe>
+          {/* 预设混音 */}
+          <div className="grid grid-cols-2 gap-2">
+            {PRESET_MIXES.map((m) => (
+              <button
+                key={m.name}
+                type="button"
+                onClick={() => applyMix(m)}
+                className={`${theme.cardInnerBg} border ${theme.cardInnerBorder} hover:border-white/15 rounded-2xl p-3 text-left cursor-pointer active:scale-[0.97] transition-transform`}
+              >
+                <span className="text-[12px] font-semibold text-white block">{m.name}</span>
+                <span className="text-[10px] text-slate-400 leading-tight block mt-0.5">{m.desc}</span>
+              </button>
+            ))}
       </div>
 
       {/* Soundscape Cards Grid */}
@@ -349,38 +332,25 @@ const SoundscapePlayerInner: React.FC<{ theme: ThemeConfig; onClose: () => void 
             setTimerDeadline(null);
             setTimerRemainingSeconds(null);
           }}
-          className={`w-full py-2.5 rounded-2xl ${theme.accentBg} ${theme.accentFg} text-xs font-black cursor-pointer active:scale-[0.98] transition-transform`}
+          className={`w-full py-3 rounded-2xl ${theme.accentBg} ${theme.accentFg} text-xs font-semibold cursor-pointer active:scale-[0.98] transition-transform`}
         >
           全部停止
         </button>
       )}
-    </div>
-    </div>
-    {showBreath ? (
-      <div key="breath" ref={breathA11y.ref} {...breathA11y.dialogProps} aria-hidden="false" className="fixed inset-0 z-[160] bg-black/75 flex items-center justify-center p-5" onClick={() => setShowBreath(false)}>
-        <div
-          data-no-swipe
-          role="presentation"
-          className={`w-full max-w-sm rounded-3xl p-5 ${theme.cardBg} border ${theme.cardBorder} shadow-2xl`}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="text-sm font-black text-white">4-7-8 呼吸放松</h3>
-            <button
-              type="button"
-              onClick={() => setShowBreath(false)}
-              aria-label="关闭呼吸练习"
-              className="w-8 h-8 rounded-lg bg-white/5 text-slate-300 flex items-center justify-center cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <BreathingExercise />
         </div>
-      </div>
-    ) : null}
-    </>,
-    document.body
+      </BottomSheet>
+      <BottomSheet
+        open={showBreath}
+        onClose={() => setShowBreath(false)}
+        title="4-7-8 呼吸放松"
+        ariaLabel="呼吸练习"
+        closeLabel="关闭呼吸练习"
+        zIndexClass="z-[160]"
+        theme={theme}
+      >
+        <BreathingExercise />
+      </BottomSheet>
+    </>
   );
 };
 

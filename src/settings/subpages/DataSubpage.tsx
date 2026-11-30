@@ -406,7 +406,7 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
   return (
     <SubpageShell title="数据备份与诊断" subtitle="全量备份迁移、自动记录自检与版本更新" theme={theme}>
       {/* 数据备份 */}
-      <div className={`${theme.cardBg} rounded-3xl border ${theme.cardBorder} shadow-xl p-5 space-y-3.5`}>
+      <div className={`${theme.cardBg} rounded-[24px] border ${theme.cardBorder} surface-specular p-5 space-y-3.5`}>
         <div className="flex items-center gap-2.5">
           <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0" />
           <div className="min-w-0">
@@ -450,7 +450,7 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
       {/* 自动记录模型诊断 */}
       <div
         ref={selfCheckPanelRef}
-        className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-3`}
+        className={`${theme.cardBg} rounded-[24px] p-5 border ${theme.cardBorder} surface-specular space-y-3`}
       >
         <button
           type="button"
@@ -570,7 +570,7 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
                   需要开启使用情况访问且积累 ≥7 天数据，模型才会介入提议。
                 </p>
                 {chainDiag && (
-                  <pre className="whitespace-pre-wrap break-all text-[10px] font-mono text-slate-300 bg-black/25 rounded-xl p-3 leading-relaxed border border-slate-700 max-h-40 overflow-y-auto">
+                  <pre className="whitespace-pre-wrap break-all text-[10px] font-mono text-slate-300 bg-black/25 rounded-xl p-3 leading-relaxed border border-white/[0.08] max-h-40 overflow-y-auto">
                     {chainDiag}
                   </pre>
                 )}

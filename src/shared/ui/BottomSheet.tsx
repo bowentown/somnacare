@@ -22,6 +22,8 @@ export interface BottomSheetProps {
   open: boolean;
   onClose: () => void;
   title: string;
+  /** 可选无障碍弹窗名（默认同 title） */
+  ariaLabel?: string;
   subtitle?: string;
   headerIcon?: React.ReactNode;
   headerRight?: React.ReactNode;
@@ -47,6 +49,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
   open,
   onClose,
   title,
+  ariaLabel,
   subtitle,
   headerIcon,
   headerRight,
@@ -57,7 +60,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
   footer,
   children,
 }) => {
-  const modalA11y = useModalA11y(open, onClose, title);
+  const modalA11y = useModalA11y(open, onClose, ariaLabel ?? title);
   const sheetRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const backdropRef = useRef<HTMLDivElement>(null);

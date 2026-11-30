@@ -55,19 +55,19 @@ export const SubpageShell: React.FC<SubpageShellProps> = ({
       className="w-full h-full flex flex-col overflow-hidden"
     >
       <div className="w-full flex-1 max-w-lg mx-auto flex flex-col min-h-0">
-        <header className={`px-4 pt-5 pb-3.5 flex items-center justify-between gap-2 border-b ${theme.cardBorder} shrink-0`}>
-          <div className="flex items-center gap-2 min-w-0">
+        <header className={`px-4 pt-4 pb-3 flex items-center justify-between gap-2 border-b ${theme.cardBorder} shrink-0`}>
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={handleBack}
               aria-label="返回"
-              className={`w-9 h-9 rounded-xl ${theme.cardBg} border ${theme.cardBorder} flex items-center justify-center text-slate-200 hover:text-white active:scale-95 transition-transform cursor-pointer shrink-0`}
+              className="w-9 h-9 rounded-full bg-white/[0.05] border border-white/[0.08] flex items-center justify-center text-slate-200 hover:text-white active:scale-95 transition-transform cursor-pointer shrink-0"
             >
-              <ChevronLeft className="w-5 h-5" />
+              <ChevronLeft className="w-4 h-4" />
             </button>
             <div className="min-w-0">
-              <h2 className="text-base font-black text-white tracking-tight truncate">{title}</h2>
-              {subtitle && <p className="text-[10px] text-slate-400 truncate">{subtitle}</p>}
+              <h2 className="text-[16px] font-semibold text-white tracking-tight truncate">{title}</h2>
+              {subtitle && <p className="text-[11px] text-slate-400 truncate mt-0.5">{subtitle}</p>}
             </div>
           </div>
           {rightSlot && <div className="shrink-0">{rightSlot}</div>}

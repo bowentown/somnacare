@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Share2, Loader2, Stethoscope } from 'lucide-react';
+import { Share2, Loader2, Stethoscope } from 'lucide-react';
 import { ThemeConfig } from '../../shared/theme/themeStyles';
 import { SleepRecord } from '../../shared/types/sleep';
 import { renderClinicalSummary } from './utils/clinicalSummaryCard';
@@ -8,7 +8,7 @@ import { useModalA11y } from '../../shared/utils/modalA11y';
 import { setPetOverlayVisible } from '../pet/utils/petOverlay';
 import { tapTick } from '../../shared/utils/haptics';
 import { nativePlugin } from '../../shared/native/nativeBridge';
-import { Switch } from '../../shared/ui';
+import { BottomSheet, Switch } from '../../shared/ui';
 
 interface Props {
   open: boolean;
@@ -22,7 +22,6 @@ interface Props {
  * 原生分享 / Web 下载。默认不含具体时刻，避免随手转发时泄漏作息指纹。
  */
 export const ClinicalSummaryModal: React.FC<Props> = ({ open, onClose, records, theme }) => {
-  const a11y = useModalA11y(open, onClose, '就诊摘要');
   // 原生桌宠是系统悬浮窗，会压在 WebView 弹窗上方；打开摘要时临时收起，
   // 关闭后恢复（不改变桌宠开关）。Web/PWA 下该桥接为空操作。
   useEffect(() => {
@@ -103,93 +102,82 @@ export const ClinicalSummaryModal: React.FC<Props> = ({ open, onClose, records, 
     }
   };
 
-  if (!open) return null;
-
-  return createPortal(
-    <div
-      ref={a11y.ref}
-      {...a11y.dialogProps}
-      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/90 animate-fadeIn"
-    >
-      <div className={`w-full max-w-sm ${theme.cardBg} border ${theme.cardBorder} rounded-3xl p-5 shadow-2xl space-y-4 max-h-[92dvh] overflow-y-auto no-scrollbar animate-modal-spring`}>
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5">
-            <Stethoscope className={`w-4 h-4 ${theme.accentText}`} />
-            <h3 className="text-sm font-black text-white">就诊摘要</h3>
+  return (
+    <>
+      <BottomSheet
+        open={open}
+        onClose={onClose}
+        title="就诊摘要"
+        closeLabel="关闭就诊摘要预览"
+        headerIcon={<Stethoscope className={`w-4 h-4 ${theme.accentText}`} />}
+        theme={theme}
+      >
+        <div className="space-y-4">
+          <div className={`rounded-2xl overflow-hidden border ${theme.cardInnerBorder} bg-black/40 flex items-center justify-center min-h-[260px]`}>
+            {busy && !preview ? (
+              <div className="flex items-center gap-2 text-slate-400 text-xs py-10">
+                <Loader2 className="w-4 h-4 animate-spin" /> 正在绘制…
+              </div>
+            ) : preview ? (
+              <button
+                type="button"
+                onClick={() => setZoomed(true)}
+                aria-label="放大查看就诊摘要"
+                className="w-full cursor-zoom-in"
+              >
+                <img src={preview} alt="就诊摘要预览" className="w-full" />
+              </button>
+            ) : (
+              <div className="text-slate-400 text-xs py-10 px-6 text-center">{note ?? '暂无可生成的内容'}</div>
+            )}
           </div>
+          {preview && (
+            <p className="text-[10px] text-slate-400 text-center -mt-2">点按预览可放大查看</p>
+          )}
+
+          <div className="flex items-center justify-between gap-2.5 py-0.5">
+            <span className="text-[12px] font-medium text-slate-200">包含具体时刻</span>
+            <Switch
+              checked={includeTimes}
+              onChange={setIncludeTimes}
+              ariaLabel="包含具体时刻"
+              onClass={theme.accentBg.split(' ')[0]}
+            />
+          </div>
+          <p className="text-[11px] text-slate-400 leading-relaxed -mt-2">不含梦境、心情与习惯记录</p>
+
+          {note && <p className="text-[11px] text-rose-300 font-medium">{note}</p>}
+
           <button
             type="button"
-            onClick={onClose}
-            aria-label="关闭就诊摘要预览"
-            className={`w-10 h-10 rounded-full ${theme.cardInnerBg} border ${theme.cardInnerBorder} text-slate-300 hover:text-white flex items-center justify-center cursor-pointer active:scale-90 transition-transform`}
+            onClick={() => void handleExport()}
+            disabled={busy || !preview}
+            className={`w-full py-3.5 rounded-2xl ${theme.accentBg} ${theme.accentFg} text-[13px] font-semibold active:scale-95 transition-transform cursor-pointer disabled:opacity-40 flex items-center justify-center gap-1.5`}
           >
-            <X className="w-4 h-4" />
+            <Share2 className="w-4 h-4" />
+            {busy ? '处理中…' : '保存 / 分享'}
           </button>
         </div>
+      </BottomSheet>
 
-        <div className={`rounded-2xl overflow-hidden border ${theme.cardInnerBorder} bg-black/40 flex items-center justify-center min-h-[280px]`}>
-          {busy && !preview ? (
-            <div className="flex items-center gap-2 text-slate-400 text-xs py-10">
-              <Loader2 className="w-4 h-4 animate-spin" /> 正在绘制…
-            </div>
-          ) : preview ? (
-            <button
-              type="button"
-              onClick={() => setZoomed(true)}
-              aria-label="放大查看就诊摘要"
-              className="w-full cursor-zoom-in"
-            >
-              <img src={preview} alt="就诊摘要预览" className="w-full" />
-            </button>
-          ) : (
-            <div className="text-slate-400 text-xs py-10 px-6 text-center">{note ?? '暂无可生成的内容'}</div>
-          )}
-        </div>
-        {preview && (
-          <p className="text-[9px] text-slate-400 text-center -mt-2">点按预览可放大查看</p>
+      {zoomed && preview &&
+        createPortal(
+          <div
+            ref={zoomA11y.ref}
+            {...zoomA11y.dialogProps}
+            className="fixed inset-0 z-[120] bg-black/95 overflow-auto"
+            onClick={() => setZoomed(false)}
+          >
+            <img
+              src={preview}
+              alt="就诊摘要大图"
+              draggable={false}
+              className="w-[720px] max-w-none mx-auto my-6"
+            />
+            <p className="text-center text-slate-400 text-xs pb-6">点按任意处关闭</p>
+          </div>,
+          document.body,
         )}
-
-        <div className="flex items-center justify-between gap-2.5 py-1">
-          <span className="text-[11px] font-bold text-slate-200">包含具体时刻</span>
-          <Switch
-            checked={includeTimes}
-            onChange={setIncludeTimes}
-            ariaLabel="包含具体时刻"
-            onClass={theme.accentBg.split(' ')[0]}
-          />
-        </div>
-        <p className="text-[10px] text-slate-400 leading-relaxed -mt-1">不含梦境、心情与习惯记录</p>
-
-        {note && <p className="text-[11px] text-rose-300 font-bold">{note}</p>}
-
-        <button
-          type="button"
-          onClick={() => void handleExport()}
-          disabled={busy || !preview}
-          className={`w-full py-3 rounded-2xl ${theme.accentBg} ${theme.accentFg} text-xs font-black shadow-lg active:scale-95 transition-transform cursor-pointer disabled:opacity-40 flex items-center justify-center gap-1.5`}
-        >
-          <Share2 className="w-4 h-4" />
-          {busy ? '处理中…' : '保存 / 分享'}
-        </button>
-      </div>
-
-      {zoomed && preview && (
-        <div
-          ref={zoomA11y.ref}
-          {...zoomA11y.dialogProps}
-          className="fixed inset-0 z-[120] bg-black/95 overflow-auto"
-          onClick={() => setZoomed(false)}
-        >
-          <img
-            src={preview}
-            alt="就诊摘要大图"
-            draggable={false}
-            className="w-[720px] max-w-none mx-auto my-6"
-          />
-          <p className="text-center text-slate-400 text-xs pb-6">点按任意处关闭</p>
-        </div>
-      )}
-    </div>,
-    document.body,
+    </>
   );
 };

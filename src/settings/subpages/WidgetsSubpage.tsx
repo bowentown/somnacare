@@ -129,7 +129,7 @@ export const WidgetsSubpage: React.FC = () => {
   return (
     <SubpageShell title="桌面小组件" subtitle="4 款桌面小组件 · 与应用实时联动" theme={theme}>
       {/* 1. 2×1 睡眠速览卡（防裁切水平双栏） */}
-      <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-3.5`}>
+      <div className={`${theme.cardBg} rounded-[24px] p-5 border ${theme.cardBorder} surface-specular space-y-3.5`}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className={`w-8 h-8 rounded-xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
@@ -177,7 +177,7 @@ export const WidgetsSubpage: React.FC = () => {
       </div>
 
       {/* 2. 2×2 睡前快捷操作卡（零 Emoji 矢量图标 + 倒计时 + 监测态联动） */}
-      <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-3.5`}>
+      <div className={`${theme.cardBg} rounded-[24px] p-5 border ${theme.cardBorder} surface-specular space-y-3.5`}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className={`w-8 h-8 rounded-xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
@@ -265,7 +265,7 @@ export const WidgetsSubpage: React.FC = () => {
       </div>
 
       {/* 3. 4×2 近 7 晚节律卡（单字防换行胶囊 + 星期刻度 + 快捷补录） */}
-      <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-3.5`}>
+      <div className={`${theme.cardBg} rounded-[24px] p-5 border ${theme.cardBorder} surface-specular space-y-3.5`}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className={`w-8 h-8 rounded-xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
@@ -339,7 +339,7 @@ export const WidgetsSubpage: React.FC = () => {
       </div>
 
       {/* 4. 2×2 大肥鱼能量卡（真实大肥鱼立绘 + 定制能量轨 + 图鉴/朋友圈双联动） */}
-      <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-3.5`}>
+      <div className={`${theme.cardBg} rounded-[24px] p-5 border ${theme.cardBorder} surface-specular space-y-3.5`}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className={`w-8 h-8 rounded-xl ${theme.cardInnerBg} overflow-hidden flex items-center justify-center border ${theme.cardBorder} shrink-0`}>

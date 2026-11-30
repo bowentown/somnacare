@@ -57,7 +57,7 @@ export const EyeCareHealthSubpage: React.FC = () => {
   return (
     <SubpageShell title="用眼日报与 20-20-20" subtitle="连续亮屏远眺提醒与近 7 天真实屏幕统计" theme={theme}>
       {/* 1. 20-20-20 远眺提醒 */}
-      <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-3`}>
+      <div className={`${theme.cardBg} rounded-[24px] p-5 border ${theme.cardBorder} surface-specular space-y-3`}>
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className={`w-9 h-9 rounded-2xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
@@ -88,7 +88,7 @@ export const EyeCareHealthSubpage: React.FC = () => {
 
       {/* 2. 近 7 天用眼日报 */}
       {native && dailyHealth.length > 0 ? (
-        <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-3`}>
+        <div className={`${theme.cardBg} rounded-[24px] p-5 border ${theme.cardBorder} surface-specular space-y-3`}>
           <div className="flex items-center gap-2">
             <Clock className="w-4 h-4 text-emerald-300" />
             <h3 className="text-sm font-bold text-white">用眼日报</h3>

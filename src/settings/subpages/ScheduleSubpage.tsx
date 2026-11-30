@@ -122,7 +122,7 @@ export const ScheduleSubpage: React.FC = () => {
   return (
     <SubpageShell title="我的作息与闹钟" subtitle="作息目标、夜间守护与定制闹钟" theme={theme}>
       {/* 1. 作息目标与夜间守护（从首页聚合至此） */}
-      <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-4`}>
+      <div className={`${theme.cardBg} rounded-[24px] p-5 border ${theme.cardBorder} surface-specular space-y-4`}>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-2xl bg-amber-500/20 text-amber-300 flex items-center justify-center border border-amber-400">
@@ -373,7 +373,7 @@ export const ScheduleSubpage: React.FC = () => {
       </div>
 
       {/* 2. 作息类型（决定自动记录提议的适用时段；选"不规律"则不做自动提议） */}
-      <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-3`}>
+      <div className={`${theme.cardBg} rounded-[24px] p-5 border ${theme.cardBorder} surface-specular space-y-3`}>
         <div className="flex items-center gap-2.5">
           <div className={`w-9 h-9 rounded-2xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder}`}>
             <Moon className="w-5 h-5" />
@@ -424,7 +424,7 @@ export const ScheduleSubpage: React.FC = () => {
       </div>
 
       {/* 3. 关怀提醒：晨间确认 + 断记召回 */}
-      <div className={`${theme.cardBg} rounded-3xl border ${theme.cardBorder} shadow-xl p-5 space-y-3`}>
+      <div className={`${theme.cardBg} rounded-[24px] border ${theme.cardBorder} surface-specular p-5 space-y-3`}>
         <div className="flex items-center gap-2.5">
           <div
             className={`w-9 h-9 rounded-2xl ${theme.accentText} flex items-center justify-center border ${theme.accentBorder} shrink-0`}
@@ -454,7 +454,7 @@ export const ScheduleSubpage: React.FC = () => {
       </div>
 
       {/* 4. 自定义闹钟管理器 */}
-      <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl`}>
+      <div className={`${theme.cardBg} rounded-[24px] p-5 border ${theme.cardBorder} surface-specular`}>
         <AlarmManager
           alarms={userProfile.alarms || []}
           onUpdateAlarms={(input) =>

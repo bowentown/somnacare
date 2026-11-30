@@ -28,7 +28,7 @@ export const TrendsCalendarSubpage: React.FC = () => {
 
   return (
     <SubpageShell title="睡眠日历" subtitle="按月回看每日睡眠质量与枕边声事件" theme={theme}>
-      <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-4`}>
+      <div className={`${theme.cardBg} rounded-[24px] p-5 border ${theme.cardBorder} surface-specular space-y-4`}>
         <div className="flex items-center justify-between">
           <span className="text-xs font-black text-white">月度概览</span>
           <span className="text-[10px] font-mono text-slate-400">

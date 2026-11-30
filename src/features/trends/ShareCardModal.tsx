@@ -1,12 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { tapTick } from '../../shared/utils/haptics';
-import { createPortal } from 'react-dom';
-import { X, Share2, Loader2 } from 'lucide-react';
+import { Share2, Loader2 } from 'lucide-react';
 import { ThemeConfig } from '../../shared/theme/themeStyles';
 import { SleepRecord } from '../../shared/types/sleep';
 import { renderWeeklyCard } from './utils/sleepShareCard';
-import { useModalA11y } from '../../shared/utils/modalA11y';
-import { Switch } from '../../shared/ui/Switch';
+import { BottomSheet, Switch } from '../../shared/ui';
 import { setPetOverlayVisible } from '../pet/utils/petOverlay';
 import { nativePlugin } from '../../shared/native/nativeBridge';
 
@@ -19,7 +17,6 @@ interface Props {
 
 /** 每周睡眠分享卡：Canvas 生成 → 预览 → 可勾选内容 → 原生分享 / Web 下载。 */
 export const ShareCardModal: React.FC<Props> = ({ open, onClose, records, theme }) => {
-  const modalA11y = useModalA11y(open, onClose, '每周睡眠分享卡');
   const [showRegularity, setShowRegularity] = useState(true);
   const [showDuration, setShowDuration] = useState(true);
   const [preview, setPreview] = useState<string | null>(null);
@@ -100,32 +97,18 @@ export const ShareCardModal: React.FC<Props> = ({ open, onClose, records, theme 
     }
   };
 
-  if (!open) return null;
-
-  return createPortal(
-    <div
-      ref={modalA11y.ref}
-      {...modalA11y.dialogProps}
-      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/85 animate-fadeIn"
+  return (
+    <BottomSheet
+      open={open}
+      onClose={onClose}
+      title="每周睡眠分享卡"
+      closeLabel="关闭分享卡预览"
+      headerIcon={<Share2 className={`w-4 h-4 ${theme.accentText}`} />}
+      theme={theme}
     >
-      <div className={`w-full max-w-sm ${theme.cardBg} border ${theme.cardBorder} rounded-3xl p-5 shadow-2xl space-y-4 max-h-[92dvh] overflow-y-auto no-scrollbar animate-modal-spring`}>
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5">
-            <Share2 className={`w-4 h-4 ${theme.accentText}`} />
-            <h3 className="text-sm font-black text-white">每周睡眠分享卡</h3>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭分享卡预览"
-            className="w-10 h-10 rounded-full bg-slate-800/80 border border-slate-700 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer active:scale-90 transition-transform"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
+      <div className="space-y-4">
         {/* 预览 */}
-        <div className="rounded-2xl overflow-hidden border border-slate-700/60 bg-black/40 flex items-center justify-center min-h-[280px]">
+        <div className={`rounded-2xl overflow-hidden border ${theme.cardInnerBorder} bg-black/40 flex items-center justify-center min-h-[260px]`}>
           {busy && !preview ? (
             <div className="flex items-center gap-2 text-slate-400 text-xs py-10">
               <Loader2 className="w-4 h-4 animate-spin" /> 正在绘制卡片…
@@ -146,7 +129,7 @@ export const ShareCardModal: React.FC<Props> = ({ open, onClose, records, theme 
               ariaLabel="显示规律度"
               onClass={theme.accentBg}
             />
-            <span className="text-[11px] font-bold text-slate-200">显示规律度</span>
+            <span className="text-[12px] font-medium text-slate-200">显示规律度</span>
           </div>
           <div className="flex items-center gap-2.5">
             <Switch
@@ -155,33 +138,25 @@ export const ShareCardModal: React.FC<Props> = ({ open, onClose, records, theme 
               ariaLabel="显示平均时长"
               onClass={theme.accentBg}
             />
-            <span className="text-[11px] font-bold text-slate-200">显示平均时长</span>
+            <span className="text-[12px] font-medium text-slate-200">显示平均时长</span>
           </div>
         </div>
-        <p className="text-[10px] text-slate-400 leading-relaxed -mt-1">
-          卡片只包含聚合数字，不含具体就寝/起床时刻与梦境记录，可放心分享。
+        <p className="text-[11px] text-slate-400 leading-relaxed -mt-1">
+          仅含聚合数字，不含具体起卧时刻与梦境记录。
         </p>
 
-        {note && <p className="text-[11px] text-rose-300 font-bold">{note}</p>}
+        {note && <p className="text-[11px] text-rose-300 font-medium">{note}</p>}
 
         <button
           type="button"
           onClick={() => void handleShare()}
           disabled={busy || !preview}
           style={{ background: theme.accentHex }}
-          className="w-full py-3 rounded-2xl text-[#0b1026] text-xs font-black shadow-lg active:scale-95 transition-transform cursor-pointer disabled:opacity-40"
+          className="w-full py-3.5 rounded-2xl text-[#0b1026] text-[13px] font-semibold active:scale-95 transition-transform cursor-pointer disabled:opacity-40"
         >
           {busy ? '处理中…' : '保存并分享这张卡'}
         </button>
-        <button
-          type="button"
-          onClick={onClose}
-          className="w-full py-2 text-slate-400 hover:text-slate-200 text-[11px] font-medium transition-colors cursor-pointer"
-        >
-          稍后再说
-        </button>
       </div>
-    </div>,
-    document.body,
+    </BottomSheet>
   );
 };

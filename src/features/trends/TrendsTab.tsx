@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import { createPortal } from 'react-dom';
 import { CalendarDays, History, Smartphone, Stethoscope } from 'lucide-react';
 import { getCurrentTheme, updateProfile, useProfileStore } from '../../shared/store/profileStore';
 import { useSleepStore } from '../sleep/store/sleepStore';
@@ -96,24 +95,18 @@ const TrendsTabInner: React.FC = () => {
         />
       </GroupedList>
 
-      {createPortal(
-        <ShareCardModal
-          open={showShare}
-          onClose={() => setShowShare(false)}
-          records={records}
-          theme={theme}
-        />,
-        document.body,
-      )}
-      {createPortal(
-        <ClinicalSummaryModal
-          open={showClinical}
-          onClose={() => setShowClinical(false)}
-          records={records}
-          theme={theme}
-        />,
-        document.body,
-      )}
+      <ShareCardModal
+        open={showShare}
+        onClose={() => setShowShare(false)}
+        records={records}
+        theme={theme}
+      />
+      <ClinicalSummaryModal
+        open={showClinical}
+        onClose={() => setShowClinical(false)}
+        records={records}
+        theme={theme}
+      />
     </div>
   );
 };

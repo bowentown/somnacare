@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   Eye,
   EyeOff,
-  X,
   Search,
   Loader2,
   UserCheck,
@@ -14,7 +13,7 @@ import {
 } from 'lucide-react';
 import { CustomAIConfig, AIProvider } from '../../shared/types/sleep';
 import { ThemeConfig } from '../../shared/theme/themeStyles';
-import { useModalA11y } from '../../shared/utils/modalA11y';
+import { BottomSheet } from '../../shared/ui';
 import { alertDialog } from '../../shared/ui/ConfirmDialogHost';
 
 const DEFAULT_PERSONA =
@@ -104,7 +103,6 @@ export const CustomAISettingsModal: React.FC<CustomAISettingsModalProps> = ({
     config.systemPersona,
   ]);
 
-  const { ref: a11yRef, dialogProps } = useModalA11y(isOpen, onClose, 'AI 顾问模型设置');
   if (!isOpen) return null;
 
   // V14：自填端点必须 https——明文 http 会把睡眠数据裸露在网络上
@@ -249,30 +247,47 @@ export const CustomAISettingsModal: React.FC<CustomAISettingsModalProps> = ({
   };
 
   return (
-    <div
-      ref={a11yRef}
-      {...dialogProps}
-      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/88 animate-fadeIn overflow-y-auto"
-    >
-      <div className={`${theme.cardBg} border border-slate-700 rounded-3xl w-full max-w-md p-5 text-white shadow-2xl relative my-auto max-h-[92vh] overflow-y-auto no-scrollbar animate-modal-spring`}>
-        {/* Header */}
-        <div className="flex items-center justify-between pb-3 border-b border-slate-700/60">
-          <div className="flex items-center gap-2">
-            <Cpu className={`w-5 h-5 ${theme.accentText}`} />
-            <h3 className="text-sm font-bold text-white">AI 顾问模型设置</h3>
+    <BottomSheet
+      open={isOpen}
+      onClose={onClose}
+      title="AI 顾问模型设置"
+      closeLabel="关闭"
+      headerIcon={<Cpu className={`w-4 h-4 ${theme.accentText}`} />}
+      theme={theme}
+      footer={
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-xs min-w-0">
+            {saveError && (
+              <p role="alert" className="text-[11px] text-rose-300 leading-relaxed">{saveError}</p>
+            )}
+            {saveSuccess && (
+              <span className="text-emerald-400 flex items-center gap-1 font-medium">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>已保存！</span>
+              </span>
+            )}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭"
-            className="w-7 h-7 rounded-full bg-slate-800 text-slate-300 hover:text-white flex items-center justify-center text-xs cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] text-slate-200 text-xs font-medium cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={handleSave}
+              className={`px-4 py-2 rounded-xl ${theme.accentBg} ${theme.accentFg} text-xs font-semibold cursor-pointer active:scale-95 transition-transform`}
+            >
+              保存
+            </button>
+          </div>
         </div>
-
-        {/* Provider Selection Tabs - 3-Tier Fallback Chain */}
-        <div className="mt-3 space-y-3">
+      }
+    >
+      {/* Provider Selection Tabs - 3-Tier Fallback Chain */}
+      <div className="space-y-3 text-white">
           <div className="grid grid-cols-3 gap-1.5 text-xs">
             <button
               type="button"
@@ -535,7 +550,7 @@ export const CustomAISettingsModal: React.FC<CustomAISettingsModalProps> = ({
           )}
 
           {/* AI Persona Prompt */}
-          <div className={`p-3 rounded-2xl ${theme.cardInnerBg} border border-slate-700/60 space-y-1.5`}>
+          <div className={`p-3 rounded-2xl ${theme.cardInnerBg} border ${theme.cardInnerBorder} space-y-1.5`}>
             <div className={`flex items-center gap-1.5 text-xs font-bold ${theme.accentText}`}>
               <UserCheck className={`w-3.5 h-3.5 ${theme.accentText}`} />
               <span>顾问角色设定 (System Prompt)</span>
@@ -557,39 +572,6 @@ export const CustomAISettingsModal: React.FC<CustomAISettingsModalProps> = ({
             存储与安全提示：自配的 API Key 经本地掩码混淆后保存在当前设备存储中（非加密），不会上传至我们的服务器，且全量备份导出时自动剥离；请勿在他人共用的设备上保存敏感 Key。
           </div>
         </div>
-
-        {/* Action Buttons */}
-        <div className="mt-4 pt-3 border-t border-slate-700/60 flex items-center justify-between">
-          <div className="text-xs">
-            {saveError && (
-            <p role="alert" className="text-[10px] text-rose-300 leading-relaxed px-1">{saveError}</p>
-          )}
-          {saveSuccess && (
-              <span className="text-emerald-400 flex items-center gap-1 font-bold">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>已保存！</span>
-              </span>
-            )}
-          </div>
-
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs cursor-pointer"
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              onClick={handleSave}
-              className={`px-4 py-1.5 rounded-xl ${theme.accentBg} ${theme.accentFg} text-xs font-bold cursor-pointer shadow`}
-            >
-              保存
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
+    </BottomSheet>
   );
 };

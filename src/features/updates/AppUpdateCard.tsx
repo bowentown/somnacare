@@ -253,7 +253,7 @@ export const AppUpdateCard: React.FC<Props> = ({ theme }) => {
           : `当前 ${versionLabel}`;
 
   return (
-    <div className={`${theme.cardBg} rounded-3xl border ${theme.cardBorder} shadow-xl overflow-hidden`}>
+    <div className={`${theme.cardBg} rounded-[24px] border ${theme.cardBorder} surface-specular overflow-hidden`}>
       <button
         type="button"
         onClick={handleToggle}
@@ -273,7 +273,7 @@ export const AppUpdateCard: React.FC<Props> = ({ theme }) => {
       </button>
 
       {open && (
-        <div className="px-5 pb-5 pt-3 border-t border-slate-700/60 space-y-3">
+        <div className="px-5 pb-5 pt-3 border-t border-white/[0.06] space-y-3">
           {phase === 'checking' && (
             <div className="flex items-center gap-2 text-[11px] text-slate-300">
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -334,7 +334,7 @@ export const AppUpdateCard: React.FC<Props> = ({ theme }) => {
                     {notesOpen ? '收起更新说明' : '查看更新说明'}
                   </button>
                   {notesOpen && (
-                    <pre className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-xl bg-black/20 border border-slate-700/50 p-3 text-[10px] leading-relaxed text-slate-300 font-sans">
+                    <pre className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-xl bg-black/20 border border-white/[0.06] p-3 text-[10px] leading-relaxed text-slate-300 font-sans">
                       {release.notes.slice(0, 4000)}
                     </pre>
                   )}
@@ -348,7 +348,7 @@ export const AppUpdateCard: React.FC<Props> = ({ theme }) => {
               )}
 
               {download && (downloadBusy || download.status === 'ready' || download.status === 'installing' || download.status === 'failed') && (
-                <div className="rounded-xl bg-black/20 border border-slate-700/50 p-3 space-y-2">
+                <div className="rounded-xl bg-black/20 border border-white/[0.06] p-3 space-y-2">
                   {(downloadBusy || download.status === 'failed') && (
                     <>
                       <div className="flex items-center justify-between text-[10px] text-slate-300">

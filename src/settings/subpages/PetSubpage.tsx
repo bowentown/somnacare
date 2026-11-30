@@ -180,7 +180,7 @@ export const PetSubpage: React.FC = () => {
   return (
     <SubpageShell title="大肥鱼桌宠" subtitle="桌面悬浮陪伴、4键快捷扇面与深夜刷屏提醒" theme={theme}>
       {/* 1. 大肥鱼桌宠主卡 */}
-      <div className={`${theme.cardBg} rounded-3xl border ${theme.cardBorder} shadow-xl overflow-hidden`}>
+      <div className={`${theme.cardBg} rounded-[24px] border ${theme.cardBorder} surface-specular overflow-hidden`}>
         <div className="flex items-center justify-between gap-3 p-5">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <div
@@ -217,9 +217,9 @@ export const PetSubpage: React.FC = () => {
           </p>
         )}
 
-        <div className="px-5 pb-5 pt-3 border-t border-slate-700/60 space-y-4">
+        <div className="px-5 pb-5 pt-3 border-t border-white/[0.06] space-y-4">
           {/* 播报词预览 */}
-          <details className="rounded-2xl bg-slate-900/60 border border-slate-700/60 p-3.5">
+          <details className="rounded-2xl bg-slate-900/60 border border-white/[0.06] p-3.5">
             <summary className={`text-[10px] font-bold ${theme.accentText} cursor-pointer select-none`}>
               傲娇播报预览（{petSay.length} 条）
             </summary>
@@ -297,7 +297,7 @@ export const PetSubpage: React.FC = () => {
       </div>
 
       {/* 2. 深夜刷屏超时大肥鱼轻提醒 */}
-      <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-4`}>
+      <div className={`${theme.cardBg} rounded-[24px] p-5 border ${theme.cardBorder} surface-specular space-y-4`}>
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <div className={`w-9 h-9 rounded-2xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
@@ -438,7 +438,7 @@ export const PetSubpage: React.FC = () => {
                               </button>
                             )}
                           </div>
-                          <div className="max-h-60 overflow-y-auto rounded-2xl border border-slate-700/60 divide-y divide-slate-700/40 bg-slate-900/50">
+                          <div className="max-h-60 overflow-y-auto rounded-2xl border border-white/[0.06] divide-y divide-white/[0.06] bg-slate-900/50">
                             {visibleApps.map((app) => {
                               const selected = stimGuard.pkgs.includes(app.pkg);
                               return (

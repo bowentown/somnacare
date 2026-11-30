@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   Fish,
   LayoutGrid,
@@ -200,16 +199,13 @@ const SettingsTabInner: React.FC = () => {
         />
       </GroupedList>
 
-      {createPortal(
-        <CustomAISettingsModal
-          isOpen={isAIConfigOpen}
-          onClose={() => setIsAIConfigOpen(false)}
-          config={userProfile.aiConfig || { provider: 'deepseek' }}
-          onSaveConfig={(cfg: CustomAIConfig) => updateProfile({ aiConfig: cfg })}
-          theme={theme}
-        />,
-        document.body,
-      )}
+      <CustomAISettingsModal
+        isOpen={isAIConfigOpen}
+        onClose={() => setIsAIConfigOpen(false)}
+        config={userProfile.aiConfig || { provider: 'deepseek' }}
+        onSaveConfig={(cfg: CustomAIConfig) => updateProfile({ aiConfig: cfg })}
+        theme={theme}
+      />
     </div>
   );
 };

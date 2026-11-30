@@ -303,7 +303,7 @@ export const AdSkipSubpage: React.FC = () => {
       theme={theme}
     >
       {/* 1. 主开关与系统保活 */}
-      <div className={`${theme.cardBg} rounded-3xl border ${theme.cardBorder} shadow-xl overflow-hidden`}>
+      <div className={`${theme.cardBg} rounded-[24px] border ${theme.cardBorder} surface-specular overflow-hidden`}>
         <div className="flex items-center justify-between gap-3 p-5">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className={`w-9 h-9 rounded-2xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder}`}>
@@ -367,7 +367,7 @@ export const AdSkipSubpage: React.FC = () => {
         )}
 
         {adSkipNative && adSkipOpen && (
-          <div className="px-5 pb-5 pt-3 border-t border-slate-700/60 space-y-2.5">
+          <div className="px-5 pb-5 pt-3 border-t border-white/[0.06] space-y-2.5">
             <p className="text-[10px] text-slate-400 leading-relaxed">
               只识别「跳过」控件，不读取输入内容。下拉控制中心可添加「广告跳过」磁贴，或点大肥鱼悬浮窗扇形菜单秒停/恢复。
             </p>
@@ -397,7 +397,7 @@ export const AdSkipSubpage: React.FC = () => {
             )}
 
             {/* 显式点击触发的手动刷新 GKD 规则（严守绝不自动联网承诺） */}
-            <div className="pt-2 border-t border-slate-700/50 space-y-1.5">
+            <div className="pt-2 border-t border-white/[0.06] space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <p className="text-[10px] font-bold text-slate-300">GKD 广告规则库</p>
@@ -424,7 +424,7 @@ export const AdSkipSubpage: React.FC = () => {
             </div>
 
             {adSkip.enabled && (
-              <div className="pt-2 border-t border-slate-700/50 space-y-1">
+              <div className="pt-2 border-t border-white/[0.06] space-y-1">
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-[10px] font-bold text-slate-300">运行日志</p>
                   <div className="flex items-center gap-3">
@@ -449,7 +449,7 @@ export const AdSkipSubpage: React.FC = () => {
                     暂无记录——打开一个带广告的应用后再回来看
                   </p>
                 ) : (
-                  <pre className="text-[9px] leading-[1.5] text-slate-400 font-mono whitespace-pre-wrap break-all max-h-32 overflow-y-auto bg-black/30 rounded-lg p-2 border border-slate-700/50">
+                  <pre className="text-[9px] leading-[1.5] text-slate-400 font-mono whitespace-pre-wrap break-all max-h-32 overflow-y-auto bg-black/30 rounded-lg p-2 border border-white/[0.06]">
 {adSkip.diag.join('\n')}
                   </pre>
                 )}
@@ -457,7 +457,7 @@ export const AdSkipSubpage: React.FC = () => {
               </div>
             )}
 
-            <div className="pt-2 border-t border-slate-700/50 space-y-2">
+            <div className="pt-2 border-t border-white/[0.06] space-y-2">
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-[10px] font-bold text-slate-300">
@@ -510,7 +510,7 @@ export const AdSkipSubpage: React.FC = () => {
         )}
 
         {!adSkipNative && (
-          <div className="px-5 pb-5 pt-3 border-t border-slate-700/60 space-y-2">
+          <div className="px-5 pb-5 pt-3 border-t border-white/[0.06] space-y-2">
             <p className="text-[11px] text-slate-300 leading-relaxed">
               只识别「跳过」控件，不读取输入内容，不联网上报任何记录。
             </p>
@@ -523,7 +523,7 @@ export const AdSkipSubpage: React.FC = () => {
 
       {/* 2. 最近跳过事件 + 误触一键排除 */}
       {adSkipNative && adSkip.recentHits.length > 0 && (
-        <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-3`}>
+        <div className={`${theme.cardBg} rounded-[24px] p-5 border ${theme.cardBorder} surface-specular space-y-3`}>
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className={`w-9 h-9 rounded-2xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
@@ -581,7 +581,7 @@ export const AdSkipSubpage: React.FC = () => {
 
       {/* 3. 按应用精细管控（双入口：命中榜直停 + 搜索本机应用加入不跳名单） */}
       {adSkipNative && (
-        <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-3.5`}>
+        <div className={`${theme.cardBg} rounded-[24px] p-5 border ${theme.cardBorder} surface-specular space-y-3.5`}>
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className={`w-9 h-9 rounded-2xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
@@ -697,7 +697,7 @@ export const AdSkipSubpage: React.FC = () => {
                       </button>
                     )}
                   </div>
-                  <div className="max-h-64 overflow-y-auto rounded-2xl border border-slate-700/60 divide-y divide-slate-700/40 bg-slate-900/50">
+                  <div className="max-h-64 overflow-y-auto rounded-2xl border border-white/[0.06] divide-y divide-white/[0.06] bg-slate-900/50">
                     {visibleApps.map((app) => {
                       const isEx = excludedSet.has(app.pkg);
                       return (

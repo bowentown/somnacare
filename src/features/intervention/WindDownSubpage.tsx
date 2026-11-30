@@ -76,7 +76,7 @@ export const WindDownSubpage: React.FC = () => {
       <BreathingExercise onRoundComplete={handleRoundComplete} />
 
       {/* 2. 助眠音景混音器入口 */}
-      <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-3`}>
+      <div className={`${theme.cardBg} rounded-[24px] p-5 border ${theme.cardBorder} surface-specular space-y-3`}>
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className={`w-9 h-9 rounded-2xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
@@ -98,7 +98,7 @@ export const WindDownSubpage: React.FC = () => {
       </div>
 
       {/* 3. 今晚睡前仪式清单 */}
-      <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-3`}>
+      <div className={`${theme.cardBg} rounded-[24px] p-5 border ${theme.cardBorder} surface-specular space-y-3`}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <CheckCircle2 className={`w-4 h-4 ${theme.accentText}`} />
@@ -146,7 +146,7 @@ export const WindDownSubpage: React.FC = () => {
       </div>
 
       {/* 4. CBT-I 行为建议与科普微课 */}
-      <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-3.5`}>
+      <div className={`${theme.cardBg} rounded-[24px] p-5 border ${theme.cardBorder} surface-specular space-y-3.5`}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <BookOpen className={`w-4 h-4 ${theme.accentText}`} />
@@ -259,7 +259,7 @@ export const WindDownSubpage: React.FC = () => {
       </div>
 
       {/* 5. 仪式收尾：一键进入睡眠监测 */}
-      <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-3`}>
+      <div className={`${theme.cardBg} rounded-[24px] p-5 border ${theme.cardBorder} surface-specular space-y-3`}>
         <div className="flex items-center gap-2 text-xs font-bold text-slate-200">
           <Sparkles className={`w-4 h-4 ${theme.accentText}`} />
           <span>准备好了吗？</span>

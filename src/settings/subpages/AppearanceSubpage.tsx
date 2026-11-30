@@ -49,8 +49,8 @@ export const AppearanceSubpage: React.FC = () => {
   return (
     <SubpageShell title="外观与主题" subtitle="主题配色与声触氛围" theme={theme}>
       {/* 1. 界面主题 */}
-      <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-4`}>
-        <div className="flex items-center gap-2.5 pb-2.5 border-b border-slate-700/60">
+      <div className={`${theme.cardBg} rounded-[24px] p-5 border ${theme.cardBorder} surface-specular space-y-4`}>
+        <div className="flex items-center gap-2.5 pb-2.5 border-b border-white/[0.06]">
           <div className={`w-8 h-8 rounded-xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder}`}>
             <Palette className="w-4 h-4" />
           </div>
@@ -76,7 +76,7 @@ export const AppearanceSubpage: React.FC = () => {
                 className={`p-3.5 rounded-2xl border text-left transition-transform transition-colors duration-150 active:scale-[0.97] relative cursor-pointer ${
                   isSelected
                     ? `${theme.accentBorder} ${theme.cardInnerBg} shadow-lg`
-                    : `${theme.cardInnerBg} border-slate-700/70 hover:border-slate-500`
+                    : `${theme.cardInnerBg} border-white/[0.08] hover:border-white/20`
                 }`}
                 style={isSelected ? { boxShadow: `0 0 0 1px ${theme.accentHex}80` } : undefined}
               >
@@ -102,7 +102,7 @@ export const AppearanceSubpage: React.FC = () => {
       </div>
 
       {/* 2. 环境光：极简单行开关（顶部真实天光随当前主题与昼夜实时淡入淡出） */}
-      <div className={`${theme.cardBg} rounded-3xl px-5 py-4 border ${theme.cardBorder} shadow-xl`}>
+      <div className={`${theme.cardBg} rounded-[24px] px-5 py-4 border ${theme.cardBorder} surface-specular`}>
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className={`w-8 h-8 rounded-xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
@@ -143,7 +143,7 @@ export const AppearanceSubpage: React.FC = () => {
       </div>
 
       {/* 3. 触感与交互音效：极简四档胶囊（点即试震）+ 交互音效单行开关 */}
-      <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-4`}>
+      <div className={`${theme.cardBg} rounded-[24px] p-5 border ${theme.cardBorder} surface-specular space-y-4`}>
         <div className="space-y-3">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -206,7 +206,7 @@ export const AppearanceSubpage: React.FC = () => {
           </div>
         </div>
 
-        <div className="pt-3 border-t border-slate-700/50 flex items-center justify-between gap-3">
+        <div className="pt-3 border-t border-white/[0.06] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className={`w-8 h-8 rounded-xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
               <Volume2 className="w-4 h-4" />
