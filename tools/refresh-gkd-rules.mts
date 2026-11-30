@@ -12,8 +12,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runImport } from './import-gkd-splash.mts';
 
-const RAW_DIST = 'https://raw.githubusercontent.com/Lin-arm/GKD_subscription/main/dist/gkd.json5';
-const DIST_API = 'https://api.github.com/repos/Lin-arm/GKD_subscription/contents/dist';
+// 安全审计 P0：默认允许通过环境变量 GKD_REF 指定已审阅的固定 Commit SHA，避免构建期无感漂移
+const GKD_REF = (process.env.GKD_REF || 'main').trim();
+const RAW_DIST = `https://raw.githubusercontent.com/Lin-arm/GKD_subscription/${GKD_REF}/dist/gkd.json5`;
+const DIST_API = `https://api.github.com/repos/Lin-arm/GKD_subscription/contents/dist?ref=${encodeURIComponent(GKD_REF)}`;
 const LIB_RE = /^gkd-\d+-selector-library\.json$/;
 
 async function fetchOk(url: string): Promise<Response> {
@@ -41,7 +43,7 @@ async function main(): Promise<void> {
     const lib = Array.isArray(items) ? items.find((i) => LIB_RE.test(String(i?.name ?? ''))) : null;
     if (lib?.name) {
       libraryPath = join(dir, lib.name);
-      const libJson = await (await fetchOk(`https://raw.githubusercontent.com/Lin-arm/GKD_subscription/main/dist/${lib.name}`)).text();
+      const libJson = await (await fetchOk(`https://raw.githubusercontent.com/Lin-arm/GKD_subscription/${GKD_REF}/dist/${lib.name}`)).text();
       writeFileSync(libraryPath, libJson);
       console.log(`${lib.name} → ${(libJson.length / 1024).toFixed(0)}KB`);
     }

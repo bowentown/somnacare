@@ -297,31 +297,37 @@ public class SleepCorePlugin extends Plugin {
         call.resolve(ret);
     }
 
+    static String resolveLauncherTheme(String theme) {
+        if ("pure_dark".equals(theme) || "warm_amber".equals(theme) || "serene_blue".equals(theme)) {
+            return theme;
+        }
+        return "midnight";
+    }
+
+    static String launcherThemeSuffix(String resolvedTheme) {
+        switch (resolveLauncherTheme(resolvedTheme)) {
+            case "pure_dark": return "PureDark";
+            case "warm_amber": return "WarmAmber";
+            case "serene_blue": return "SereneBlue";
+            default: return "Midnight";
+        }
+    }
+
     private void applyLauncherIconNow(String theme) {
         String pkg = getContext().getPackageName();
         PackageManager pm = getContext().getPackageManager();
         String[] themes = {"midnight", "pure_dark", "warm_amber", "serene_blue"};
-        String suffix;
-        switch (theme) {
-            case "pure_dark": suffix = "PureDark"; break;
-            case "warm_amber": suffix = "WarmAmber"; break;
-            case "serene_blue": suffix = "SereneBlue"; break;
-            default: suffix = "Midnight";
-        }
+        // 先将未知 theme 归一化再启用与禁用，杜绝把兜底启用的 MainActivityMidnight 也一并禁用
+        String resolved = resolveLauncherTheme(theme);
+        String suffix = launcherThemeSuffix(resolved);
         try {
             pm.setComponentEnabledSetting(
                     new ComponentName(pkg, pkg + ".MainActivity" + suffix),
                     PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                     PackageManager.DONT_KILL_APP);
             for (String t : themes) {
-                if (t.equals(theme)) continue;
-                String sfx;
-                switch (t) {
-                    case "pure_dark": sfx = "PureDark"; break;
-                    case "warm_amber": sfx = "WarmAmber"; break;
-                    case "serene_blue": sfx = "SereneBlue"; break;
-                    default: sfx = "Midnight";
-                }
+                if (t.equals(resolved)) continue;
+                String sfx = launcherThemeSuffix(t);
                 pm.setComponentEnabledSetting(
                         new ComponentName(pkg, pkg + ".MainActivity" + sfx),
                         PackageManager.COMPONENT_ENABLED_STATE_DISABLED,

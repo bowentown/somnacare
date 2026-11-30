@@ -70,16 +70,10 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
   //   （date 语义 = 哪一晚，第 51 轮口径统一）
   useEffect(() => {
     if (!isOpen) return;
-    if (initialDate) { setDate(initialDate); }
-    else {
-      const d = new Date();
-      d.setDate(d.getDate() - 1);
-      setDate(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
-    }
-    setBedtime(initialBedtime ?? '23:30');
-    setWakeTime(initialWakeTime ?? '07:30');
-    // 编辑模式（第 122 轮）：全字段按旧记录回填
+    setError(null);
     if (editing) {
+      // 编辑模式：全字段按旧记录回填（含日期本身，不再默认覆盖为昨晚）
+      setDate(editing.date);
       setBedtime(editing.bedtime);
       setWakeTime(editing.wakeTime);
       setWakeCount(editing.wakeCount ?? 1);
@@ -87,6 +81,21 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
       setSelectedMood(editing.wakingMood ?? 'refreshed');
       setSelectedHabits(editing.preSleepHabits ?? []);
       setDreamNotes(editing.dreamNotes ?? '');
+    } else {
+      if (initialDate) {
+        setDate(initialDate);
+      } else {
+        const d = new Date();
+        d.setDate(d.getDate() - 1);
+        setDate(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
+      }
+      setBedtime(initialBedtime ?? '23:30');
+      setWakeTime(initialWakeTime ?? '07:30');
+      setWakeCount(1);
+      setLatencyMinutes(15);
+      setSelectedMood('refreshed');
+      setSelectedHabits(['reading', 'hot_bath']);
+      setDreamNotes('');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, initialDate, initialBedtime, initialWakeTime, editing]);
@@ -129,6 +138,19 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
     // 清空的 <input type="time"> 会让 setHours 产出 NaN（落库成 null、
     // 首页渲染「NaN小时」）；清空的日期会被清洗丢弃——先挡住并提示
     setError(null);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      setError('请选择有效的睡眠日期');
+      return;
+    }
+    const [y, mo, da] = date.split('-').map(Number);
+    const anchor = new Date(y, mo - 1, da);
+    if (
+      !Number.isFinite(y) || !Number.isFinite(mo) || !Number.isFinite(da) ||
+      anchor.getFullYear() !== y || anchor.getMonth() !== mo - 1 || anchor.getDate() !== da
+    ) {
+      setError('请选择有效的睡眠日期');
+      return;
+    }
     if (!bedtime || !wakeTime) {
       setError('请填写就寝和起床时间');
       return;
@@ -142,17 +164,17 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
     // 缺 latencyEstimated、短窗（<90min）不重建分期——三个入口两条规则。
     // 窗口 epoch 按"所选哪一晚 + 夜归属"构造：bed ≥12:00 → 当晚；bed <12:00
     // → 次日凌晨（date=bed 那晚的夜归属键，与 builder 的 date 推导对齐）。
-    const [y, mo, da] = date.split('-').map(Number);
     const [bH, bM] = bedtime.split(':').map(Number);
     const [wH, wM] = wakeTime.split(':').map(Number);
-    const anchor = new Date(y, mo - 1, da);
     const bedAhead = bH >= 12 ? 0 : 1;                    // 凌晨放下 = date 的次一日历日
-    let startMs = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() + bedAhead, bH, bM, 0, 0).getTime();
-    let endMs = new Date(startMs);
-    const endMsNum = new Date(endMs.getFullYear(), endMs.getMonth(), endMs.getDate(), wH, wM, 0, 0).getTime();
-    if (endMsNum <= startMs) endMs = new Date(endMsNum + 24 * 60 * 60 * 1000);
-    else endMs = new Date(endMsNum);
-    const wakeMs = endMs.getTime();   // 跨午夜醒来
+    const bedDate = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() + bedAhead, bH, bM, 0, 0);
+    const startMs = bedDate.getTime();
+    // 跨日直接用日历字段 +1 天构造，避免 DST 切换日 +86400000ms 产生 ±1h 偏移
+    let wakeDate = new Date(bedDate.getFullYear(), bedDate.getMonth(), bedDate.getDate(), wH, wM, 0, 0);
+    if (wakeDate.getTime() <= startMs) {
+      wakeDate = new Date(bedDate.getFullYear(), bedDate.getMonth(), bedDate.getDate() + 1, wH, wM, 0, 0);
+    }
+    const wakeMs = wakeDate.getTime();
 
     const built = buildRecordFromWindow({
       sleepStartMs: startMs,
@@ -160,13 +182,14 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
       targetDurationHours,
       priorRecords: records,
       id: editing?.id ?? `manual-${Date.now()}`,
-      recordSource: 'manual',
+      recordSource: editing?.recordSource ?? 'manual',
       chronotype,
       userLatencyMinutes: latencyMinutes,
       userWakeCount: wakeCount,
       userWakingMood: selectedMood,
       userPreSleepHabits: selectedHabits,
       userDreamNotes: dreamNotes.trim() || undefined,
+      userSoundEvents: editing?.soundEvents,
     });
     const record: SleepRecord = { ...built.record, date };   // date = 用户所选"哪一晚"（夜归属语义下与 builder 推导一致，显式保留选择权）
 

@@ -38,9 +38,14 @@ final class AdSkipRuleUpdater {
     private static final int READ_TIMEOUT_MS = 15_000;
     private static final int MAX_REDIRECTS = 3;
 
-    private static final Set<String> ALLOWED_HOSTS = new HashSet<>(Arrays.asList(
+    private static final String REPO_PATH_PREFIX = "/bowentown/somnacare/";
+
+    private static final Set<String> REPO_SCOPED_HOSTS = new HashSet<>(Arrays.asList(
             "raw.githubusercontent.com",
-            "github.com",
+            "github.com"
+    ));
+
+    private static final Set<String> REDIRECT_CDN_HOSTS = new HashSet<>(Arrays.asList(
             "objects.githubusercontent.com",
             "release-assets.githubusercontent.com"
     ));
@@ -72,8 +77,12 @@ final class AdSkipRuleUpdater {
     private AdSkipRuleUpdater() {
     }
 
-    /** 严格校验目标地址：仅允许 HTTPS、显式 443 或默认端口、白名单域名、无 userInfo。 */
+    /** 严格校验目标地址：仅允许 HTTPS/443、无 userInfo、无路径穿越，且 GitHub 主机必须锁定 /bowentown/somnacare/ 仓库路径。 */
     static boolean isAllowedHttpsUrl(String rawUrl) {
+        return isAllowedHttpsUrl(rawUrl, false);
+    }
+
+    static boolean isAllowedHttpsUrl(String rawUrl, boolean allowSignedRedirectCdn) {
         if (rawUrl == null || rawUrl.trim().isEmpty()) return false;
         try {
             URI uri = new URI(rawUrl.trim());
@@ -84,17 +93,32 @@ final class AdSkipRuleUpdater {
             if (port != -1 && port != 443) return false;
             String host = uri.getHost();
             if (host == null) return false;
-            return ALLOWED_HOSTS.contains(host.toLowerCase(Locale.ROOT));
+            String hostLower = host.toLowerCase(Locale.ROOT);
+            String rawPath = uri.getRawPath();
+            if (rawPath == null || rawPath.isEmpty()) return false;
+            if (rawPath.contains("..") || rawPath.contains("\\") || rawPath.toLowerCase(Locale.ROOT).contains("%2e")) {
+                return false;
+            }
+            if (REPO_SCOPED_HOSTS.contains(hostLower)) {
+                return rawPath.startsWith(REPO_PATH_PREFIX);
+            }
+            return allowSignedRedirectCdn && REDIRECT_CDN_HOSTS.contains(hostLower);
         } catch (Exception e) {
             return false;
         }
     }
 
+    private static final java.util.concurrent.atomic.AtomicBoolean REFRESH_IN_FLIGHT =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
     static RefreshResult refresh(Context context, String customUrl) {
         String targetUrl = (customUrl != null && !customUrl.trim().isEmpty())
                 ? customUrl.trim() : DEFAULT_RULES_URL;
-        if (!isAllowedHttpsUrl(targetUrl)) {
-            return RefreshResult.fail("规则地址未通过安全校验（仅允许 GitHub HTTPS/443）");
+        if (!isAllowedHttpsUrl(targetUrl, false)) {
+            return RefreshResult.fail("规则地址未通过安全校验（仅允许官方仓库 HTTPS/443）");
+        }
+        if (!REFRESH_IN_FLIGHT.compareAndSet(false, true)) {
+            return RefreshResult.fail("规则正在刷新中，请稍候");
         }
 
         try {
@@ -122,13 +146,15 @@ final class AdSkipRuleUpdater {
         } catch (Exception e) {
             String msg = e.getMessage();
             return RefreshResult.fail(msg != null && !msg.isEmpty() ? msg : "网络请求失败，请检查网络后重试");
+        } finally {
+            REFRESH_IN_FLIGHT.set(false);
         }
     }
 
     private static String downloadWithVerifiedRedirects(String startUrl) throws Exception {
         String current = startUrl;
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
-            if (!isAllowedHttpsUrl(current)) {
+            if (!isAllowedHttpsUrl(current, hop > 0)) {
                 throw new IllegalArgumentException("重定向地址未通过 HTTPS/443 安全校验");
             }
             HttpURLConnection conn = null;

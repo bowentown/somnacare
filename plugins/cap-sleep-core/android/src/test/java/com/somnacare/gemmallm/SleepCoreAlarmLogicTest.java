@@ -139,4 +139,16 @@ public class SleepCoreAlarmLogicTest {
         int ampStrong = SleepCorePlugin.resolveOneShotAmplitude("click", "strong");
         assertTrue(ampLight >= 55 && ampLight < ampMed && ampMed < ampStrong && ampStrong <= 255);
     }
+
+    @Test
+    public void resolveLauncherTheme_normalizesUnknownValuesToMidnight() {
+        assertEquals("midnight", SleepCorePlugin.resolveLauncherTheme("midnight"));
+        assertEquals("pure_dark", SleepCorePlugin.resolveLauncherTheme("pure_dark"));
+        assertEquals("warm_amber", SleepCorePlugin.resolveLauncherTheme("warm_amber"));
+        assertEquals("serene_blue", SleepCorePlugin.resolveLauncherTheme("serene_blue"));
+        // 未知/损坏值归一化为 midnight，保证与启用/禁用循环比对一致，绝不清空全部桌面图标
+        assertEquals("midnight", SleepCorePlugin.resolveLauncherTheme("unknown_legacy"));
+        assertEquals("midnight", SleepCorePlugin.resolveLauncherTheme(null));
+        assertEquals("Midnight", SleepCorePlugin.launcherThemeSuffix("unknown_legacy"));
+    }
 }

@@ -83,9 +83,10 @@ jobs:
           # 构建不静默中断（回退会留下明显日志）
           npm ci --legacy-peer-deps || npm install --legacy-peer-deps
 
-      # 第 74 轮：构建期自动刷新 GKD 广告规则到订阅最新版。
-      # 失败不阻塞发版：回退仓库已提交版本，规则可以旧，构建不能挂
+      # 第 74 轮 + 安全加固：正式发布标签（v*）直接采用仓库内已经过审计的规则，杜绝第三方上游浮动分支投毒；
+      # 仅在手动触发或开发分支执行 best-effort 刷新，失败则回退已提交版本
       - name: Refresh GKD ad-skip rules (best-effort)
+        if: "!startsWith(github.ref, 'refs/tags/v')"
         run: |
           if npx tsx tools/refresh-gkd-rules.mts \
             && npx tsx tools/verify-ad-skip.mts > /dev/null 2>&1; then
@@ -237,6 +238,7 @@ jobs:
             :cap-ad-skip:testDebugUnitTest \
             :cap-eye-care:testDebugUnitTest \
             :cap-sleep-core:testDebugUnitTest \
+            :cap-sleep-widgets:testDebugUnitTest \
             :cap-usage-signal:testDebugUnitTest \
             --no-daemon
 

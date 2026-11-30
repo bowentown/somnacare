@@ -19,6 +19,7 @@ import {
   parseBackup,
   restoreFullBackup,
 } from '../../shared/storage/backup';
+import { suspendChatPersist } from '../../features/coach/utils/chatStore';
 import { loadShadowStore, shadowStats } from '../../features/sleep/utils/modelShadow';
 import { computeModelProposal, computeProposalTraced } from '../../features/sleep/utils/proposal';
 import {
@@ -337,7 +338,15 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
           danger: true,
         });
         if (!ok) return;
-        const r = restoreFullBackup(parsed.data);
+        // 阻止已挂载的 CoachTab 在 reload 触发 pagehide 时用旧内存覆写刚恢复的聊天记录
+        suspendChatPersist(true);
+        let r: ReturnType<typeof restoreFullBackup>;
+        try {
+          r = restoreFullBackup(parsed.data);
+        } catch (restoreErr) {
+          suspendChatPersist(false);
+          throw restoreErr;
+        }
         if (r.slices.includes('adSkip')) {
           try {
             await pushRestoredAdSkipExcludedToNative();

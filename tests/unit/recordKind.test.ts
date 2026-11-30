@@ -62,6 +62,17 @@ describe('夜睡/小睡分类模型与编辑幂等合并', () => {
     const afterEdit = mergeRecord([night, nap], edited);
     expect(afterEdit).toHaveLength(2);
     expect(afterEdit.find((r) => r.id === 'n1')?.bedtime).toBe('23:30');
+
+    // P0-5 回归：编辑改日期或切换 night↔nap 绝不留下重复 id 脏数据
+    const movedNight = { ...night, date: '2026-10-02' };
+    const afterMoveDate = mergeRecord([night, nap], movedNight);
+    expect(afterMoveDate.filter((r) => r.id === 'n1')).toHaveLength(1);
+    expect(afterMoveDate.find((r) => r.id === 'n1')?.date).toBe('2026-10-02');
+
+    const napPromotedToNight = { ...nap, kind: undefined, bedtime: '23:10', wakeTime: '07:10' };
+    const afterPromote = mergeRecord([night, nap], napPromotedToNight);
+    expect(afterPromote.filter((r) => r.id === 'nap1')).toHaveLength(1);
+    expect(afterPromote.filter(isNight)).toHaveLength(1);
   });
 
   it('deriveKind × chronotype：窗口 [10:00, 20:00) 两沿与白昼/不规律作息策略', () => {

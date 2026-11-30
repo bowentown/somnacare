@@ -10,27 +10,47 @@
  */
 const MASK_PREFIX = 'obv1:';
 const OBF_KEY = 'somnacare-local-obf-v1';
+const KEY_BYTES = new TextEncoder().encode(OBF_KEY);
 
-const xorStream = (s: string): string =>
-  Array.from(s)
-    .map((ch, i) => String.fromCharCode(ch.charCodeAt(0) ^ OBF_KEY.charCodeAt(i % OBF_KEY.length)))
-    .join('');
+/** 字节级对称 XOR（对 ASCII 与旧版逐字符 XOR 产出的 obv1: 字节序列完全一致，同时完整支持非 ASCII 与代理对） */
+function xorBytes(input: Uint8Array): Uint8Array {
+  const out = new Uint8Array(input.length);
+  for (let i = 0; i < input.length; i++) {
+    out[i] = input[i] ^ KEY_BYTES[i % KEY_BYTES.length];
+  }
+  return out;
+}
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function base64UrlToBytes(b64Url: string): Uint8Array {
+  const norm = b64Url.replace(/-/g, '+').replace(/_/g, '/');
+  const pad = norm.length % 4 === 0 ? '' : '='.repeat(4 - (norm.length % 4));
+  const bin = atob(norm + pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
 
 export function maskSecret(v: string): string {
   if (!v || v.startsWith(MASK_PREFIX)) return v;
   try {
-    const b64 = btoa(unescape(encodeURIComponent(xorStream(v))));
-    return MASK_PREFIX + b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const utf8 = new TextEncoder().encode(v);
+    return MASK_PREFIX + bytesToBase64Url(xorBytes(utf8));
   } catch {
-    return v;   // 非 UTF8 可编码的异常输入：原样返回（读侧也原样，行为不变）
+    return v;
   }
 }
 
 export function unmaskSecret(v: string): string {
   if (!v || !v.startsWith(MASK_PREFIX)) return v;   // 旧明文：原样（写侧会转掩码）
   try {
-    const b64 = v.slice(MASK_PREFIX.length).replace(/-/g, '+').replace(/_/g, '/');
-    return decodeURIComponent(escape(xorStream(atob(b64))));
+    const raw = base64UrlToBytes(v.slice(MASK_PREFIX.length));
+    return new TextDecoder('utf-8', { fatal: true }).decode(xorBytes(raw));
   } catch {
     return v;   // 掩码损坏：原样返回，交给既有"密钥无效"链路报错
   }

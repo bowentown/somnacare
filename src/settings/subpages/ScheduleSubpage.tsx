@@ -395,7 +395,9 @@ export const ScheduleSubpage: React.FC = () => {
                 key={opt.key}
                 type="button"
                 onClick={() => {
-                  const reclassified = reclassifyForChronotype(records, opt.key);
+                  const prevChronotype = userProfile.chronotype ?? 'night';
+                  if (opt.key === prevChronotype) return;
+                  const reclassified = reclassifyForChronotype(records, opt.key, prevChronotype);
                   const changed = JSON.stringify(reclassified) !== JSON.stringify(records);
                   updateProfile({ chronotype: opt.key });
                   if (changed) {

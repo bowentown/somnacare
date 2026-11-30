@@ -80,5 +80,23 @@ describe('LLM 提示词隐私剥离与落盘密钥掩码', () => {
     // 旧明文兼容：非 obv1: 前缀原样返回
     const legacy = unmaskProfileSecrets(rawProfile);
     expect(legacy.aiConfig?.deepseekApiKey).toBe('sk-plain-secret-key');
+
+    // P0-6 回归：非 ASCII / 中文 / 代理对 Emoji 密钥往返严格对称且不回退明文
+    const unicodeProfile = {
+      ...rawProfile,
+      aiConfig: {
+        provider: 'custom' as const,
+        deepseekApiKey: 'sk-中文密钥-极光睡眠',
+        customApiKey: 'key-🌙🐋-surrogate-Ω',
+      },
+    };
+    const maskedUnicode = maskProfileSecrets(unicodeProfile);
+    expect(maskedUnicode.aiConfig?.deepseekApiKey).toMatch(/^obv1:/);
+    expect(maskedUnicode.aiConfig?.customApiKey).toMatch(/^obv1:/);
+    expect(JSON.stringify(maskedUnicode)).not.toContain('中文密钥');
+    expect(JSON.stringify(maskedUnicode)).not.toContain('surrogate');
+    const restoredUnicode = unmaskProfileSecrets(maskedUnicode);
+    expect(restoredUnicode.aiConfig?.deepseekApiKey).toBe('sk-中文密钥-极光睡眠');
+    expect(restoredUnicode.aiConfig?.customApiKey).toBe('key-🌙🐋-surrogate-Ω');
   });
 });

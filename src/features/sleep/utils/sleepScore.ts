@@ -169,8 +169,14 @@ export function computeMSFsc(
   const work = rows.filter((r) => !r.isFree);
   if (free.length < 3 || work.length < 3) return null;
   const mean = (xs: number[]): number => xs.reduce((a, b) => a + b, 0) / xs.length;
+  const sdFree = mean(free.map((r) => r.durMin));
+  const sdWork = mean(work.map((r) => r.durMin));
+  // Roenneberg MCTQ 标准校正：仅当自由日存在补觉（SDf > SDw）时，
+  // 才把自由日中点向前校正 (SDf - SDweek) / 2，其中 SDweek = (5*SDw + 2*SDf)/7；
+  // 若自由日未补觉（SDf <= SDw），MSFsc 直接等于 MSF。
+  const sdWeek = (5 * sdWork + 2 * sdFree) / 7;
   const msfFree = mean(free.map((r) => r.mid));   // 连续钟点域（可能 >1440）的算术平均
-  const msfsc = msfFree - (mean(work.map((r) => r.durMin)) - mean(free.map((r) => r.durMin))) / 2;
+  const msfsc = sdFree > sdWork ? msfFree - (sdFree - sdWeek) / 2 : msfFree;
   let minutes = Math.round(msfsc);
   minutes = ((minutes % 1440) + 1440) % 1440;   // MCTQ 允许 MSF > 24h
   const label = `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;

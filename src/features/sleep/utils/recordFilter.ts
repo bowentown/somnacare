@@ -28,9 +28,10 @@ export const napsOnly = (records: SleepRecord[]): SleepRecord[] => records.filte
  */
 export function mergeRecord(prev: SleepRecord[], next: SleepRecord): SleepRecord[] {
   // 返回【已含 next 的完整列表】——调用方不再自行拼接
+  // 所有分支均按 id 去重：编辑夜睡改日期或切换 night↔nap 绝不留下重复 id 脏数据
   return isNap(next)
     ? [next, ...prev.filter((r) => r.id !== next.id)]
-    : [next, ...prev.filter((r) => !(r.date === next.date && !isNap(r)))];
+    : [next, ...prev.filter((r) => r.id !== next.id && !(r.date === next.date && !isNap(r)))];
 }
 
 /**
@@ -55,8 +56,12 @@ export function deriveKind(bedtimeLocalHour: number, chronotype: Chronotype = 'n
  *  - 切到 night：按钟点规则重新归类
  *  - 切到 irregular：维持现状（不猜）
  */
-export function reclassifyForChronotype(records: SleepRecord[], chronotype: Chronotype): SleepRecord[] {
-  if (chronotype === 'irregular') return records;
+export function reclassifyForChronotype(
+  records: SleepRecord[],
+  chronotype: Chronotype,
+  prevChronotype?: Chronotype,
+): SleepRecord[] {
+  if (chronotype === 'irregular' || prevChronotype === chronotype) return records;
   // date 键随口径重写（第 51 轮审计 P1）：夜归属（bed<12 → 前一天）与
   // 自然日（day 作息）差 1 天——只改 kind 不改 date 会让同一物理夜在
   // gate 4 失配后重复出卡、落两条夜睡。小睡键（当天）两侧一致，不动。
@@ -70,7 +75,7 @@ export function reclassifyForChronotype(records: SleepRecord[], chronotype: Chro
     const bH = parseInt(r.bedtime.split(':')[0], 10);
     if (chronotype === 'day') {
       if (r.kind !== 'nap') {
-        // night→day：夜归属键改自然日键（bed<12 的凌晨夜 +1 天）
+        // night/irregular→day：夜归属键改自然日键（bed<12 的凌晨夜 +1 天）
         return { ...r, kind: undefined, date: bH < 12 ? shiftDate(r.date, 1) : r.date };
       }
       // 只恢复"该日唯一的睡"——它大概率是被误标的主睡；
@@ -78,8 +83,15 @@ export function reclassifyForChronotype(records: SleepRecord[], chronotype: Chro
       const isOnlySleepOnDate = !records.some((x) => x.date === r.date && x.id !== r.id);
       return isOnlySleepOnDate ? { ...r, kind: undefined } : r;
     }
-    // night：按钟点重判
-    if (deriveKind(bH, 'night') === 'nap') return r;
+    // night：按钟点重判（白天 10:00–19:59 归小睡，且显式写入 kind:'nap'）
+    if (deriveKind(bH, 'night') === 'nap') {
+      return r.kind === 'nap' ? r : { ...r, kind: 'nap' };
+    }
+    // 只有从 day 切到 night 时，原 date 才是自然日，需要转回夜归属键；
+    // 从 irregular 切回 night 时，非小睡记录原本就是夜归属键，不可再次前移
+    if (prevChronotype === 'irregular') {
+      return r.kind === undefined ? r : { ...r, kind: undefined };
+    }
     // day→night：自然日键改夜归属键（第 135 轮修正）——直接对 (date, bedtime)
     // 求权威 nightKeyOfBed，不再常数 −1：bed≥12 的夜（23:00 就寝）本就属于
     // 当天，恒 −1 会把它错挪到前一天（实测复现：23:00 → D−1，应为 D）

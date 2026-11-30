@@ -146,10 +146,12 @@ final class AdSkipRuleStore {
             this.children = children;
             Pattern compiled = null;
             if ("regex".equals(kind) || "notRegex".equals(kind)) {
-                try {
-                    compiled = Pattern.compile(textValue);
-                } catch (Exception ignored) {
-                    compiled = null;
+                if (isSafeRegex(textValue)) {
+                    try {
+                        compiled = Pattern.compile(textValue);
+                    } catch (Exception ignored) {
+                        compiled = null;
+                    }
                 }
             }
             regex = compiled;
@@ -444,7 +446,7 @@ final class AdSkipRuleStore {
     private static Store parse(JSONObject root, boolean hotLoaded) {
         JSONObject global = root.optJSONObject("global");
         List<RuleSelector> allGlobal = parseSelectors(
-                global == null ? null : global.optJSONArray("selectors"));
+                global == null ? null : global.optJSONArray("selectors"), true);
         List<RuleSelector> globalSplash = new ArrayList<>();
         List<RuleSelector> globalAlways = new ArrayList<>();
         for (RuleSelector selector : allGlobal) {
@@ -452,7 +454,7 @@ final class AdSkipRuleStore {
             else globalSplash.add(selector);
         }
         List<RuleSelector> globalExcludes = parseSelectors(
-                global == null ? null : global.optJSONArray("excludes"));
+                global == null ? null : global.optJSONArray("excludes"), false);
         Set<String> excludedApps = new HashSet<>();
         JSONArray excluded = global == null ? null : global.optJSONArray("excludedApps");
         if (excluded != null) {
@@ -476,7 +478,7 @@ final class AdSkipRuleStore {
                     for (int i = 0; i < profileArray.length(); i++) {
                         JSONObject p = profileArray.optJSONObject(i);
                         if (p == null) continue;
-                        List<RuleSelector> selectors = parseSelectors(p.optJSONArray("selectors"));
+                        List<RuleSelector> selectors = parseSelectors(p.optJSONArray("selectors"), true);
                         if (selectors.isEmpty()) continue;
                         profiles.add(new Profile(
                                 parseStrings(p.optJSONArray("activityIds")),
@@ -484,7 +486,7 @@ final class AdSkipRuleStore {
                                 p.optLong("matchTime", 10000L),
                                 p.optInt("actionMaximum", 2),
                                 selectors,
-                                parseSelectors(p.optJSONArray("excludes"))));
+                                parseSelectors(p.optJSONArray("excludes"), false)));
                     }
                 }
                 if (!profiles.isEmpty()) {
@@ -509,7 +511,84 @@ final class AdSkipRuleStore {
         return out.toArray(new String[0]);
     }
 
-    private static List<RuleSelector> parseSelectors(JSONArray array) {
+    /** 运行时防 ReDoS：拒绝超长、含反向引用或嵌套量词的高危正则 */
+    static boolean isSafeRegex(String pattern) {
+        if (pattern == null || pattern.isEmpty() || pattern.length() > 256) return false;
+        boolean escaped = false;
+        boolean inCharClass = false;
+        int depth = 0;
+        boolean[] groupHasQuantifier = new boolean[32];
+        for (int i = 0; i < pattern.length(); i++) {
+            char ch = pattern.charAt(i);
+            if (escaped) {
+                if (ch >= '1' && ch <= '9') return false; // 反向引用
+                escaped = false;
+                continue;
+            }
+            if (ch == '\\') {
+                escaped = true;
+                continue;
+            }
+            if (inCharClass) {
+                if (ch == ']') inCharClass = false;
+                continue;
+            }
+            if (ch == '[') {
+                inCharClass = true;
+                continue;
+            }
+            if (ch == '(') {
+                if (depth + 1 >= groupHasQuantifier.length) return false;
+                depth++;
+                groupHasQuantifier[depth] = false;
+            } else if (ch == ')') {
+                boolean innerHadQ = depth > 0 && groupHasQuantifier[depth];
+                if (depth > 0) depth--;
+                if (innerHadQ && i + 1 < pattern.length()) {
+                    char next = pattern.charAt(i + 1);
+                    if (next == '+' || next == '*' || next == '{' || next == '?') return false;
+                }
+                if (innerHadQ && depth > 0) groupHasQuantifier[depth] = true;
+            } else if (ch == '+' || ch == '*' || ch == '{') {
+                if (depth > 0) groupHasQuantifier[depth] = true;
+            }
+        }
+        return true;
+    }
+
+    /** 运行时身份锚点计分：强锚（非空非 .* 的 text/desc/vid/id 匹配）2 分；非空约束 1 分 */
+    static int predicateIdentityPoints(Predicate p) {
+        if (p == null) return 0;
+        if (("eq".equals(p.kind) || "contains".equals(p.kind) || "starts".equals(p.kind)
+                || "ends".equals(p.kind) || "regex".equals(p.kind))
+                && ("text".equals(p.field) || "desc".equals(p.field)
+                || "vid".equals(p.field) || "id".equals(p.field))) {
+            if ("regex".equals(p.kind) && p.regex == null) return 0;
+            String v = p.textValue == null ? "" : p.textValue;
+            return (!v.isEmpty() && !".*".equals(v)) ? 2 : 0;
+        }
+        if ("null".equals(p.kind) && !p.boolValue
+                && ("id".equals(p.field) || "text".equals(p.field) || "desc".equals(p.field))) {
+            return 1;
+        }
+        if (("all".equals(p.kind) || "any".equals(p.kind)) && p.children != null) {
+            int sum = 0;
+            for (Predicate c : p.children) sum += predicateIdentityPoints(c);
+            return sum;
+        }
+        return 0;
+    }
+
+    static boolean selectorHasSafeAnchor(ChainStep[] steps) {
+        if (steps == null || steps.length == 0) return false;
+        int points = 0;
+        for (ChainStep s : steps) {
+            if (s != null) points += predicateIdentityPoints(s.pred);
+        }
+        return points >= 2;
+    }
+
+    private static List<RuleSelector> parseSelectors(JSONArray array, boolean requireAnchor) {
         if (array == null) return Collections.emptyList();
         List<RuleSelector> out = new ArrayList<>();
         for (int i = 0; i < array.length(); i++) {
@@ -538,6 +617,7 @@ final class AdSkipRuleStore {
                 steps[j] = new ChainStep(stepJson.optString("rel", "self"), dMin, dMax, pred);
             }
             if (!ok) continue;
+            if (requireAnchor && !selectorHasSafeAnchor(steps)) continue;
             out.add(new RuleSelector(steps, targetIdx, "always".equals(obj.optString("when", "splash"))));
         }
         return out;

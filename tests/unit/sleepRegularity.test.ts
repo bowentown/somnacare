@@ -164,14 +164,22 @@ describe('规律度 / SRI / 个人需求 / MSFsc / 睡债 / 科学作息建议',
       .map((i) => mkN(i, 540, '00:00', '09:00'))
       .concat([-1, 0, 1, 2, 3].map((i) => mkN(i, 420, '23:00', '07:00')));
     const msf = computeMSFsc(msfRecs, 'night', NOW, 28);
-    expect(msf?.label).toBe('05:00');
+    // Roenneberg MCTQ：自由日 00:00–09:00 (SDf=540, MSF=04:30)，工作日 23:00–07:00 (SDw=480)
+    // SDweek = (5*480 + 2*540)/7 = 497.14，SDf > SDw → MSFsc = 04:30 - (540-497.14)/2 ≈ 04:09（早于 04:30）
+    expect(msf?.label).toBe('04:09');
     expect(msf?.freeSamples).toBe(4);
     expect(computeMSFsc(msfRecs.slice(2), 'night', NOW, 28)).toBeNull();
 
     const sixFree = [4, 5, 11, 12, 18, 19]
       .map((i) => mkN(i, 540, '00:00', '09:00'))
       .concat([-1, 0, 1, 2, 3].map((i) => mkN(i, 420, '23:00', '07:00')));
-    expect(computeMSFsc(sixFree, 'night', NOW, 28)?.label).toBe('05:00');
+    expect(computeMSFsc(sixFree, 'night', NOW, 28)?.label).toBe('04:09');
+
+    // 无周末补觉（SDf <= SDw）：MCTQ 直接取未偏移的 MSF（04:00）
+    const noCatchUp = [4, 5, 11, 12]
+      .map((i) => mkN(i, 420, '00:30', '07:30')) // 7h, MSF = 04:00
+      .concat([-1, 0, 1, 2, 3].map((i) => mkN(i, 480, '23:00', '07:00'))); // 8h
+    expect(computeMSFsc(noCatchUp, 'night', NOW, 28)?.label).toBe('04:00');
 
     const crossRecs = [
       { ...mkN(0, 420, '02:30', '10:30'), date: '2026-11-06' },
@@ -198,11 +206,18 @@ describe('规律度 / SRI / 个人需求 / MSFsc / 睡债 / 科学作息建议',
       [
         { ...mkN(1, 480, '23:00', '07:00'), date: '2026-11-06', kind: 'night' as const },
         { ...mkN(2, 480, '02:00', '10:00'), date: '2026-11-06', kind: 'night' as const },
+        { ...mkN(3, 180, '13:00', '16:00'), date: '2026-11-06', kind: 'night' as const },
       ],
       'night',
+      'day',
     );
     expect(dayToNight[0].date).toBe('2026-11-06');
     expect(dayToNight[1].date).toBe('2026-11-05');
+    // day → night：白天 13:00 的记录必须被显式标记为小睡
+    expect(dayToNight[2].kind).toBe('nap');
+    // 幂等性：重复点击同作息类型绝不引起日期再次漂移
+    const repeatSame = reclassifyForChronotype(dayToNight, 'night', 'night');
+    expect(repeatSame[1].date).toBe('2026-11-05');
 
     const cur = { bed: '23:30', wake: '07:30', durationHours: 8 };
     expect(computeSuggestedSchedule(480, 390, cur)).toMatchObject({ bed: '01:00', wake: '09:00', durationHours: 8, basis: 'msf' });

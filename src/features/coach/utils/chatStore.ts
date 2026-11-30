@@ -110,7 +110,14 @@ export function loadChatState(): ChatState {
  *  返回是否落盘成功——配额满时先裁最旧的一半会话重试一次，仍失败
  *  则如实返回 false（此前静默吞掉，用户以为已保存，重启后整段聊天
  *  消失，第 81 轮审计），由调用方提示。 */
+/** 全量备份恢复即将 reload 时置位，防止已挂载的 CoachTab 在 pagehide 用旧内存覆写刚恢复的聊天记录 */
+let chatPersistSuspended = false;
+export function suspendChatPersist(suspended: boolean): void {
+  chatPersistSuspended = suspended;
+}
+
 export function persistChatState(state: ChatState): boolean {
+  if (chatPersistSuspended) return true;
   const sortAndCap = (list: ChatSession[]): ChatSession[] =>
     [...list]
       .sort((a, b) => b.updatedAt - a.updatedAt)

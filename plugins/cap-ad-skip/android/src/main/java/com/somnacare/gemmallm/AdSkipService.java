@@ -495,12 +495,29 @@ public class AdSkipService extends AccessibilityService {
         return clean;
     }
 
+    /** 硬编码不可覆盖保护清单：防规则误点系统安装器、权限授权弹窗或安全中心确认按钮 */
+    static boolean isSystemProtectedPackage(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return true;
+        return pkg.equals("com.android.systemui")
+                || pkg.equals("com.android.settings")
+                || pkg.equals("com.android.inputmethod.latin")
+                || pkg.equals("com.android.packageinstaller")
+                || pkg.equals("com.google.android.packageinstaller")
+                || pkg.equals("com.android.permissioncontroller")
+                || pkg.equals("com.google.android.permissioncontroller")
+                || pkg.equals("com.miui.packageinstaller")
+                || pkg.equals("com.miui.securitycenter")
+                || pkg.equals("com.oplus.appdetail")
+                || pkg.equals("com.coloros.safecenter")
+                || pkg.equals("com.huawei.systemmanager")
+                || pkg.equals("com.vivo.permissionmanager")
+                || pkg.equals("com.samsung.android.packageinstaller");
+    }
+
     private boolean isExcludedPackage(String pkg) {
         return pkg.isEmpty()
                 || pkg.equals(getPackageName())
-                || pkg.equals("com.android.systemui")
-                || pkg.equals("com.android.settings")
-                || pkg.equals("com.android.inputmethod.latin");
+                || isSystemProtectedPackage(pkg);
     }
 
     /** 过滤 Dialog/AlertDialog/PopupWindow 等非 Activity 窗口类名，避免覆写 lastActivity 导致规则失配 */

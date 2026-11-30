@@ -174,9 +174,9 @@ public class AdSkipPlugin extends Plugin {
     @PluginMethod
     public void adSkipRefreshRules(PluginCall call) {
         final Context ctx = getContext().getApplicationContext();
-        final String url = call.getString("url", null);
+        // 不接受外部任意 URL，始终锁定官方仓库固定规则路径
         new Thread(() -> {
-            AdSkipRuleUpdater.RefreshResult res = AdSkipRuleUpdater.refresh(ctx, url);
+            AdSkipRuleUpdater.RefreshResult res = AdSkipRuleUpdater.refresh(ctx, null);
             JSObject ret = new JSObject();
             ret.put("ok", res.ok);
             ret.put("version", res.version);

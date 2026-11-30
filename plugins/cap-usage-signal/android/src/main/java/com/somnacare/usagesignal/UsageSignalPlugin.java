@@ -686,29 +686,19 @@ public class UsageSignalPlugin extends Plugin {
             }
             long windowBegin = windowEnd - windowMin * 60000L;
 
-            // 第二遍：窗口内按前台切换事件配对计时（RESUMED→PAUSE/STOP）
+            // 第二遍：窗口内按前台切换事件配对计时（RESUMED→PAUSE/STOP，防 API 29+ PAUSED+STOPPED 重复计账）
             UsageEvents fg = usm.queryEvents(windowBegin, windowEnd + 1000L);
-            java.util.HashMap<String, Long> pendingStart = new java.util.HashMap<>();
-            java.util.HashMap<String, Long> totals = new java.util.HashMap<>();
+            java.util.List<WindDownFgEvent> fgEvents = new java.util.ArrayList<>();
             while (fg.hasNextEvent()) {
                 fg.getNextEvent(ev);
                 int type = ev.getEventType();
                 String pkg = ev.getPackageName();
                 if (pkg == null) continue;
-                long t = Math.max(windowBegin, Math.min(windowEnd, ev.getTimeStamp()));
-                if (type == EVT_FG_START) {
-                    pendingStart.putIfAbsent(pkg, Math.max(windowBegin, ev.getTimeStamp()));
-                } else if (type == EVT_FG_PAUSE || type == EVT_FG_STOP) {
-                    Long start = pendingStart.remove(pkg);
-                    // start 为 null 说明窗口开始时该应用已在前台——从窗口起点计
-                    long s = start != null ? start : windowBegin;
-                    totals.merge(pkg, Math.max(0, t - s), Long::sum);
+                if (type == EVT_FG_START || type == EVT_FG_PAUSE || type == EVT_FG_STOP) {
+                    fgEvents.add(new WindDownFgEvent(pkg, type, ev.getTimeStamp()));
                 }
             }
-            // 窗口结束时仍在前台的应用（放下前停在最后一个应用上）：补记到放下时刻
-            for (java.util.Map.Entry<String, Long> e : pendingStart.entrySet()) {
-                totals.merge(e.getKey(), Math.max(0, windowEnd - e.getValue()), Long::sum);
-            }
+            java.util.Map<String, Long> totals = aggregateWindDownDurations(fgEvents, windowBegin, windowEnd);
 
             // 用普通行数据排序：JSObject.getInt 抛受检 JSONException，
             // Comparator lambda 里不能带（第 82 轮 CI 编译实证）
@@ -736,5 +726,57 @@ public class UsageSignalPlugin extends Plugin {
         } catch (Exception e) {
             call.reject("查询睡前一小时失败: " + e.getMessage());
         }
+    }
+
+    static final class WindDownFgEvent {
+        final String pkg;
+        final int type;
+        final long ts;
+
+        WindDownFgEvent(String pkg, int type, long ts) {
+            this.pkg = pkg;
+            this.type = type;
+            this.ts = ts;
+        }
+    }
+
+    /**
+     * 睡前窗口内按前台切换事件配对计时（纯逻辑，供 JVM 单测直接验证）：
+     * Android 10+（API 29+）每次退出应用会连发 ACTIVITY_PAUSED(2) 与 ACTIVITY_STOPPED(3)。
+     * 仅在窗口内【从未见过该包】且先收到 PAUSE/STOP 时，才视作窗口起点已在前台；
+     * 一旦该包在窗口内已配对关闭过，紧随其后的冗余 STOPPED 必须忽略，避免把 5 秒使用错记成 55 分钟。
+     */
+    static java.util.Map<String, Long> aggregateWindDownDurations(
+            java.util.List<WindDownFgEvent> events,
+            long windowBegin,
+            long windowEnd
+    ) {
+        java.util.HashMap<String, Long> pendingStart = new java.util.HashMap<>();
+        java.util.HashMap<String, Long> totals = new java.util.HashMap<>();
+        java.util.HashSet<String> seenInWindow = new java.util.HashSet<>();
+        if (events != null) {
+            for (WindDownFgEvent item : events) {
+                if (item == null || item.pkg == null || item.pkg.isEmpty()) continue;
+                long t = Math.max(windowBegin, Math.min(windowEnd, item.ts));
+                if (item.type == EVT_FG_START) {
+                    seenInWindow.add(item.pkg);
+                    pendingStart.putIfAbsent(item.pkg, t);
+                } else if (item.type == EVT_FG_PAUSE || item.type == EVT_FG_STOP) {
+                    Long start = pendingStart.remove(item.pkg);
+                    if (start != null) {
+                        seenInWindow.add(item.pkg);
+                        totals.merge(item.pkg, Math.max(0L, t - start), Long::sum);
+                    } else if (!seenInWindow.contains(item.pkg)) {
+                        seenInWindow.add(item.pkg);
+                        totals.merge(item.pkg, Math.max(0L, t - windowBegin), Long::sum);
+                    }
+                }
+            }
+        }
+        // 窗口结束时仍在前台的应用（放下前停在最后一个应用上）：补记到放下时刻
+        for (java.util.Map.Entry<String, Long> e : pendingStart.entrySet()) {
+            totals.merge(e.getKey(), Math.max(0L, windowEnd - e.getValue()), Long::sum);
+        }
+        return totals;
     }
 }

@@ -81,6 +81,8 @@ public final class WhaleGirlView extends SurfaceView implements SurfaceHolder.Ca
 
     private final Object stateLock = new Object();
     private final Object lruLock = new Object();
+    /** 同步 Surface 销毁与渲染线程 drawFrame，保证 surfaceDestroyed 返回前在途 lockCanvas/unlock 已结束 */
+    private final Object surfaceLock = new Object();
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     /** 主线程 handler：只跑环境动作调度（500ms）这类状态推进，永不绘制 */
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -475,7 +477,10 @@ public final class WhaleGirlView extends SurfaceView implements SurfaceHolder.Ca
         if (released) return;
         released = true;
         stop();
-        surfaceReady = false;
+        synchronized (surfaceLock) {
+            surfaceReady = false;
+            loopAlive = false;
+        }
         synchronized (stateLock) {
             current = null;
             prevAnim = null;
@@ -527,7 +532,9 @@ public final class WhaleGirlView extends SurfaceView implements SurfaceHolder.Ca
 
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
-        surfaceReady = true;
+        synchronized (surfaceLock) {
+            surfaceReady = true;
+        }
         if (running && !released) kickLoop();
     }
 
@@ -540,8 +547,11 @@ public final class WhaleGirlView extends SurfaceView implements SurfaceHolder.Ca
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
-        surfaceReady = false;
-        loopAlive = false;
+        // 必须持有 surfaceLock 置位，确保等待渲染线程正在执行的 drawFrame 完成 unlockCanvasAndPost 再返回
+        synchronized (surfaceLock) {
+            surfaceReady = false;
+            loopAlive = false;
+        }
         Handler h = renderHandler;
         if (h != null) h.removeCallbacks(frameLoop);
         lastDrawnIdx = -1;
@@ -719,22 +729,26 @@ public final class WhaleGirlView extends SurfaceView implements SurfaceHolder.Ca
     }
 
     private void drawFrame() {
-        SurfaceHolder holder = getHolder();
-        Canvas c = null;
-        try {
-            if (android.os.Build.VERSION.SDK_INT >= 26) {
-                c = holder.lockHardwareCanvas();
-            } else {
-                c = holder.lockCanvas();
-            }
-            if (c == null) return;
-            c.drawColor(0, android.graphics.PorterDuff.Mode.CLEAR);
-            drawWhale(c);
-        } catch (Throwable e) {
-            // surface 竞态（destroyed 中途）/画布异常：丢这一帧，不拖垮循环
-        } finally {
-            if (c != null) {
-                try { holder.unlockCanvasAndPost(c); } catch (Throwable ignored) { }
+        synchronized (surfaceLock) {
+            if (!surfaceReady || released) return;
+            SurfaceHolder holder = getHolder();
+            if (holder == null || holder.getSurface() == null || !holder.getSurface().isValid()) return;
+            Canvas c = null;
+            try {
+                if (android.os.Build.VERSION.SDK_INT >= 26) {
+                    c = holder.lockHardwareCanvas();
+                } else {
+                    c = holder.lockCanvas();
+                }
+                if (c == null) return;
+                c.drawColor(0, android.graphics.PorterDuff.Mode.CLEAR);
+                drawWhale(c);
+            } catch (Throwable e) {
+                // surface 竞态（destroyed 中途）/画布异常：丢这一帧，不拖垮循环
+            } finally {
+                if (c != null) {
+                    try { holder.unlockCanvasAndPost(c); } catch (Throwable ignored) { }
+                }
             }
         }
     }

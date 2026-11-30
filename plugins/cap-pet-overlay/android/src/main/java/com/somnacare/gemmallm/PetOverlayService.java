@@ -345,14 +345,15 @@ public class PetOverlayService extends Service {
         if (fanShown) hideFan();
         if (bubbleController != null && bubbleController.isShown()) bubbleController.hideBubble();
         if (pickerShown) hideZonePicker();
+        // 先同步摘除窗口触发 surfaceDestroyed 完成渲染停机，再回收位图，避免 removeViewImmediate 与 releaseBitmaps 竞态
+        if (petRoot != null) {
+            try { wm.removeViewImmediate(petRoot); } catch (Exception ignored) { }
+            petRoot = null;
+        }
         if (whale != null) {
             try { whale.releaseBitmaps(); } catch (Exception ignored) { }
             whale = null;
             sActiveView = null;
-        }
-        if (petRoot != null) {
-            try { wm.removeViewImmediate(petRoot); } catch (Exception ignored) { }
-            petRoot = null;
         }
         showPet();
         applyPetContext();
@@ -1235,7 +1236,6 @@ public class PetOverlayService extends Service {
         WhaleGirlView.recycleBitmapMap(pendingSkinBitmaps);
         pendingSkinBitmaps = null;
         pendingSkinBitmapsFor = null;
-        if (whale != null) whale.releaseBitmaps();
         if (bubbleController != null) bubbleController.destroy();
         hideFan();
         flushClosingFan();
@@ -1243,6 +1243,7 @@ public class PetOverlayService extends Service {
             try { wm.removeViewImmediate(petRoot); } catch (Exception ignored) { }
             petRoot = null;
         }
+        if (whale != null) whale.releaseBitmaps();
         whale = null;
         sActiveView = null;
         super.onDestroy();

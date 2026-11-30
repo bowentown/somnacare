@@ -143,15 +143,50 @@ public class AdSkipLogicTest {
     @Test
     public void ruleUpdaterUrlValidation_enforcesGithubHttps443Only() {
         assertTrue(AdSkipRuleUpdater.isAllowedHttpsUrl(AdSkipRuleUpdater.DEFAULT_RULES_URL));
-        assertTrue(AdSkipRuleUpdater.isAllowedHttpsUrl("https://raw.githubusercontent.com:443/a/b/rules.json"));
+        assertTrue(AdSkipRuleUpdater.isAllowedHttpsUrl("https://raw.githubusercontent.com:443/bowentown/somnacare/main/rules.json"));
         assertTrue(AdSkipRuleUpdater.isAllowedHttpsUrl("https://github.com/bowentown/somnacare/releases/latest"));
+        // 重定向 CDN 仅在 redirect hop 允许
+        assertFalse(AdSkipRuleUpdater.isAllowedHttpsUrl("https://objects.githubusercontent.com/some-signed-asset"));
+        assertTrue(AdSkipRuleUpdater.isAllowedHttpsUrl("https://objects.githubusercontent.com/some-signed-asset", true));
 
         assertFalse(AdSkipRuleUpdater.isAllowedHttpsUrl(null));
         assertFalse(AdSkipRuleUpdater.isAllowedHttpsUrl(""));
-        assertFalse(AdSkipRuleUpdater.isAllowedHttpsUrl("http://raw.githubusercontent.com/a/b/rules.json"));
+        assertFalse(AdSkipRuleUpdater.isAllowedHttpsUrl("http://raw.githubusercontent.com/bowentown/somnacare/main/rules.json"));
+        // 非官方仓库路径与路径穿越必须拒绝
+        assertFalse(AdSkipRuleUpdater.isAllowedHttpsUrl("https://raw.githubusercontent.com/attacker/evil/main/rules.json"));
+        assertFalse(AdSkipRuleUpdater.isAllowedHttpsUrl("https://raw.githubusercontent.com/bowentown/somnacare/../../attacker/evil/rules.json"));
         assertFalse(AdSkipRuleUpdater.isAllowedHttpsUrl("https://evil.example.com/ad_skip_rules.json"));
-        assertFalse(AdSkipRuleUpdater.isAllowedHttpsUrl("https://github.com.evil.com/rules.json"));
-        assertFalse(AdSkipRuleUpdater.isAllowedHttpsUrl("https://raw.githubusercontent.com:8443/a/b/rules.json"));
-        assertFalse(AdSkipRuleUpdater.isAllowedHttpsUrl("https://github.com@evil.example.com/rules.json"));
+        assertFalse(AdSkipRuleUpdater.isAllowedHttpsUrl("https://github.com.evil.com/bowentown/somnacare/rules.json"));
+        assertFalse(AdSkipRuleUpdater.isAllowedHttpsUrl("https://raw.githubusercontent.com:8443/bowentown/somnacare/main/rules.json"));
+        assertFalse(AdSkipRuleUpdater.isAllowedHttpsUrl("https://github.com@evil.example.com/bowentown/somnacare/rules.json"));
+    }
+
+    @Test
+    public void ruleStore_rejectsWeakAnchorAndReDosRegex() {
+        assertTrue(AdSkipRuleStore.isSafeRegex("^跳过\\s*\\d*$"));
+        assertTrue(AdSkipRuleStore.isSafeRegex("跳过|关闭"));
+        assertFalse(AdSkipRuleStore.isSafeRegex("(a+)+$"));
+        assertFalse(AdSkipRuleStore.isSafeRegex("(.*)*skip"));
+        assertFalse(AdSkipRuleStore.isSafeRegex("(skip)\\1+"));
+        assertFalse(AdSkipRuleStore.isSafeRegex(""));
+
+        AdSkipRuleStore.ChainStep alwaysTrueStep = new AdSkipRuleStore.ChainStep(
+                "self", 1, 1, AdSkipRuleStore.Predicate.alwaysTrue());
+        assertFalse(AdSkipRuleStore.selectorHasSafeAnchor(new AdSkipRuleStore.ChainStep[]{alwaysTrueStep}));
+
+        AdSkipRuleStore.ChainStep anchoredStep = new AdSkipRuleStore.ChainStep(
+                "self", 1, 1, AdSkipRuleStore.Predicate.string("contains", "text", "跳过"));
+        assertTrue(AdSkipRuleStore.selectorHasSafeAnchor(new AdSkipRuleStore.ChainStep[]{anchoredStep}));
+    }
+
+    @Test
+    public void systemProtectedPackages_excludesInstallersAndPermissionControllers() {
+        assertTrue(AdSkipService.isSystemProtectedPackage("com.android.packageinstaller"));
+        assertTrue(AdSkipService.isSystemProtectedPackage("com.google.android.packageinstaller"));
+        assertTrue(AdSkipService.isSystemProtectedPackage("com.android.permissioncontroller"));
+        assertTrue(AdSkipService.isSystemProtectedPackage("com.google.android.permissioncontroller"));
+        assertTrue(AdSkipService.isSystemProtectedPackage("com.miui.packageinstaller"));
+        assertTrue(AdSkipService.isSystemProtectedPackage("com.android.settings"));
+        assertFalse(AdSkipService.isSystemProtectedPackage("com.taobao.taobao"));
     }
 }

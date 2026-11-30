@@ -6,6 +6,7 @@ import { generateLocalClinicalAnalysis, type PersonalInsight } from './utils/cli
 import { buildAnalysisPrompts } from './utils/clinicalAnalysisPrompt';
 import { nightsOnly } from '../sleep/utils/recordFilter';
 import { fetchJsonWithTimeout } from '../../shared/utils/fetchJson';
+import { attachHScroll } from '../../shared/utils/hscroll';
 import {
   formatCloudLlmError,
   isOfficialDeepSeekThinkingEndpoint,
@@ -282,6 +283,12 @@ export const CoachClinicalCard: React.FC<CoachClinicalCardProps> = React.memo(fu
     sev === 'good' ? 'border-emerald-500/40' : sev === 'warn' ? 'border-amber-500/40' : 'border-indigo-500/40';
 
   const nightCount = nightsOnly(records).length;
+  const insightsScrollRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = insightsScrollRef.current;
+    if (!el) return;
+    return attachHScroll(el);
+  }, [insights.length]);
 
   return (
     <div className="space-y-2.5">
@@ -383,7 +390,7 @@ export const CoachClinicalCard: React.FC<CoachClinicalCardProps> = React.memo(fu
 
       {/* 2. 单行横向速问洞察胶囊条（不挤占主对话首屏） */}
       {insights.length > 0 && (
-        <div data-no-swipe className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
+        <div ref={insightsScrollRef} data-no-swipe className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
           {insights.map((ins) => (
             <button
               key={ins.id}

@@ -117,4 +117,27 @@ public class UsageSignalDailyHealthTest {
         assertEquals(2, rows.get(1).unlocks);
         assertEquals("keyguard", rows.get(1).unlockSource);
     }
+
+    @Test
+    public void aggregateWindDownDurations_ignoresRedundantStoppedAfterPausedOnApi29Plus() {
+        long windowBegin = utcMs(2026, Calendar.NOVEMBER, 28, 22, 0, 0);
+        long windowEnd = utcMs(2026, Calendar.NOVEMBER, 28, 23, 0, 0);
+
+        List<UsageSignalPlugin.WindDownFgEvent> events = Arrays.asList(
+                // 1) App A 窗口开始时已在前台，22:05 PAUSED 后紧跟 STOPPED → 只能记 5 分钟，不能因 STOPPED 再记 5 分钟
+                new UsageSignalPlugin.WindDownFgEvent("com.demo.preopen", 2, utcMs(2026, Calendar.NOVEMBER, 28, 22, 5, 0)),
+                new UsageSignalPlugin.WindDownFgEvent("com.demo.preopen", 3, utcMs(2026, Calendar.NOVEMBER, 28, 22, 5, 1)),
+                // 2) App B 在 22:55:00 打开、22:55:05 PAUSED、22:55:06 STOPPED → 只能记 5 秒，绝不能误记成 55 分钟
+                new UsageSignalPlugin.WindDownFgEvent("com.demo.brief", 1, utcMs(2026, Calendar.NOVEMBER, 28, 22, 55, 0)),
+                new UsageSignalPlugin.WindDownFgEvent("com.demo.brief", 2, utcMs(2026, Calendar.NOVEMBER, 28, 22, 55, 5)),
+                new UsageSignalPlugin.WindDownFgEvent("com.demo.brief", 3, utcMs(2026, Calendar.NOVEMBER, 28, 22, 55, 6)),
+                // 3) App C 在 22:50:00 打开且一直留到 23:00:00 放下 → 补记 10 分钟
+                new UsageSignalPlugin.WindDownFgEvent("com.demo.tail", 1, utcMs(2026, Calendar.NOVEMBER, 28, 22, 50, 0))
+        );
+
+        Map<String, Long> totals = UsageSignalPlugin.aggregateWindDownDurations(events, windowBegin, windowEnd);
+        assertEquals(Long.valueOf(5 * 60_000L), totals.get("com.demo.preopen"));
+        assertEquals(Long.valueOf(5_000L), totals.get("com.demo.brief"));
+        assertEquals(Long.valueOf(10 * 60_000L), totals.get("com.demo.tail"));
+    }
 }

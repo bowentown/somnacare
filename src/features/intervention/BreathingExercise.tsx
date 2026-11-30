@@ -191,8 +191,11 @@ export const BreathingExercise: React.FC<BreathingExerciseProps> = ({ onRoundCom
           }`}
         />
 
-        <div
-          className={`w-36 h-36 rounded-full flex flex-col items-center justify-center border shadow-2xl transition-transform transition-colors duration-700 ${getScaleClass()} ${
+        <button
+          type="button"
+          onClick={isActive ? handlePause : handleStart}
+          aria-label={isActive ? '暂停呼吸引导' : '开始呼吸引导'}
+          className={`relative z-10 w-36 h-36 rounded-full flex flex-col items-center justify-center border shadow-2xl transition-transform transition-colors duration-700 cursor-pointer active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400/70 ${getScaleClass()} ${
             phase === 'inhale'
               ? 'bg-gradient-to-tr from-teal-900/60 to-cyan-800/40 border-teal-400/50 text-teal-200'
               : phase === 'hold'
@@ -213,7 +216,7 @@ export const BreathingExercise: React.FC<BreathingExerciseProps> = ({ onRoundCom
               <span className="text-xs font-medium text-slate-300">点击开始</span>
             </div>
           )}
-        </div>
+        </button>
       </div>
 
       <div className="min-h-[48px] mb-4">

@@ -553,8 +553,8 @@ export const CustomAISettingsModal: React.FC<CustomAISettingsModalProps> = ({
           </div>
 
           {/* Privacy & Key Security Notice */}
-          <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-[10px] text-slate-400 leading-relaxed">
-            🛡️ 存储与安全提示：自配的 API Key 以明文形式保存在您当前设备浏览器的 LocalStorage 中，不会上传存储至我们的服务器；请勿在他人共用的公用设备上保存敏感 Key。
+          <div className={`p-2.5 rounded-xl ${theme.cardInnerBg} border ${theme.cardInnerBorder} text-[10px] ${theme.textSecondary} leading-relaxed`}>
+            存储与安全提示：自配的 API Key 经本地掩码混淆后保存在当前设备存储中（非加密），不会上传至我们的服务器，且全量备份导出时自动剥离；请勿在他人共用的设备上保存敏感 Key。
           </div>
         </div>
 

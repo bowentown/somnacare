@@ -71,10 +71,15 @@ export const TripArrivalModal: React.FC<Props> = ({ postcardId, onClose, onOpenM
           /* 未拆信封界面：奶油信封 + 火漆印，单一风格（此前线性信封图标
              与 emoji 邮票混搭、角标文字压边框，真机上观感很糟） */
           <div className="py-6 space-y-5 w-full flex flex-col items-center">
-            <div className="relative w-44 h-28 rounded-2xl bg-[#fdf6e3] border border-[#e2cf9f] shadow-lg">
+            <button
+              type="button"
+              onClick={handleOpenEnvelope}
+              aria-label="拆开信封并查看明信片"
+              className="relative w-44 h-28 rounded-2xl bg-[#fdf6e3] border border-[#e2cf9f] shadow-lg cursor-pointer active:scale-95 transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/80"
+            >
               {/* 邮票位：右上角虚线小票 */}
               <div className="absolute top-2 right-2 w-8 h-10 border border-dashed border-[#c9a96a] bg-[#f7ead0] rounded-sm flex flex-col items-center justify-center gap-0.5">
-                <span className="text-sm leading-none">🐋</span>
+                <Sparkles className="w-3.5 h-3.5 text-[#a8813d]" />
                 <span className="text-[7px] leading-none text-[#a8813d] font-bold">DREAM</span>
               </div>
               {/* 收件人手写线 */}
@@ -84,11 +89,11 @@ export const TripArrivalModal: React.FC<Props> = ({ postcardId, onClose, onOpenM
               </div>
               {/* 火漆印：点它的姿态（整封可点，火漆是视觉锚点） */}
               <div className="absolute inset-0 flex items-center justify-center">
-                <div className="w-11 h-11 rounded-full bg-[#c2554f] border-2 border-[#9e423d] shadow-md flex items-center justify-center text-white text-base">
-                  🐋
+                <div className="w-11 h-11 rounded-full bg-[#c2554f] border-2 border-[#9e423d] shadow-md flex items-center justify-center text-white">
+                  <Sparkles className="w-5 h-5 text-[#fde68a]" />
                 </div>
               </div>
-            </div>
+            </button>
             <p className="text-[11px] text-[#94a3b8] font-medium">来自远方的来信 · 等你拆开</p>
 
             <button

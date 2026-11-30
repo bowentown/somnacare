@@ -40,11 +40,15 @@ let skipNextPersist = false;
 let undoTimer: ReturnType<typeof setTimeout> | null = null;
 let undoEnergyLost = 0;
 let undoCounted = false;
+/** 水合完成前发生的写入操作队列：补水结束后回放到真实磁盘列表并立刻落盘，防止冷启动丢记录 */
+let preHydrateOps: Array<(base: SleepRecord[]) => SleepRecord[]> = [];
+
+function sortByDateDesc(list: SleepRecord[]): SleepRecord[] {
+  return [...list].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+}
 
 function persistRecordsList(list: SleepRecord[]): boolean {
-  const sortedList = [...list]
-    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
-    .slice(0, MAX_RECORDS);
+  const sortedList = sortByDateDesc(list).slice(0, MAX_RECORDS);
   try {
     localStorage.setItem(RECORDS_KEY, JSON.stringify(sortedList));
     return true;
@@ -63,9 +67,12 @@ function persistRecordsList(list: SleepRecord[]): boolean {
   }
 }
 
-function commitRecords(next: SleepRecord[]): void {
+function commitRecords(next: SleepRecord[], deferredOp?: (base: SleepRecord[]) => SleepRecord[]): void {
   sleepStore.setState({ records: next });
-  if (!sleepStore.getState().hydrated) return;
+  if (!sleepStore.getState().hydrated) {
+    preHydrateOps.push(deferredOp ?? (() => next));
+    return;
+  }
   if (skipNextPersist) {
     skipNextPersist = false;
     return;
@@ -78,19 +85,36 @@ export async function hydrateSleepStore(): Promise<void> {
   try {
     const mod = await import('../utils/recordsHydrate');
     const r = await mod.loadAndMigrateRecords();
-    if (r.needsPersist) skipNextPersist = false;
-    if (r.skipFirstPersist || r.corrupted) skipNextPersist = true;
+    const pending = preHydrateOps;
+    preHydrateOps = [];
+    let finalRecords = r.records;
+    if (pending.length > 0) {
+      for (const op of pending) {
+        finalRecords = sortByDateDesc(op(finalRecords));
+      }
+    }
+    if (r.needsPersist || pending.length > 0) skipNextPersist = false;
+    if ((r.skipFirstPersist || r.corrupted) && pending.length === 0) skipNextPersist = true;
     if (r.corrupted) {
       showToast('检测到本地数据异常，原始数据已备份；本次以空数据启动', 6000);
     }
-    sleepStore.setState({ records: r.records, hydrated: true });
-    if (r.needsPersist && !r.corrupted) {
-      persistRecordsList(r.records);
+    sleepStore.setState({ records: finalRecords, hydrated: true });
+    if ((r.needsPersist && !r.corrupted) || pending.length > 0) {
+      persistRecordsList(finalRecords);
     }
   } catch (e) {
     console.error('[hydrate] 补水失败：', e);
-    skipNextPersist = true;
-    sleepStore.setState({ hydrated: true });
+    const pending = preHydrateOps;
+    preHydrateOps = [];
+    if (pending.length > 0) {
+      let recovered = sleepStore.getState().records;
+      for (const op of pending) recovered = sortByDateDesc(op(recovered));
+      sleepStore.setState({ records: recovered, hydrated: true });
+      persistRecordsList(recovered);
+    } else {
+      skipNextPersist = true;
+      sleepStore.setState({ hydrated: true });
+    }
     showToast('本地数据加载失败，本次以空数据启动（不会覆盖原数据）；重启可重试', 6000);
   }
   try {
@@ -105,12 +129,10 @@ export async function hydrateSleepStore(): Promise<void> {
 
 export function saveActiveSleepRecord(newRecord: SleepRecord): void {
   cancelMorningConfirmNotify(newRecord.date);
-  const merged = mergeRecord(sleepStore.getState().records, newRecord).sort(
-    (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
-  );
+  const merged = sortByDateDesc(mergeRecord(sleepStore.getState().records, newRecord));
   markRecordDateMigrationDone();
   skipNextPersist = false;
-  commitRecords(merged);
+  commitRecords(merged, (base) => mergeRecord(base, newRecord));
 
   const travelRes = processDailySleepScore(newRecord.sleepScore, newRecord.date, newRecord.kind === 'nap');
   if (travelRes.triggeredTrip && travelRes.newCard) {
@@ -119,7 +141,7 @@ export function saveActiveSleepRecord(newRecord: SleepRecord): void {
   sleepStore.setState((s) => ({ pondCelebrateCount: s.pondCelebrateCount + 1 }));
   playConfirmChord();
   showToast(
-    `🌙 记录已保存！本次睡眠记录时长 ${
+    `记录已保存，本次睡眠时长 ${
       newRecord.durationMinutes < 60
         ? `${newRecord.durationMinutes}分钟`
         : `${(newRecord.durationMinutes / 60).toFixed(1)}小时`
@@ -135,12 +157,10 @@ export function saveManualSleepRecord(newRecord: SleepRecord): void {
     newRecord.wakeTime,
     newRecord.recordSource === 'usage' ? 'confirmed' : 'manual',
   );
-  const merged = mergeRecord(sleepStore.getState().records, newRecord).sort(
-    (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
-  );
+  const merged = sortByDateDesc(mergeRecord(sleepStore.getState().records, newRecord));
   markRecordDateMigrationDone();
   skipNextPersist = false;
-  commitRecords(merged);
+  commitRecords(merged, (base) => mergeRecord(base, newRecord));
 
   const travelRes = processDailySleepScore(newRecord.sleepScore, newRecord.date, newRecord.kind === 'nap');
   if (travelRes.triggeredTrip && travelRes.newCard) {
@@ -148,7 +168,7 @@ export function saveManualSleepRecord(newRecord: SleepRecord): void {
   }
   sleepStore.setState((s) => ({ pondCelebrateCount: s.pondCelebrateCount + 1 }));
   playConfirmChord();
-  showToast(`📝 睡眠记录已保存！综合健康得分 ${newRecord.sleepScore} 分`);
+  showToast(`睡眠记录已保存，综合得分 ${newRecord.sleepScore} 分`);
 }
 
 export function deleteSleepRecord(id: string): void {
@@ -159,12 +179,19 @@ export function deleteSleepRecord(id: string): void {
     const ledgerKey = victim.kind === 'nap' ? `${victim.date}|nap` : victim.date;
     undoCounted = stateBefore.countedScores[ledgerKey] !== undefined;
     const energyBefore = stateBefore.currentEnergy;
-    processRecordRemoval(victim.date, victim.kind === 'nap');
-    undoEnergyLost = Math.max(0, energyBefore - loadTravelState().currentEnergy);
+    // 同日多段小睡删其中一条时，仅当该日再无其他小睡才扣回小睡能量，防止误清当日全部小睡能量
+    const otherNapsSameDay = victim.kind === 'nap' && prev.some((r) => r.id !== id && r.kind === 'nap' && r.date === victim.date);
+    if (!otherNapsSameDay) {
+      processRecordRemoval(victim.date, victim.kind === 'nap');
+      undoEnergyLost = Math.max(0, energyBefore - loadTravelState().currentEnergy);
+    } else {
+      undoCounted = false;
+      undoEnergyLost = 0;
+    }
     if (victim.kind !== 'nap') dropShadowEntry(victim.date);
   }
   skipNextPersist = false;
-  commitRecords(prev.filter((r) => r.id !== id));
+  commitRecords(prev.filter((r) => r.id !== id), (base) => base.filter((r) => r.id !== id));
   showToast('已删除该条睡眠数据');
   if (victim) {
     sleepStore.setState({ undoDeleted: victim });
@@ -188,11 +215,9 @@ export function undoDeleteSleepRecord(): void {
   if (undoCounted) {
     restoreRecordScore(restored.date, restored.sleepScore, restored.kind === 'nap', undoEnergyLost);
   }
-  const merged = mergeRecord(sleepStore.getState().records, restored).sort(
-    (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
-  );
+  const merged = sortByDateDesc(mergeRecord(sleepStore.getState().records, restored));
   skipNextPersist = false;
-  commitRecords(merged);
+  commitRecords(merged, (base) => mergeRecord(base, restored));
   showToast('已恢复这条记录');
 }
 
