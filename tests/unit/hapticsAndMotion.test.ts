@@ -233,7 +233,7 @@ describe('v1.46.1 纪念碑谷空谷音效、主题和谐环境光、四档触�
     expect(midNight.topGlow).toContain('rgba(129, 140, 248');
   });
 
-  it('主舞台 3D 景深退缩与底栏胶囊跟手总线精确计算 transform 与静息复位', () => {
+  it('主舞台纯 2D 视差与底栏胶囊跟手总线仅改 translate3d（零 borderRadius/perspective 重绘）', () => {
     const stageStyle: Record<string, string> = {};
     const pillStyle: Record<string, string> = {};
     (globalThis as any).window = {
@@ -244,15 +244,12 @@ describe('v1.46.1 纪念碑谷空谷音效、主题和谐环境光、四档触�
 
     registerMainStage({ style: stageStyle } as unknown as HTMLElement);
     setMainStageParallax(0, false);
-    expect(stageStyle.transform).toBe(
-      'perspective(1200px) translate3d(-10.000%, 0, 0) scale(0.9200) rotateY(4.00deg)',
-    );
-    expect(stageStyle.borderRadius).toBe('18px');
+    expect(stageStyle.transform).toBe('translate3d(-14.000%, 0, 0)');
+    expect(stageStyle.borderRadius).toBeUndefined();
     expect(stageStyle.transition).toBe('none');
 
     setMainStageParallax(1, false);
     expect(stageStyle.transform).toBe('');
-    expect(stageStyle.borderRadius).toBe('');
     expect(stageStyle.willChange).toBe('');
 
     registerNavPill({ style: pillStyle } as unknown as HTMLElement);

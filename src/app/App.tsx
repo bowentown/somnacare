@@ -242,26 +242,24 @@ export const App: React.FC = () => {
     <div
       className={`app-shell w-full theme-${currentTheme.id} ${currentTheme.pageBg} ${currentTheme.textPrimary} ${currentTheme.selectionBg} relative flex flex-col overflow-hidden transition-colors duration-300`}
     >
-      {/* 建筑天光环境光系统（v1.46.0）：四时段双光源径向光幕 + 顶部极光带；关闭时彻底退场，开关肉眼立判 */}
+      {/* 主题和谐轻量化顶部环境光（v1.46.2：彻底移除 64px blur-3xl 高斯模糊与全屏过绘，关闭时零渐变渲染） */}
       <div
         aria-hidden="true"
         data-ambient-active={ambientOn ? ambientSky.id : 'off'}
-        className="ambient-tint pointer-events-none fixed inset-0 z-[1] transition-opacity duration-500"
-        style={{
-          opacity: ambientOn ? 1 : 0,
-          backgroundImage: `${ambientSky.topGlow}, ${ambientSky.bottomGlow}`,
-        }}
+        className="ambient-tint pointer-events-none fixed top-0 left-0 right-0 h-72 z-[1]"
+        style={ambientOn ? { backgroundImage: ambientSky.topGlow } : undefined}
       />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute top-0 left-0 right-0 h-52 overflow-hidden transition-opacity duration-500"
-        style={{ opacity: ambientOn ? 1 : 0 }}
-      >
+      {ambientOn && (
         <div
-          className={`absolute -top-28 left-[-15%] w-[130%] h-60 blur-3xl opacity-[0.34] ${ambientOn ? 'animate-aurora-drift will-change-transform' : ''}`}
-          style={{ background: ambientSky.auroraGradient }}
-        />
-      </div>
+          aria-hidden="true"
+          className="pointer-events-none absolute top-0 left-0 right-0 h-44 overflow-hidden"
+        >
+          <div
+            className="absolute -top-20 left-[-10%] w-[120%] h-48 opacity-[0.28] animate-aurora-drift will-change-transform"
+            style={{ backgroundImage: ambientSky.topGlow }}
+          />
+        </div>
+      )}
 
       <LaunchSplash theme={currentTheme} ready={firstFrameReady} />
       {onboardingOpen && (
@@ -287,7 +285,7 @@ export const App: React.FC = () => {
           </header>
 
           {hydrated && (
-            <main className="flex-1 min-h-0 overflow-hidden depth-viewport">
+            <main className="flex-1 min-h-0 overflow-hidden">
               <div ref={trackRef} className="flex h-full swipe-track" style={{ width: `${TAB_ORDER.length * 100}%` }}>
                 {TAB_ORDER.map((id) => (
                   <div key={id} className="h-full overflow-y-auto no-scrollbar swipe-pane" style={{ width: `${100 / TAB_ORDER.length}%` }}>

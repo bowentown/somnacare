@@ -306,11 +306,9 @@ export const SubpageHost: React.FC = () => {
       d.lastDx = offset;
       const progress = Math.min(1, offset / d.w);
 
-      // 1:1 同步驱动子页建筑折页角度、底层主舞台景深回升与柔和暗幕（全程零 React 重渲染）
-      const foldDeg = -14 * progress;
-      el.style.transformOrigin = 'left center';
+      // 1:1 同步驱动子页纯 2D 位移、底层主舞台视差与柔和暗幕（零 perspective/rotateY 离屏重光栅化）
       el.style.transition = 'none';
-      el.style.transform = `perspective(1200px) translate3d(${offset.toFixed(1)}px, 0, 0) rotateY(${foldDeg.toFixed(2)}deg)`;
+      el.style.transform = `translate3d(${offset.toFixed(1)}px, 0, 0)`;
       setMainStageParallax(progress, false);
       if (scrimRef.current) {
         scrimRef.current.style.transition = 'none';
@@ -363,12 +361,11 @@ export const SubpageHost: React.FC = () => {
         if (!d.crossedThreshold) hapticThreshold();
         playFoldTransition('out');
         const remainRatio = Math.max(0.15, 1 - progress);
-        const ms = Math.round(Math.max(130, Math.min(210, remainRatio * 230 - Math.max(0, v) * 45)));
+        const ms = Math.round(Math.max(120, Math.min(200, remainRatio * 210 - Math.max(0, v) * 45)));
         interactiveExitRef.current = true;
         el.style.animation = 'none';
-        el.style.transformOrigin = 'left center';
         el.style.transition = `transform ${ms}ms cubic-bezier(0.22, 1, 0.36, 1)`;
-        el.style.transform = 'perspective(1200px) translate3d(100%, 0, 0) rotateY(-14deg)';
+        el.style.transform = 'translate3d(100%, 0, 0)';
         setMainStageParallax(1, true, ms);
         if (scrimRef.current) {
           scrimRef.current.style.transition = `opacity ${ms}ms ease-out`;
@@ -376,15 +373,20 @@ export const SubpageHost: React.FC = () => {
         }
         popSubpage();
       } else {
-        // 未过阈值：弹性折回原位，底层主舞台景深与暗幕同步复原
-        el.style.transformOrigin = 'left center';
-        el.style.transition = 'transform 240ms cubic-bezier(0.22, 1.08, 0.36, 1)';
-        el.style.transform = 'perspective(1200px) translate3d(0, 0, 0) rotateY(0deg)';
-        setMainStageParallax(0, true, 240);
+        // 未过阈值：纯 2D 弹性滑回原位并在落位后清空 transform 释放合成层
+        el.style.transition = 'transform 220ms cubic-bezier(0.22, 1.08, 0.36, 1)';
+        el.style.transform = 'translate3d(0, 0, 0)';
+        setMainStageParallax(0, true, 220);
         if (scrimRef.current) {
-          scrimRef.current.style.transition = 'opacity 240ms ease-out';
+          scrimRef.current.style.transition = 'opacity 220ms ease-out';
           scrimRef.current.style.opacity = '1';
         }
+        window.setTimeout(() => {
+          if (containerRef.current === el && !dragRef.current && !interactiveExitRef.current) {
+            el.style.transition = '';
+            el.style.transform = '';
+          }
+        }, 240);
       }
     };
 
@@ -462,7 +464,7 @@ export const SubpageHost: React.FC = () => {
           setMainStageParallax(1, false);
           setRendered(null);
         }}
-        className={`fixed inset-0 z-[60] ${theme.pageBg} ${theme.textPrimary} flex flex-col overflow-hidden ${
+        className={`fixed inset-0 z-[60] ${theme.pageBg} ${theme.textPrimary} border-l border-white/10 flex flex-col overflow-hidden ${
           isClosing
             ? interactiveExitRef.current
               ? 'pointer-events-none'
@@ -470,15 +472,14 @@ export const SubpageHost: React.FC = () => {
             : 'animate-subpage-in'
         }`}
       >
-        {/* 子页内同步呈现主题和谐顶部环境光，在外观页开关瞬间所见即所得 */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 z-0 transition-opacity duration-500"
-          style={{
-            opacity: ambientOn ? 1 : 0,
-            backgroundImage: `${subpageAmbient.topGlow}, ${subpageAmbient.bottomGlow}`,
-          }}
-        />
+        {/* 仅顶部 224px 轻量化天光，关闭时彻底不挂载 DOM（零全屏重绘与显存开销） */}
+        {ambientOn && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 left-0 right-0 h-56 z-0"
+            style={{ backgroundImage: subpageAmbient.topGlow }}
+          />
+        )}
         <div className="relative z-[1] flex-1 flex flex-col min-h-0">
         <PaneErrorBoundary label={displayEntry.id}>
           <Suspense fallback={<DelayedSubpageFallback />}>
