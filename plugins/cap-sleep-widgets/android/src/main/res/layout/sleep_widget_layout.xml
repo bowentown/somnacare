@@ -1,43 +1,91 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 睡眠小组件布局（第 126–127 轮）：RemoteViews 子集（Frame/Linear/TextView），
-     深色底 + 主题默认靛蓝，与 App 夜间视觉同语言 -->
+<!-- 2×1 睡眠速览小组件（v1.47.0 防裁切水平双栏 Bento 布局，RemoteViews 安全子集，零 Emoji） -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/widget_bg_midnight"
-    android:padding="14dp">
+    android:paddingStart="12dp"
+    android:paddingEnd="12dp"
+    android:paddingTop="8dp"
+    android:paddingBottom="8dp">
 
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_gravity="center_vertical"
-        android:orientation="vertical">
+        android:layout_height="match_parent"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
 
-        <TextView
-            android:id="@+id/widget_score"
+        <!-- 左栏：紧凑评分与标签（总高 ≤42dp，在任何 2×1 桌面格子绝不裁切） -->
+        <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="--"
-            android:textColor="#7C86FF"
-            android:textSize="34sp"
-            android:textStyle="bold" />
+            android:gravity="center_horizontal"
+            android:orientation="vertical"
+            android:minWidth="46dp">
 
-        <TextView
-            android:id="@+id/widget_score_label"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="昨晚评分"
-            android:textColor="#94A3B8"
-            android:textSize="11sp" />
+            <TextView
+                android:id="@+id/widget_score"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:text="--"
+                android:textColor="#818CF8"
+                android:textSize="28sp"
+                android:textStyle="bold" />
 
+            <TextView
+                android:id="@+id/widget_score_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:text="昨晚评分"
+                android:textColor="#94A3B8"
+                android:textSize="9sp" />
+        </LinearLayout>
+
+        <!-- 细竖分隔线（使用 TextView 确保 100% RemoteViews 兼容） -->
         <TextView
-            android:id="@+id/widget_sub"
-            android:layout_width="wrap_content"
+            android:layout_width="1dp"
+            android:layout_height="30dp"
+            android:layout_marginStart="9dp"
+            android:layout_marginEnd="9dp"
+            android:background="#26FFFFFF"
+            android:text="" />
+
+        <!-- 右栏：睡眠时长与起卧/连胜摘要 -->
+        <LinearLayout
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:text="今晚 23:30 入睡"
-            android:textColor="#64748B"
-            android:textSize="11sp" />
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/widget_duration"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:text="暂无记录"
+                android:textColor="#F8FAFC"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/widget_sub"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:text="目标 23:30"
+                android:textColor="#94A3B8"
+                android:textSize="10sp" />
+        </LinearLayout>
     </LinearLayout>
 </FrameLayout>

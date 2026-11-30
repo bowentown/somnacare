@@ -572,12 +572,17 @@ test('旅程41 桌面小组件矩阵：4 款预览、原生同步/固定请求�
   expect(synced.length).toBeGreaterThanOrEqual(1);
   expect(typeof synced[synced.length - 1].weekDots).toBe('string');
 
+  // v1.47.0 零 Emoji 与深度联动回归锁：页面不含旧丑 Emoji，大肥鱼真实头像在场，补录按钮直达手动补录弹窗
+  const regionText = await region.innerText();
+  expect(regionText).not.toMatch(/[🐋🐳🌙🫧👁]/u);
+  await expect(region.getByAltText('大肥鱼立绘')).toBeVisible();
+
   // 点击 4×2 节律卡的「添加到桌面」应把 kind='rhythm' 送入原生 requestPinWidget
   await region.getByRole('button', { name: '添加到桌面' }).nth(2).click();
   const pins = await page.evaluate(() => (window as any).__pinCalls);
   expect(pins).toContain('rhythm');
 
-  // 点击睡前快捷卡里的「🫧 睡前呼吸」应经 DeepLink 直达睡前仪式子页
+  // 点击睡前快捷卡里的「睡前呼吸」应经 DeepLink 直达睡前仪式子页
   await region.getByRole('button', { name: /睡前呼吸/ }).click();
   await expect(page.getByRole('region', { name: '睡前仪式' })).toBeVisible();
   expect(errors).toEqual([]);

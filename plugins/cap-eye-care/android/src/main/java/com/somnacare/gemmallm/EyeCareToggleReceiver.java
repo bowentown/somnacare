@@ -31,7 +31,13 @@ public class EyeCareToggleReceiver extends BroadcastReceiver {
             }
 
             if (!Settings.canDrawOverlays(app)) {
-                // 无悬浮窗权限时无法后台开启滤镜：静默忽略（避免崩溃）
+                // 无悬浮窗权限时拉起 App 直达护眼页引导授权，避免桌面点击毫无反馈
+                Intent launch = app.getPackageManager().getLaunchIntentForPackage(app.getPackageName());
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                    launch.putExtra("somnacare_deeplink", "eyecare");
+                    app.startActivity(launch);
+                }
                 return;
             }
 

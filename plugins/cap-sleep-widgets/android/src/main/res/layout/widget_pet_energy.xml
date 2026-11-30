@@ -1,70 +1,201 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 大肥鱼旅行能量小组件（2×2）：RemoteViews 子集（Frame/Linear/TextView/ProgressBar） -->
+<!-- 2×2 大肥鱼旅行能量小组件（v1.47.0 真实大肥鱼立绘 + 渐变能量轨 + 语录气泡 + 双入口联动，零 Emoji） -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_pet_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/widget_bg_midnight"
-    android:padding="14dp">
+    android:padding="12dp">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:orientation="vertical"
-        android:gravity="center_vertical">
+        android:orientation="vertical">
 
+        <!-- 顶栏：大肥鱼真实立绘 + 名称与能量百分比 -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:gravity="center_vertical">
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-            <TextView
-                android:id="@+id/widget_pet_title"
+            <ImageView
+                android:id="@+id/widget_pet_avatar"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:contentDescription="@null"
+                android:scaleType="fitCenter"
+                android:src="@drawable/widget_whale_idle" />
+
+            <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="🐋 大肥鱼"
-                android:textColor="#F1F5F9"
-                android:textSize="13sp"
-                android:textStyle="bold" />
+                android:orientation="vertical"
+                android:paddingStart="8dp">
 
-            <TextView
-                android:id="@+id/widget_pet_pct"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="0%"
-                android:textColor="#7C86FF"
-                android:textSize="13sp"
-                android:textStyle="bold" />
+                <TextView
+                    android:id="@+id/widget_pet_title"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:text="大肥鱼"
+                    android:textColor="#F8FAFC"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:gravity="bottom"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/widget_pet_pct"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="0%"
+                        android:textColor="#818CF8"
+                        android:textSize="18sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/widget_pet_sublabel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="4dp"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="能量"
+                        android:textColor="#94A3B8"
+                        android:textSize="9sp" />
+                </LinearLayout>
+            </LinearLayout>
         </LinearLayout>
 
-        <ProgressBar
-            android:id="@+id/widget_pet_progress"
-            style="?android:attr/progressBarStyleHorizontal"
+        <!-- 定制圆角渐变能量轨（冷色/暖琥珀自动匹配，彻底告别丑陋系统默认条） -->
+        <FrameLayout
             android:layout_width="match_parent"
-            android:layout_height="8dp"
-            android:layout_marginTop="8dp"
-            android:max="100"
-            android:progress="0" />
+            android:layout_height="6dp"
+            android:layout_marginTop="8dp">
 
-        <TextView
-            android:id="@+id/widget_pet_mood"
+            <ProgressBar
+                android:id="@+id/widget_pet_progress"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:max="100"
+                android:progress="0"
+                android:progressDrawable="@drawable/widget_progress_cool" />
+
+            <ProgressBar
+                android:id="@+id/widget_pet_progress_warm"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:max="100"
+                android:progress="0"
+                android:progressDrawable="@drawable/widget_progress_warm"
+                android:visibility="gone" />
+        </FrameLayout>
+
+        <!-- 中段：柔和圆角语录卡片，填满视觉重心不空洞 -->
+        <LinearLayout
+            android:id="@+id/widget_pet_bubble"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/widget_surface_midnight"
+            android:gravity="center_vertical"
+            android:orientation="vertical"
+            android:paddingStart="9dp"
+            android:paddingEnd="9dp"
+            android:paddingTop="5dp"
+            android:paddingBottom="5dp">
+
+            <TextView
+                android:id="@+id/widget_pet_mood"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:lineSpacingExtra="1dp"
+                android:maxLines="2"
+                android:text="好好睡觉就能攒梦境能量去旅行啦"
+                android:textColor="#CBD5E1"
+                android:textSize="10sp" />
+        </LinearLayout>
+
+        <!-- 底层双入口联动：旅行图鉴 + 朋友圈 -->
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:maxLines="3"
-            android:text="好好睡觉就能攒梦境能量去旅行啦"
-            android:textColor="#94A3B8"
-            android:textSize="11sp" />
+            android:layout_marginTop="7dp"
+            android:orientation="horizontal">
 
-        <TextView
-            android:id="@+id/widget_pet_hint"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="点击查看旅行图鉴 →"
-            android:textColor="#64748B"
-            android:textSize="10sp" />
+            <LinearLayout
+                android:id="@+id/widget_pet_btn_codex"
+                android:layout_width="0dp"
+                android:layout_height="26dp"
+                android:layout_weight="1"
+                android:layout_marginEnd="3.5dp"
+                android:background="@drawable/widget_surface_midnight"
+                android:gravity="center"
+                android:orientation="horizontal">
+
+                <ImageView
+                    android:id="@+id/widget_icon_codex"
+                    android:layout_width="12dp"
+                    android:layout_height="12dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_widget_codex" />
+
+                <TextView
+                    android:id="@+id/widget_pet_hint"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:text="图鉴"
+                    android:textColor="#E2E8F0"
+                    android:textSize="10sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/widget_pet_btn_moments"
+                android:layout_width="0dp"
+                android:layout_height="26dp"
+                android:layout_weight="1"
+                android:layout_marginStart="3.5dp"
+                android:background="@drawable/widget_surface_midnight"
+                android:gravity="center"
+                android:orientation="horizontal">
+
+                <ImageView
+                    android:id="@+id/widget_icon_moments"
+                    android:layout_width="12dp"
+                    android:layout_height="12dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_widget_moments" />
+
+                <TextView
+                    android:id="@+id/widget_pet_moments_label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:text="朋友圈"
+                    android:textColor="#E2E8F0"
+                    android:textSize="10sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+        </LinearLayout>
     </LinearLayout>
 </FrameLayout>

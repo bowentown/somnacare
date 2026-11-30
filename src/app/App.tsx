@@ -64,6 +64,8 @@ export const App: React.FC = () => {
   const chatTyping = useUIStore((s) => s.chatTyping);
   const bedtimeReminder = useUIStore((s) => s.bedtimeReminder);
   const hasSubpage = useUIStore((s) => s.subpageStack.length > 0);
+  const activeSleepOpen = useUIStore((s) => s.activeSleepOpen);
+  const sleepStartSignal = useUIStore((s) => s.sleepStartSignal);
 
   const [firstFrameReady, setFirstFrameReady] = useState(false);
   const [ambientHour, setAmbientHour] = useState(() => new Date().getHours());
@@ -173,7 +175,11 @@ export const App: React.FC = () => {
       aiCfg?.systemPersona,
     ],
   );
-  useEffect(() => syncWidgetsDebounced(records, userProfile), [records, userProfile]);
+  useEffect(
+    () => syncWidgetsDebounced(records, userProfile),
+    // 当睡眠监测开启/结束或开始信号变化时同步刷新桌面小组件实时监测态
+    [records, userProfile, activeSleepOpen, sleepStartSignal],
+  );
   useEffect(() => { void syncRecallNotify(records); }, [records]);
 
   // 原生端先完成首次双向状态对齐再派发 applyEyeCare，防止冷启动覆盖外部磁贴关闭态或极暗夜读

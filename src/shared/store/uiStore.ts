@@ -182,6 +182,10 @@ export function handleDeepLink(rawRoute: string): boolean {
       setActiveTab('today');
       openActiveSleepModal();
       return true;
+    case 'sleep/log':
+      setActiveTab('today');
+      openManualLogModal();
+      return true;
     case 'trends':
       setActiveTab('trends');
       return true;

@@ -20,12 +20,15 @@ export interface WidgetSnapshot {
   themeId: WidgetThemeId;
   lastScore: number | null;
   lastDurationMin: number | null;
+  lastBedtime: string;
+  lastWakeTime: string;
   streakNights: number;
   sleepDebtMin: number;
   sriScore: number | null;
   weekDots: WeekDotItem[];
   targetBedtime: string;
   eyeCareEnabled: boolean;
+  isMonitoring: boolean;
   petMood: string;
   petEnergyPct: number;
 }
@@ -34,12 +37,16 @@ export interface NativeWidgetPayload {
   themeId: WidgetThemeId;
   lastScore: number;
   lastDurationMin: number;
+  lastBedtime: string;
+  lastWakeTime: string;
   streakNights: number;
   sleepDebtMin: number;
   sriScore: number;
   weekDots: string;
+  weekLabels: string;
   targetBedtime: string;
   eyeCareEnabled: boolean;
+  isMonitoring: boolean;
   petMood: string;
   petEnergyPct: number;
 }
@@ -51,13 +58,15 @@ function pickPetMood(
   streakNights: number,
   energyPct: number,
   targetBedtime: string,
+  isMonitoring: boolean,
 ): string {
-  if (energyPct >= 90) return '梦境能量快满啦，随时准备出发旅行！';
-  if (streakNights >= 7) return `连续达标 ${streakNights} 晚，本鱼为你骄傲～`;
-  if (lastScore !== null && lastScore >= 85) return '昨晚睡得真香，今天精力满满！';
-  if (lastScore !== null && lastScore < 65) return `昨晚有点累，今晚 ${targetBedtime} 早点休息吧`;
-  if (lastScore !== null) return `今晚记得 ${targetBedtime} 准时放手机哦`;
-  return '记下第一晚睡眠，帮大肥鱼攒旅行能量吧';
+  if (isMonitoring) return '正在床头陪你安睡，醒来轻触即可结算';
+  if (energyPct >= 90) return '梦境能量快满啦，随时准备出发旅行';
+  if (streakNights >= 7) return `连续达标 ${streakNights} 晚，节律很稳`;
+  if (lastScore !== null && lastScore >= 85) return '昨晚睡得真香，今天精力满满';
+  if (lastScore !== null && lastScore < 65) return `昨晚有点累，今晚 ${targetBedtime} 早点休息`;
+  if (lastScore !== null) return `今晚记得 ${targetBedtime} 准时放下手机`;
+  return '记下第一晚睡眠，帮大肥鱼攒旅行能量';
 }
 
 /**
@@ -69,6 +78,7 @@ export function buildWidgetSnapshot(
   profile: UserProfile,
   travel: Pick<UserTravelState, 'currentEnergy' | 'targetEnergy'>,
   now: Date = new Date(),
+  isMonitoring = false,
 ): WidgetSnapshot {
   const nights = nightsOnly(records);
   const latest = nights[0] ?? null;
@@ -110,13 +120,16 @@ export function buildWidgetSnapshot(
     themeId: profile.themeColor || 'midnight',
     lastScore: latest ? latest.sleepScore : null,
     lastDurationMin: latest ? latest.durationMinutes : null,
+    lastBedtime: latest ? latest.bedtime : '',
+    lastWakeTime: latest ? latest.wakeTime : '',
     streakNights: weekReport.streak,
     sleepDebtMin,
     sriScore: sri ? sri.sri : null,
     weekDots,
     targetBedtime,
     eyeCareEnabled: !!profile.eyeCare?.enabled,
-    petMood: pickPetMood(latest ? latest.sleepScore : null, weekReport.streak, petEnergyPct, targetBedtime),
+    isMonitoring,
+    petMood: pickPetMood(latest ? latest.sleepScore : null, weekReport.streak, petEnergyPct, targetBedtime, isMonitoring),
     petEnergyPct,
   };
 }
@@ -127,12 +140,16 @@ export function toNativeWidgetPayload(snapshot: WidgetSnapshot): NativeWidgetPay
     themeId: snapshot.themeId,
     lastScore: snapshot.lastScore ?? -1,
     lastDurationMin: snapshot.lastDurationMin ?? -1,
+    lastBedtime: snapshot.lastBedtime,
+    lastWakeTime: snapshot.lastWakeTime,
     streakNights: snapshot.streakNights,
     sleepDebtMin: snapshot.sleepDebtMin,
     sriScore: snapshot.sriScore ?? -1,
     weekDots: snapshot.weekDots.map((d) => d.status).join(','),
+    weekLabels: snapshot.weekDots.map((d) => d.label).join(','),
     targetBedtime: snapshot.targetBedtime,
     eyeCareEnabled: snapshot.eyeCareEnabled,
+    isMonitoring: snapshot.isMonitoring,
     petMood: snapshot.petMood,
     petEnergyPct: snapshot.petEnergyPct,
   };

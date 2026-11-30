@@ -1,13 +1,24 @@
 import type { SleepRecord, UserProfile } from '../../shared/types/sleep';
 import { nativePlugin } from '../../shared/native/nativeBridge';
 import { loadTravelState } from '../pet/services/travelService';
+import { hasRecoverableActiveSleepSession } from '../sleep/utils/activeSleepSession';
 import { buildWidgetSnapshot, toNativeWidgetPayload, type WidgetKind } from './widgetSnapshot';
 
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
 let lastPayloadHash = '';
 
+function detectLiveMonitoring(): boolean {
+  try {
+    if (hasRecoverableActiveSleepSession()) return true;
+    if (typeof localStorage !== 'undefined' && localStorage.getItem('somnacare_bedtime_start')) return true;
+  } catch {
+    /* ignore */
+  }
+  return false;
+}
+
 /**
- * 300ms 防抖推送桌面小组件快照（与桌宠通道彻底解耦）。
+ * 300ms 防抖推送桌面小组件快照（与桌宠通道彻底解耦，并实时感知睡眠监测状态）。
  * 仅在原生容器下调用 SleepWidgets.syncSnapshot；内容无变化时跳过桥调用。
  */
 export function syncWidgetsDebounced(records: SleepRecord[], profile: UserProfile): () => void {
@@ -19,7 +30,7 @@ export function syncWidgetsDebounced(records: SleepRecord[], profile: UserProfil
     syncTimer = null;
     try {
       const travel = loadTravelState();
-      const snapshot = buildWidgetSnapshot(records, profile, travel);
+      const snapshot = buildWidgetSnapshot(records, profile, travel, new Date(), detectLiveMonitoring());
       const payload = toNativeWidgetPayload(snapshot);
       const hash = JSON.stringify(payload);
       if (hash === lastPayloadHash) return;

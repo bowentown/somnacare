@@ -69,13 +69,28 @@ describe('WidgetSnapshot 桌面小组件统一快照计算', () => {
     const snap = buildWidgetSnapshot(records, profile, { currentEnergy: 150, targetEnergy: 200 }, now);
     expect(snap.lastScore).toBe(90);
     expect(snap.lastDurationMin).toBe(480);
+    expect(snap.lastBedtime).toBe('23:15');
+    expect(snap.lastWakeTime).toBe('07:15');
+    expect(snap.isMonitoring).toBe(false);
     expect(snap.streakNights).toBe(2);
     expect(snap.sleepDebtMin).toBe(210); // 30 + 60 + 120
     expect(snap.sriScore).not.toBeNull();
     expect(snap.weekDots.map((d) => d.status)).toEqual(['G', 'N', 'G', 'R', 'Y', 'G', 'G']);
     expect(snap.weekDots[6].label).toBe('昨');
     expect(snap.petEnergyPct).toBe(75);
-    expect(toNativeWidgetPayload(snap).weekDots).toBe('G,N,G,R,Y,G,G');
+
+    const payload = toNativeWidgetPayload(snap);
+    expect(payload.weekDots).toBe('G,N,G,R,Y,G,G');
+    expect(payload.weekLabels.split(',')).toHaveLength(7);
+    expect(payload.weekLabels.endsWith(',昨')).toBe(true);
+    expect(payload.lastBedtime).toBe('23:15');
+    expect(payload.lastWakeTime).toBe('07:15');
+
+    // 监测中状态透传并更新大肥鱼语录
+    const mon = buildWidgetSnapshot(records, profile, { currentEnergy: 150, targetEnergy: 200 }, now, true);
+    expect(mon.isMonitoring).toBe(true);
+    expect(mon.petMood).toContain('陪你安睡');
+    expect(toNativeWidgetPayload(mon).isMonitoring).toBe(true);
   });
 
   it('大肥鱼旅行能量百分比严格钳制在 0–100', () => {
