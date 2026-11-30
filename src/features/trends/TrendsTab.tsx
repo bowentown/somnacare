@@ -1,21 +1,21 @@
 import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
-import { CalendarDays, ChevronRight, History, Smartphone, Stethoscope } from 'lucide-react';
+import { CalendarDays, History, Smartphone, Stethoscope } from 'lucide-react';
 import { getCurrentTheme, updateProfile, useProfileStore } from '../../shared/store/profileStore';
 import { useSleepStore } from '../sleep/store/sleepStore';
 import { pushSubpage } from '../../shared/store/uiStore';
 import { tapTick } from '../../shared/utils/haptics';
 import { napsOnly, nightsOnly } from '../sleep/utils/recordFilter';
 import { isNativePlatform } from '../sleep/utils/nativeAlarmScheduler';
+import { GroupedList, GroupedRow, PageHeader } from '../../shared/ui';
 import { ShareCardModal } from './ShareCardModal';
 import { ClinicalSummaryModal } from './ClinicalSummaryModal';
 import { TrendsChartsSection } from './TrendsChartsSection';
 import { TrendsSummarySection } from './TrendsSummarySection';
 
 /**
- * 趋势主屏（极简偏好式结构）：
- * 主屏只留「近 7 晚核心图表 + 精简近期小结」，
- * 将「历史记录 / 睡眠日历 / 手机使用对照 / 就诊摘要」收进清爽二级目录行。
+ * 趋势主屏（Oura / Linear 精密数据布局）：
+ * Editorial 大标题 + 近 7 晚核心图表 + 近期睡眠小结（大均分与 2×2 Bento 指标格）+ 无框分组目录。
  */
 const TrendsTabInner: React.FC = () => {
   const records = useSleepStore((s) => s.records);
@@ -32,7 +32,12 @@ const TrendsTabInner: React.FC = () => {
   const napCount = napsOnly(records).length;
 
   return (
-    <div className={`space-y-3.5 pb-28 ${theme.textPrimary}`}>
+    <div className={`space-y-4 pb-28 ${theme.textPrimary}`}>
+      <PageHeader
+        eyebrow={nightCount > 0 ? `已记录 ${nightCount} 晚夜睡` : '睡眠与节律洞察'}
+        title="趋势"
+      />
+
       <TrendsChartsSection
         records={records}
         theme={theme}
@@ -53,105 +58,60 @@ const TrendsTabInner: React.FC = () => {
         onOpenShare={() => setShowShare(true)}
       />
 
-      {/* 偏好式清爽二级目录：收起低频明细与工具 */}
-      <div className={`${theme.cardBg} rounded-3xl border ${theme.cardBorder} shadow-xl divide-y divide-slate-700/50 overflow-hidden`}>
-        <button
-          type="button"
+      {/* 无框分组目录：苹果级文案减法，仅留标题与右侧实时状态 */}
+      <GroupedList theme={theme} label="明细与报告">
+        <GroupedRow
+          theme={theme}
+          icon={<History className="w-4 h-4" />}
+          title="历史记录"
+          value={`${nightCount} 夜${napCount > 0 ? ` · ${napCount} 小睡` : ''}`}
           onClick={() => pushSubpage('trends/history')}
-          className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] active:bg-white/[0.06] pressable-row cursor-pointer"
-        >
-          <div className="flex items-center gap-3 min-w-0 flex-1">
-            <div className={`w-9 h-9 rounded-2xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
-              <History className="w-4 h-4" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <h3 className="text-sm font-black text-white">历史记录</h3>
-              <p className="text-[10px] text-slate-400 truncate mt-0.5">全部睡眠记录浏览、编辑与删除</p>
-            </div>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <span className="text-[10px] font-bold text-slate-400">
-              {nightCount} 夜{napCount > 0 ? ` · ${napCount} 小睡` : ''}
-            </span>
-            <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
-          </div>
-        </button>
-
-        <button
-          type="button"
+        />
+        <GroupedRow
+          theme={theme}
+          icon={<CalendarDays className="w-4 h-4" />}
+          title="睡眠日历"
+          value="月视图"
           onClick={() => pushSubpage('trends/calendar')}
-          className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] active:bg-white/[0.06] pressable-row cursor-pointer"
-        >
-          <div className="flex items-center gap-3 min-w-0 flex-1">
-            <div className={`w-9 h-9 rounded-2xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
-              <CalendarDays className="w-4 h-4" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <h3 className="text-sm font-black text-white">睡眠日历</h3>
-              <p className="text-[10px] text-slate-400 truncate mt-0.5">按月点选回看当夜效率与枕边声事件</p>
-            </div>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <span className="text-[10px] font-bold text-slate-400">月视图</span>
-            <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
-          </div>
-        </button>
-
+        />
         {native && (
-          <button
-            type="button"
+          <GroupedRow
+            theme={theme}
+            icon={<Smartphone className="w-4 h-4" />}
+            title="手机使用对照"
+            value="仅存本机"
             onClick={() => pushSubpage('trends/usage')}
-            className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] active:bg-white/[0.06] pressable-row cursor-pointer"
-          >
-            <div className="flex items-center gap-3 min-w-0 flex-1">
-              <div className={`w-9 h-9 rounded-2xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
-                <Smartphone className="w-4 h-4" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-black text-white">手机使用对照</h3>
-                <p className="text-[10px] text-slate-400 truncate mt-0.5">昨晚真正放下与晨起拿起时刻对照</p>
-              </div>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <span className="text-[10px] font-bold text-slate-400">仅存本机</span>
-              <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
-            </div>
-          </button>
+          />
         )}
-
-        {records.length > 0 && (
-          <button
-            type="button"
-            aria-label="生成就诊摘要"
-            onClick={() => {
-              tapTick();
-              setShowClinical(true);
-            }}
-            className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] active:bg-white/[0.06] transition-colors cursor-pointer"
-          >
-            <div className="flex items-center gap-3 min-w-0 flex-1">
-              <div className={`w-9 h-9 rounded-2xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
-                <Stethoscope className="w-4 h-4" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-black text-white">生成就诊摘要</h3>
-                <p className="text-[10px] text-slate-400 truncate mt-0.5">导出客观睡眠统计长图供门诊沟通参考</p>
-              </div>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <span className="text-[10px] font-bold text-slate-400">预览与下载</span>
-              <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
-            </div>
-          </button>
-        )}
-      </div>
+        <GroupedRow
+          theme={theme}
+          icon={<Stethoscope className="w-4 h-4" />}
+          title="就诊摘要"
+          value="导出图片"
+          ariaLabel="生成就诊摘要"
+          onClick={() => {
+            tapTick();
+            setShowClinical(true);
+          }}
+        />
+      </GroupedList>
 
       {createPortal(
-        <ShareCardModal open={showShare} onClose={() => setShowShare(false)} records={records} theme={theme} />,
+        <ShareCardModal
+          open={showShare}
+          onClose={() => setShowShare(false)}
+          records={records}
+          theme={theme}
+        />,
         document.body,
       )}
       {createPortal(
-        <ClinicalSummaryModal open={showClinical} onClose={() => setShowClinical(false)} records={records} theme={theme} />,
+        <ClinicalSummaryModal
+          open={showClinical}
+          onClose={() => setShowClinical(false)}
+          records={records}
+          theme={theme}
+        />,
         document.body,
       )}
     </div>

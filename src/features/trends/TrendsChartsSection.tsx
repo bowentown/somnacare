@@ -246,16 +246,16 @@ export const TrendsChartsSection: React.FC<TrendsChartsSectionProps> = React.mem
       : null;
 
   return (
-    <div className={`${theme.cardBg} rounded-3xl p-4 border ${theme.cardBorder} space-y-3`}>
-      <div className={`flex items-center justify-between gap-2 pb-2 border-b ${innerBorder}`}>
-        <span className="text-xs font-bold text-white shrink-0">趋势与结构</span>
+    <div className={`${theme.cardBg} rounded-[26px] p-4 border ${theme.cardBorder} surface-specular space-y-3`}>
+      <div className={`flex items-center justify-between gap-2 pb-2.5 border-b ${innerBorder}`}>
+        <span className="text-[13px] font-semibold text-white shrink-0">趋势与结构</span>
 
-        <div className={`flex ${innerBg} p-0.5 rounded-xl border ${innerBorder} text-[10px]`}>
+        <div className={`flex ${innerBg} p-0.5 rounded-full border ${innerBorder} text-[11px]`}>
           <button
             type="button"
             onClick={() => setViewMode('quality')}
-            className={`px-2 py-1.5 rounded-lg font-bold whitespace-nowrap transition-transform transition-colors cursor-pointer ${
-              viewMode === 'quality' ? `${accentBg} ${accentFg} shadow` : `${textMuted} hover:text-white`
+            className={`px-2.5 py-1 rounded-full font-medium whitespace-nowrap transition-transform transition-colors cursor-pointer ${
+              viewMode === 'quality' ? `${accentBg} ${accentFg}` : `${textMuted} hover:text-white`
             }`}
           >
             得分曲线
@@ -263,8 +263,8 @@ export const TrendsChartsSection: React.FC<TrendsChartsSectionProps> = React.mem
           <button
             type="button"
             onClick={() => setViewMode('circadian')}
-            className={`px-2 py-1.5 rounded-lg font-bold whitespace-nowrap transition-transform transition-colors cursor-pointer ${
-              viewMode === 'circadian' ? `${accentBg} ${accentFg} shadow` : `${textMuted} hover:text-white`
+            className={`px-2.5 py-1 rounded-full font-medium whitespace-nowrap transition-transform transition-colors cursor-pointer ${
+              viewMode === 'circadian' ? `${accentBg} ${accentFg}` : `${textMuted} hover:text-white`
             }`}
           >
             起卧时段
@@ -273,8 +273,8 @@ export const TrendsChartsSection: React.FC<TrendsChartsSectionProps> = React.mem
             type="button"
             onClick={() => setViewMode('stages')}
             aria-label="睡眠分期比例（模型估算，非测量）"
-            className={`px-2 py-1.5 rounded-lg font-bold whitespace-nowrap transition-transform transition-colors cursor-pointer ${
-              viewMode === 'stages' ? `${accentBg} ${accentFg} shadow` : `${textMuted} hover:text-white`
+            className={`px-2.5 py-1 rounded-full font-medium whitespace-nowrap transition-transform transition-colors cursor-pointer ${
+              viewMode === 'stages' ? `${accentBg} ${accentFg}` : `${textMuted} hover:text-white`
             }`}
           >
             分期估算

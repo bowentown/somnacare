@@ -294,22 +294,26 @@ export const CoachClinicalCard: React.FC<CoachClinicalCardProps> = React.memo(fu
 
   return (
     <div className="space-y-2.5">
-      {/* 1. 紧凑双列顶栏：大肥鱼的朋友圈 + 睡眠医学完整评估 */}
+      {/* 1. 紧凑双列 Bento 顶栏：大肥鱼的朋友圈 + 睡眠医学完整评估 */}
       <div className="grid grid-cols-2 gap-2.5">
         <button
           type="button"
           onClick={onOpenMoments}
-          className={`${theme.cardBg} rounded-3xl px-3.5 py-3 border ${theme.cardBorder} text-left cursor-pointer active:scale-[0.98] transition-transform shadow-md flex items-center gap-2.5`}
+          className={`${theme.cardBg} rounded-[22px] px-3.5 py-3 border ${theme.cardBorder} surface-specular text-left cursor-pointer active:scale-[0.98] transition-transform flex items-center gap-2.5 hover:border-white/15`}
         >
-          <div className="w-9 h-9 shrink-0 rounded-2xl bg-gradient-to-br from-sky-400 to-blue-600 flex items-center justify-center text-lg">
-            🐋
+          <div className="w-9 h-9 shrink-0 rounded-xl overflow-hidden bg-slate-900 border border-white/10 flex items-center justify-center">
+            <img
+              src={`${import.meta.env.BASE_URL || '/'}whale-selfie.png`}
+              alt=""
+              className="w-full h-full object-cover"
+            />
           </div>
           <div className="min-w-0 flex-1">
-            <h3 className="text-xs font-black text-white flex items-center gap-1 truncate">
+            <h3 className="text-[12px] font-semibold text-white flex items-center gap-1 truncate">
               大肥鱼的朋友圈
               <Camera className={`w-3 h-3 ${theme.accentText} shrink-0`} />
             </h3>
-            <p className="text-[10px] text-slate-400 truncate mt-0.5">每日动态与毒舌点评</p>
+            <p className="text-[10px] text-slate-400 truncate mt-0.5">每日动态与点评</p>
           </div>
         </button>
 
@@ -317,17 +321,17 @@ export const CoachClinicalCard: React.FC<CoachClinicalCardProps> = React.memo(fu
           type="button"
           onClick={() => setShowAssessment((v) => !v)}
           aria-expanded={showAssessment}
-          className={`${theme.cardBg} rounded-3xl px-3.5 py-3 border ${
+          className={`${theme.cardBg} rounded-[22px] px-3.5 py-3 border ${
             showAssessment ? theme.accentBorder : theme.cardBorder
-          } text-left cursor-pointer active:scale-[0.98] transition-transform transition-colors shadow-md flex items-center justify-between gap-2`}
+          } surface-specular text-left cursor-pointer active:scale-[0.98] transition-transform transition-colors flex items-center justify-between gap-2 hover:border-white/15`}
         >
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className={`w-9 h-9 shrink-0 rounded-2xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder}`}>
+            <div className={`w-9 h-9 shrink-0 rounded-xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardInnerBorder}`}>
               <Stethoscope className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-xs font-black text-white truncate">睡眠医学完整评估</h3>
-              <p className="text-[10px] text-slate-400 truncate mt-0.5">时型 · 五维临床指标</p>
+              <h3 className="text-[12px] font-semibold text-white truncate">睡眠医学完整评估</h3>
+              <p className="text-[10px] text-slate-400 truncate mt-0.5">五维临床指标</p>
             </div>
           </div>
           <ChevronDown className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform ${showAssessment ? 'rotate-180' : ''}`} />

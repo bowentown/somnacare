@@ -19,6 +19,7 @@ import { dispatchCoachChat } from './utils/coachChatService';
 import { CoachClinicalCard } from './CoachClinicalCard';
 import { CoachChatPanel } from './CoachChatPanel';
 import { CoachSessionDrawer } from './CoachSessionDrawer';
+import { PageHeader } from '../../shared/ui';
 
 // 朋友圈带 47KB 明信片文案库，独立懒加载不入首包
 const MomentsOverlay = lazy(() =>
@@ -271,7 +272,12 @@ const CoachTabInner: React.FC = () => {
   };
 
   return (
-    <div className={`space-y-3 pb-28 ${theme.textPrimary}`}>
+    <div className={`space-y-3.5 pb-28 ${theme.textPrimary}`}>
+      <PageHeader
+        eyebrow={activeProviderName}
+        title="AI 顾问"
+      />
+
       <CoachClinicalCard
         records={records}
         userProfile={userProfile}

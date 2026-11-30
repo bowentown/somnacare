@@ -1,12 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   BedDouble,
   BookOpen,
   CameraOff,
   Check,
   CheckCircle2,
-  ChevronRight,
   Clock,
   Eye,
   Gamepad2,
@@ -17,7 +15,6 @@ import { EyeCareConfig, DEFAULT_EYE_CARE } from '../../shared/types/sleep';
 import { getCurrentTheme, profileStore, updateProfile, useProfileStore } from '../../shared/store/profileStore';
 import { pushSubpage, showToast, useUIStore } from '../../shared/store/uiStore';
 import { useMinuteTick } from '../../shared/hooks/useMinuteTick';
-import { useModalA11y } from '../../shared/utils/modalA11y';
 import {
   isEyeCareNative,
   eyeCarePermissionGranted,
@@ -31,7 +28,7 @@ import {
   type EyeCareNativeStatus,
 } from './utils/eyeCare';
 import { subscribeAppResume } from '../../shared/utils/appResume';
-import { Switch } from '../../shared/ui';
+import { BottomSheet, GroupedList, GroupedRow, PageHeader, Switch } from '../../shared/ui';
 import { hapticStep, tapTick } from '../../shared/utils/haptics';
 import { playGentleTap, playWheelDetent } from '../../shared/utils/monumentAudio';
 
@@ -102,7 +99,6 @@ const EyeCareTabInner: React.FC = () => {
   const now = useMinuteTick();
   const [hue, setHue] = useState<number>(() => hexToHue(cfg.warmColor));
   const [pickerOpen, setPickerOpen] = useState(false);
-  const pickerA11y = useModalA11y(pickerOpen, () => setPickerOpen(false), '护眼滤镜颜色选择');
 
   // 函数式更新基于最新 profileStore，避免快速拖滑杆或切预设时旧闭包覆写刚改的字段
   const patch = useCallback(
@@ -200,20 +196,27 @@ const EyeCareTabInner: React.FC = () => {
     .join(' · ');
 
   return (
-    <div className={`space-y-3.5 pb-28 ${theme.textPrimary}`}>
-      {/* 1. 总开关 + 状态 */}
-      <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-3`}>
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-2xl bg-orange-500/20 text-orange-300 flex items-center justify-center border border-orange-400">
-              <Eye className="w-5 h-5" />
+    <div className={`space-y-4 pb-28 ${theme.textPrimary}`}>
+      <PageHeader
+        eyebrow={active ? `${statusLine} · 滤镜已生效` : statusLine}
+        title="护眼"
+      />
+
+      {/* 1. 精密主控台：总开关 + 光谱预览 + 场景预设 + 粗轨胶囊滑条 */}
+      <div className={`${theme.cardBg} rounded-[26px] p-5 border ${theme.cardBorder} surface-specular space-y-4`}>
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-orange-500/15 text-orange-300 flex items-center justify-center border border-orange-400/25 shrink-0">
+              <Eye className="w-4 h-4" />
             </div>
-            <div>
-              <h3 className="text-sm font-black text-white">护眼滤镜</h3>
-              <p className="text-[10px] text-slate-400 flex items-center gap-1" aria-live="polite">
-                {active ? <CheckCircle2 className="w-3 h-3 text-emerald-400" /> : null}
-                {statusLine}
-                {cfg.enabled && cfg.scheduleEnabled ? ` · 定时 ${cfg.start}–${cfg.end}` : ''}
+            <div className="min-w-0">
+              <h3 className="text-[14px] font-semibold text-white">护眼滤镜</h3>
+              <p className="text-[11px] text-slate-400 flex items-center gap-1 truncate" aria-live="polite">
+                {active ? <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" /> : null}
+                <span>
+                  {statusLine}
+                  {cfg.enabled && cfg.scheduleEnabled ? ` · ${cfg.start}–${cfg.end}` : ''}
+                </span>
               </p>
             </div>
           </div>
@@ -227,8 +230,8 @@ const EyeCareTabInner: React.FC = () => {
 
         {cfg.enabled && (
           <div
-            className="h-2 rounded-full border border-white/5"
-            style={{ background: `linear-gradient(90deg, #0b1026, ${styles.warm})` }}
+            className="h-1.5 rounded-full border border-white/[0.06]"
+            style={{ background: `linear-gradient(90deg, rgba(255,255,255,0.06), ${styles.warm})` }}
             aria-hidden
           />
         )}
@@ -240,20 +243,12 @@ const EyeCareTabInner: React.FC = () => {
               void eyeCareOpenPermissionSettings();
               onToast('授权后返回本页，再次打开护眼开关即可');
             }}
-            className="w-full py-2.5 rounded-xl bg-orange-500/20 border border-orange-400 text-orange-200 text-xs font-bold cursor-pointer active:scale-[0.98] transition-transform"
+            className="w-full py-2.5 rounded-xl bg-orange-500/15 border border-orange-400/40 text-orange-200 text-xs font-medium cursor-pointer active:scale-[0.98] transition-transform"
           >
-            需要悬浮窗权限 · 前往系统设置授权
+            需要悬浮窗权限 · 前往授权
           </button>
         )}
-        <p className="text-[10px] text-slate-400">
-          {native
-            ? '下拉控制中心可添加「护眼滤镜」与「极暗夜读」快捷磁贴一键秒切'
-            : '网页预览仅应用内生效；安装 APK 后支持全系统滤镜与控制中心磁贴'}
-        </p>
-      </div>
 
-      {/* 2. 场景预设（融合自定义） + 双滑杆主控卡 */}
-      <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-4`}>
         <div className="grid grid-cols-5 gap-2">
           {SCENES.map((s, idx) => {
             const Icon = s.icon;
@@ -268,49 +263,45 @@ const EyeCareTabInner: React.FC = () => {
                   patch({ preset: s.id, warmColor: s.color, warmStrength: s.strength, dimStrength: s.dim });
                   setHue(hexToHue(s.color));
                 }}
-                className={`flex flex-col items-center gap-1 rounded-2xl py-2.5 px-1 border transition-transform transition-colors cursor-pointer active:scale-95 ${
+                className={`flex flex-col items-center gap-1.5 rounded-2xl py-2.5 px-1 border transition-transform transition-colors cursor-pointer active:scale-95 ${
                   selected
-                    ? 'border-orange-400/80 bg-orange-500/10 shadow-lg shadow-orange-900/20'
-                    : `${theme.cardInnerBg} ${theme.cardInnerBorder} hover:border-white/20`
+                    ? 'border-orange-400/60 bg-orange-500/10'
+                    : `${theme.cardInnerBg} ${theme.cardInnerBorder} hover:border-white/15`
                 }`}
               >
                 <div
-                  className="w-9 h-9 rounded-2xl flex items-center justify-center border border-white/10"
+                  className="w-8 h-8 rounded-xl flex items-center justify-center border border-white/10"
                   style={{ background: `linear-gradient(135deg, ${s.color}, ${s.color}55)` }}
                 >
-                  <Icon className="w-4 h-4 text-white/90" />
+                  <Icon className="w-4 h-4 text-white/95" />
                 </div>
-                <span className={`text-[11px] font-bold ${selected ? 'text-orange-200' : 'text-white'}`}>{s.name}</span>
-                <span className="text-[9px] text-slate-400 leading-none">{s.desc}</span>
+                <span className={`text-[11px] font-medium ${selected ? 'text-orange-200' : 'text-white'}`}>{s.name}</span>
               </button>
             );
           })}
 
-          {/* 第 5 格：自定义颜色 */}
           <button
             type="button"
             onClick={() => patch({ preset: 'custom' })}
-            className={`flex flex-col items-center gap-1 rounded-2xl py-2.5 px-1 border transition-transform transition-colors cursor-pointer active:scale-95 ${
+            className={`flex flex-col items-center gap-1.5 rounded-2xl py-2.5 px-1 border transition-transform transition-colors cursor-pointer active:scale-95 ${
               cfg.preset === 'custom'
-                ? 'border-orange-400/80 bg-orange-500/10 shadow-lg shadow-orange-900/20'
-                : `${theme.cardInnerBg} ${theme.cardInnerBorder} hover:border-white/20`
+                ? 'border-orange-400/60 bg-orange-500/10'
+                : `${theme.cardInnerBg} ${theme.cardInnerBorder} hover:border-white/15`
             }`}
           >
             <div
-              className="w-9 h-9 rounded-2xl flex items-center justify-center border border-white/15"
+              className="w-8 h-8 rounded-xl flex items-center justify-center border border-white/15"
               style={{ background: `linear-gradient(135deg, ${cfg.warmColor}, ${cfg.warmColor}66)` }}
               aria-label={`当前颜色 ${cfg.warmColor}`}
             >
-              <Pipette className="w-4 h-4 text-white/90" />
+              <Pipette className="w-4 h-4 text-white/95" />
             </div>
-            <span className={`text-[11px] font-bold ${cfg.preset === 'custom' ? 'text-orange-200' : 'text-white'}`}>
+            <span className={`text-[11px] font-medium ${cfg.preset === 'custom' ? 'text-orange-200' : 'text-white'}`}>
               自定义
             </span>
-            <span className="text-[9px] text-slate-400 leading-none">调色</span>
           </button>
         </div>
 
-        {/* 仅选中「自定义」时展开色点与调色盘入口 */}
         {cfg.preset === 'custom' && (
           <div className={`${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-2xl p-3.5 space-y-3`}>
             <div data-no-swipe className="flex items-center justify-between gap-1.5">
@@ -327,7 +318,7 @@ const EyeCareTabInner: React.FC = () => {
                       patch({ preset: 'custom', warmColor: c });
                     }}
                     className={`w-8 h-8 rounded-full cursor-pointer transition-transform active:scale-90 border flex items-center justify-center ${
-                      selected ? 'border-white scale-110 shadow-md ring-2 ring-white/50' : 'border-white/15'
+                      selected ? 'border-white scale-110 ring-2 ring-white/40' : 'border-white/15'
                     }`}
                     style={{ background: c }}
                   >
@@ -339,7 +330,7 @@ const EyeCareTabInner: React.FC = () => {
             <button
               type="button"
               onClick={() => setPickerOpen(true)}
-              className="w-full py-2.5 rounded-xl border border-white/15 text-slate-200 text-xs font-bold cursor-pointer active:scale-[0.98] transition-transform flex items-center justify-center gap-2"
+              className="w-full py-2.5 rounded-xl bg-white/[0.04] border border-white/10 text-slate-200 text-xs font-medium cursor-pointer active:scale-[0.98] transition-transform flex items-center justify-center gap-2"
             >
               <Pipette className="w-3.5 h-3.5" />
               打开调色盘
@@ -347,8 +338,8 @@ const EyeCareTabInner: React.FC = () => {
           </div>
         )}
 
-        {/* 极简粗轨胶囊滑条：滤镜强度 + 屏幕减光（带光感进度条、线性马达微刻度与空谷五声微音） */}
-        <div className="space-y-2.5 pt-0.5" data-no-swipe>
+        {/* 极简粗轨胶囊滑条：滤镜强度 + 屏幕减光 */}
+        <div className="space-y-2.5" data-no-swipe>
           {(() => {
             const warmPct = ((cfg.warmStrength - 10) / 80) * 100;
             const dimPct = (cfg.dimStrength / 60) * 100;
@@ -362,7 +353,7 @@ const EyeCareTabInner: React.FC = () => {
                     className="absolute inset-y-0 left-0 pointer-events-none"
                     style={{
                       width: `${warmPct}%`,
-                      background: `linear-gradient(90deg, ${cfg.warmColor}26, ${cfg.warmColor}6e)`,
+                      background: `linear-gradient(90deg, ${cfg.warmColor}24, ${cfg.warmColor}66)`,
                       borderRight: `2px solid ${cfg.warmColor}`,
                       transition: 'width 80ms linear',
                     }}
@@ -371,8 +362,8 @@ const EyeCareTabInner: React.FC = () => {
                     aria-hidden="true"
                     className="relative z-10 h-full px-4 flex items-center justify-between pointer-events-none"
                   >
-                    <span className="text-xs font-bold text-slate-100">滤镜强度</span>
-                    <span className="text-sm font-black font-display tabular-nums" style={{ color: cfg.warmColor }}>
+                    <span className="text-[12px] font-medium text-slate-100">滤镜强度</span>
+                    <span className="text-[15px] font-semibold font-display tabular-nums" style={{ color: cfg.warmColor }}>
                       {cfg.warmStrength}%
                     </span>
                   </div>
@@ -402,7 +393,7 @@ const EyeCareTabInner: React.FC = () => {
                     className="absolute inset-y-0 left-0 pointer-events-none"
                     style={{
                       width: `${dimPct}%`,
-                      background: 'linear-gradient(90deg, rgba(129, 140, 248, 0.16), rgba(129, 140, 248, 0.44))',
+                      background: 'linear-gradient(90deg, rgba(129, 140, 248, 0.16), rgba(129, 140, 248, 0.42))',
                       borderRight: cfg.dimStrength > 0 ? '2px solid #a5b4fc' : 'none',
                       transition: 'width 80ms linear',
                     }}
@@ -411,8 +402,8 @@ const EyeCareTabInner: React.FC = () => {
                     aria-hidden="true"
                     className="relative z-10 h-full px-4 flex items-center justify-between pointer-events-none"
                   >
-                    <span className="text-xs font-bold text-slate-100">屏幕减光</span>
-                    <span className="text-sm font-black font-display text-indigo-300 tabular-nums">
+                    <span className="text-[12px] font-medium text-slate-100">屏幕减光</span>
+                    <span className="text-[15px] font-semibold font-display text-indigo-300 tabular-nums">
                       {cfg.dimStrength}%
                     </span>
                   </div>
@@ -439,157 +430,105 @@ const EyeCareTabInner: React.FC = () => {
         </div>
       </div>
 
-      {/* 3. 偏好式二级目录：定时日变 & 媒体避让 & 用眼日报 */}
-      <div className={`${theme.cardBg} rounded-3xl border ${theme.cardBorder} shadow-xl divide-y divide-slate-700/50 overflow-hidden`}>
-        <button
-          type="button"
+      {/* 2. 无框分组策略列表 */}
+      <GroupedList theme={theme} label="自动化与守护">
+        <GroupedRow
+          theme={theme}
+          icon={<Clock className="w-4 h-4" />}
+          title="定时开启与自动日变"
+          value={scheduleBadge}
           onClick={() => pushSubpage('eyecare/schedule')}
-          className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] active:bg-white/[0.06] pressable-row cursor-pointer"
-        >
-          <div className="flex items-center gap-3 min-w-0 flex-1">
-            <div className={`w-9 h-9 rounded-2xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
-              <Clock className="w-4 h-4" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <h3 className="text-sm font-black text-white">定时开启与自动日变</h3>
-              <p className="text-[10px] text-slate-400 truncate mt-0.5">原生定时保活，跨午夜时段与晚间暖度渐强</p>
-            </div>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <span className="text-[10px] font-bold text-slate-400">{scheduleBadge}</span>
-            <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
-          </div>
-        </button>
-
-        <div className="px-5 py-4 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0 flex-1">
-            <div className={`w-9 h-9 rounded-2xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
-              <CameraOff className="w-4 h-4" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <h3 className="text-sm font-black text-white">相机 / 相册 / 视频自动暂避</h3>
-              <p className="text-[10px] text-slate-400 truncate mt-0.5">
-                {native ? '打开相机相册或横屏观影自动淡出滤镜，退出即恢复' : '安装 APK 后零新增权限生效'}
-              </p>
-            </div>
-          </div>
-          <Switch
-            checked={cfg.autoAvoidMedia !== false}
-            onChange={(next) => patch({ autoAvoidMedia: next })}
-            ariaLabel="相机相册与全屏视频自动暂避护眼滤镜"
-            onClass="bg-orange-500"
-          />
-        </div>
-
-        <button
-          type="button"
+        />
+        <GroupedRow
+          theme={theme}
+          icon={<CameraOff className="w-4 h-4" />}
+          title="相机 / 相册 / 视频自动暂避"
+          rightSlot={
+            <Switch
+              checked={cfg.autoAvoidMedia !== false}
+              onChange={(next) => patch({ autoAvoidMedia: next })}
+              ariaLabel="相机相册与全屏视频自动暂避护眼滤镜"
+              onClass="bg-orange-500"
+            />
+          }
+          hideChevron
+        />
+        <GroupedRow
+          theme={theme}
+          icon={<Eye className="w-4 h-4" />}
+          title="用眼日报与 20-20-20"
+          value={native ? (restEnabled ? '远眺已开' : '远眺与日报') : '查看详情'}
           onClick={() => pushSubpage('eyecare/health')}
-          className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] active:bg-white/[0.06] pressable-row cursor-pointer"
-        >
-          <div className="flex items-center gap-3 min-w-0 flex-1">
-            <div className={`w-9 h-9 rounded-2xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
-              <Eye className="w-4 h-4" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <h3 className="text-sm font-black text-white">用眼日报与 20-20-20</h3>
-              <p className="text-[10px] text-slate-400 truncate mt-0.5">连续亮屏 20 分钟远眺提醒与近 7 天统计</p>
-            </div>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <span className="text-[10px] font-bold text-slate-400">
-              {native ? (restEnabled ? '远眺已开' : '远眺与日报') : '查看详情'}
-            </span>
-            <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
-          </div>
-        </button>
-      </div>
+        />
+      </GroupedList>
 
-      {/* 调色盘弹层：portal 到 body */}
-      {pickerOpen &&
-        createPortal(
+      {/* 调色盘跟手底部抽屉 */}
+      <BottomSheet
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        title="调色盘"
+        headerIcon={<Pipette className="w-4 h-4 text-orange-300" />}
+        theme={theme}
+        zIndexClass="z-[150]"
+      >
+        <div className="space-y-5 pb-2" data-no-swipe data-no-sheet-drag>
           <div
-            ref={pickerA11y.ref}
-            {...pickerA11y.dialogProps}
-            className="fixed inset-0 z-[150] bg-black/60"
-            onClick={() => setPickerOpen(false)}
-          >
-            <div
-              data-no-swipe
-              role="presentation"
-              className="absolute bottom-0 left-0 right-0 rounded-t-3xl p-6 pb-9 space-y-5"
-              style={{ background: '#101828' }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-black text-white">调色盘</h3>
-                <button
-                  type="button"
-                  onClick={() => setPickerOpen(false)}
-                  className="text-xs text-slate-400 font-bold cursor-pointer px-2 py-1"
-                >
-                  完成
-                </button>
-              </div>
+            className="w-full h-20 rounded-2xl border border-white/10"
+            style={{ background: `linear-gradient(135deg, ${cfg.warmColor}, ${cfg.warmColor}66)` }}
+          />
 
-              <div
-                className="w-full h-20 rounded-2xl border border-white/10"
-                style={{ background: `linear-gradient(135deg, ${cfg.warmColor}, ${cfg.warmColor}66)` }}
-              />
-
-              <div className="space-y-1.5">
-                <div className="flex justify-between text-xs font-bold">
-                  <span className="text-slate-200">色相</span>
-                  <span className="text-orange-400 font-display">{Math.round(hue)}°</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={359}
-                  step={1}
-                  value={Math.round(hue)}
-                  onChange={(e) => {
-                    const h = Number(e.target.value);
-                    setHue(h);
-                    patch({ preset: 'custom', warmColor: hslToHex(h, 0.68, 0.6) });
-                  }}
-                  className="w-full accent-orange-500 cursor-pointer h-3 rounded-lg"
-                  style={{
-                    background:
-                      'linear-gradient(90deg,#ff8080,#ffc780,#f5ff80,#96ff80,#80ffe0,#80b3ff,#c280ff,#ff80d5,#ff8080)',
-                  }}
-                  aria-label="色相"
-                />
-              </div>
-
-              <div className="grid grid-cols-8 gap-2">
-                {PALETTE_DOTS.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    aria-label={`选择颜色 ${c}`}
-                    onClick={() => {
-                      setHue(hexToHue(c));
-                      patch({ preset: 'custom', warmColor: c });
-                    }}
-                    className={`w-8 h-8 rounded-xl cursor-pointer transition-transform active:scale-90 border mx-auto ${
-                      cfg.warmColor.toUpperCase() === c ? 'border-white scale-105 shadow-md' : 'border-white/10'
-                    }`}
-                    style={{ background: c }}
-                  />
-                ))}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setPickerOpen(false)}
-                className={`w-full py-3 rounded-2xl ${theme.accentBg} ${theme.accentFg} text-sm font-black cursor-pointer active:scale-[0.98] transition-transform`}
-              >
-                使用此颜色
-              </button>
+          <div className="space-y-2">
+            <div className="flex justify-between text-xs font-medium">
+              <span className="text-slate-300">色相</span>
+              <span className="text-orange-300 font-display tabular-nums">{Math.round(hue)}°</span>
             </div>
-          </div>,
-          document.body,
-        )}
+            <input
+              type="range"
+              min={0}
+              max={359}
+              step={1}
+              value={Math.round(hue)}
+              onChange={(e) => {
+                const h = Number(e.target.value);
+                setHue(h);
+                patch({ preset: 'custom', warmColor: hslToHex(h, 0.68, 0.6) });
+              }}
+              className="w-full accent-orange-500 cursor-pointer h-3 rounded-lg"
+              style={{
+                background:
+                  'linear-gradient(90deg,#ff8080,#ffc780,#f5ff80,#96ff80,#80ffe0,#80b3ff,#c280ff,#ff80d5,#ff8080)',
+              }}
+              aria-label="色相"
+            />
+          </div>
+
+          <div className="grid grid-cols-8 gap-2">
+            {PALETTE_DOTS.map((c) => (
+              <button
+                key={c}
+                type="button"
+                aria-label={`选择颜色 ${c}`}
+                onClick={() => {
+                  setHue(hexToHue(c));
+                  patch({ preset: 'custom', warmColor: c });
+                }}
+                className={`w-8 h-8 rounded-xl cursor-pointer transition-transform active:scale-90 border mx-auto ${
+                  cfg.warmColor.toUpperCase() === c ? 'border-white scale-105' : 'border-white/10'
+                }`}
+                style={{ background: c }}
+              />
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setPickerOpen(false)}
+            className={`w-full py-3 rounded-2xl ${theme.accentBg} ${theme.accentFg} text-[13px] font-semibold cursor-pointer active:scale-[0.98] transition-transform`}
+          >
+            使用此颜色
+          </button>
+        </div>
+      </BottomSheet>
     </div>
   );
 };

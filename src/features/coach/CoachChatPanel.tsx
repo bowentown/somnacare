@@ -100,9 +100,9 @@ export const CoachChatPanel: React.FC<CoachChatPanelProps> = React.memo(function
   }, [chatMessages, isSendingChat, chatStickRef]);
 
   return (
-    <div className={`${theme.cardBg} rounded-3xl p-4 border ${theme.cardBorder} flex flex-col ${chatCollapsed ? 'h-auto' : 'h-[560px]'}`}>
+    <div className={`${theme.cardBg} rounded-[26px] p-4 border ${theme.cardBorder} surface-specular flex flex-col ${chatCollapsed ? 'h-auto' : 'h-[540px]'}`}>
       {/* 会话顶栏 */}
-      <div className="flex items-center justify-between pb-2.5 border-b border-slate-700/50 shrink-0">
+      <div className={`flex items-center justify-between pb-3 border-b ${theme.cardInnerBorder} shrink-0`}>
         <button
           type="button"
           onClick={onOpenSessions}
@@ -110,7 +110,7 @@ export const CoachChatPanel: React.FC<CoachChatPanelProps> = React.memo(function
           className="flex items-center gap-2 min-w-0 cursor-pointer group"
         >
           <MessageSquare className={`w-4 h-4 ${theme.accentText} shrink-0`} />
-          <span className="text-xs font-bold text-white truncate max-w-[190px]">{sessionTitle}</span>
+          <span className="text-[13px] font-semibold text-white truncate max-w-[190px]">{sessionTitle}</span>
           <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0 group-hover:text-white transition-colors" />
         </button>
         <div className="flex items-center gap-1.5 shrink-0">
@@ -170,15 +170,14 @@ export const CoachChatPanel: React.FC<CoachChatPanelProps> = React.memo(function
             className="flex-1 overflow-y-auto py-2 space-y-3 pr-1 text-xs no-scrollbar swipe-nested"
           >
             {chatMessages.length === 0 && (
-              <div className="flex flex-col items-center justify-center py-7 gap-3 select-none" aria-hidden>
-                <div className="relative">
-                  <div
-                    className="absolute -inset-5 rounded-full blur-xl opacity-40"
-                    style={{ background: `radial-gradient(circle, ${theme.accentHex}55, transparent 70%)` }}
-                  />
-                  <Moon className={`w-10 h-10 ${theme.accentText} relative`} />
+              <div className="flex flex-col items-center justify-center py-9 gap-3 select-none" aria-hidden>
+                <div
+                  className="w-16 h-16 rounded-full flex items-center justify-center"
+                  style={{ background: `radial-gradient(circle, ${theme.accentHex}24 0%, transparent 72%)` }}
+                >
+                  <Moon className={`w-8 h-8 ${theme.accentText}`} />
                 </div>
-                <span className={`text-[11px] ${theme.accentText} font-bold tracking-[0.3em]`}>懂睡眠 · 更懂你</span>
+                <span className={`text-[11px] ${theme.accentText} font-medium tracking-[0.28em]`}>懂睡眠 · 更懂你</span>
               </div>
             )}
             {chatMessages.map((msg) => (
@@ -186,7 +185,7 @@ export const CoachChatPanel: React.FC<CoachChatPanelProps> = React.memo(function
                 key={msg.id}
                 msg={msg}
                 bubbleUserCls={`${theme.accentBg.split(' ')[0]} ${theme.accentFg} font-medium`}
-                bubbleBotCls={`${theme.cardInnerBg} text-white border ${theme.cardInnerBorder}`}
+                bubbleBotCls="bg-white/[0.04] text-slate-100 border border-white/[0.06]"
               />
             ))}
 
@@ -222,7 +221,7 @@ export const CoachChatPanel: React.FC<CoachChatPanelProps> = React.memo(function
             ))}
           </div>
 
-          <div className="pt-2.5 border-t border-slate-700/50 flex items-center gap-2 shrink-0">
+          <div className={`pt-2.5 border-t ${theme.cardInnerBorder} flex items-center gap-2 shrink-0`}>
             <input
               ref={chatInputRef}
               type="text"
@@ -234,15 +233,15 @@ export const CoachChatPanel: React.FC<CoachChatPanelProps> = React.memo(function
                 if (e.key === 'Enter' && !e.nativeEvent.isComposing) onSend();
               }}
               enterKeyHint="send"
-              placeholder="输入睡眠疑问..."
-              className={`flex-1 ${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-xl px-3.5 py-2 text-xs text-white placeholder-slate-400 focus:outline-none ${theme.focusRing} font-medium`}
+              placeholder="输入睡眠疑问…"
+              className={`flex-1 ${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-2xl px-4 py-2.5 text-xs text-white placeholder-slate-400 focus:outline-none ${theme.focusRing} font-medium`}
             />
             <button
               type="button"
               aria-label="发送睡眠疑问"
               onClick={() => onSend()}
               disabled={!inputText.trim() || isSendingChat}
-              className={`min-w-11 min-h-11 p-0 flex items-center justify-center rounded-xl ${theme.accentBg} disabled:opacity-40 ${theme.accentFg} transition-transform transition-colors cursor-pointer`}
+              className={`min-w-10 min-h-10 p-0 flex items-center justify-center rounded-2xl ${theme.accentBg} disabled:opacity-40 ${theme.accentFg} transition-transform transition-colors cursor-pointer`}
             >
               <Send className="w-4 h-4" />
             </button>

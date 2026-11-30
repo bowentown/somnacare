@@ -54,151 +54,172 @@ export const TrendsSummarySection: React.FC<TrendsSummarySectionProps> = React.m
 
   if (!derived) return null;
 
-  const innerBg = theme.cardInnerBg || 'bg-[#0a0f1d]';
-  const innerBorder = theme.cardInnerBorder || 'border-slate-700/80';
-  const textMuted = theme.textMuted || 'text-slate-400';
+  const innerBg = theme.cardInnerBg;
+  const innerBorder = theme.cardInnerBorder;
+  const textMuted = theme.textMuted;
   const { sum, weekReport, sri, need, msf, debt, scheduleSuggestion, avgEfficiency } = derived;
 
   return (
-    <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-4`}>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-2">
-        <Sparkles className={`w-4 h-4 ${theme.accentText}`} />
-        <h3 className="text-sm font-bold text-white">近期睡眠小结</h3>
-        <span className={`text-[10px] ${textMuted} font-mono`}>近 {sum.nights} 晚</span>
-        <div className="ml-auto mr-1 flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenShare();
-            }}
-            aria-label="生成每周睡眠分享卡"
-            className={`flex items-center justify-center gap-1 px-3 py-2 min-h-10 rounded-full ${theme.accentBg} ${theme.accentFg} text-[10px] font-bold cursor-pointer active:scale-95 transition-transform`}
-          >
-            <Share2 className="w-3.5 h-3.5" />
-            <span>分享周报</span>
-          </button>
+    <div className={`${theme.cardBg} rounded-[26px] p-5 border ${theme.cardBorder} surface-specular space-y-4`}>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <Sparkles className={`w-4 h-4 ${theme.accentText} shrink-0`} />
+          <h3 className="text-[14px] font-semibold text-white tracking-tight">近期睡眠小结</h3>
+          <span className={`text-[11px] ${textMuted} font-mono`}>近 {sum.nights} 晚</span>
         </div>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenShare();
+          }}
+          aria-label="生成每周睡眠分享卡"
+          className={`flex items-center justify-center gap-1.5 px-3 py-1.5 min-h-9 rounded-full ${theme.accentBg} ${theme.accentFg} text-[11px] font-semibold cursor-pointer active:scale-95 transition-transform shrink-0`}
+        >
+          <Share2 className="w-3.5 h-3.5" />
+          <span>分享周报</span>
+        </button>
       </div>
 
       {sum.avgScore === null || sum.avgDurationMin === null || avgEfficiency === null ? (
-        <p className={`text-[11px] ${textMuted} leading-relaxed`}>
-          还没有夜睡记录——白天的午睡不计入周小结。
+        <p className={`text-[12px] ${textMuted} leading-relaxed`}>
+          暂无夜睡记录（白天小睡不计入周小结）。
         </p>
       ) : (
-        <div className="flex items-end justify-between gap-3">
+        <div className="flex items-end justify-between gap-4 pt-1">
           <div className="min-w-0">
-            <span className={`text-[10px] ${textMuted} block`}>平均评分</span>
-            <span className={`text-4xl leading-none font-display font-bold tabular-nums ${theme.accentText}`}>
+            <span className={`text-[11px] font-medium ${textMuted} block mb-1`}>平均评分</span>
+            <span className={`text-[44px] leading-none font-display font-medium tabular-nums tracking-tight ${theme.accentText}`}>
               {sum.avgScore}
             </span>
           </div>
-          <div className="flex flex-col items-end gap-1.5 pb-0.5">
-            <div className="flex items-baseline gap-1.5">
-              <span className={`text-[10px] ${textMuted}`}>日均时长</span>
-              <DurationValue minutes={sum.avgDurationMin} className="text-base text-white" />
+          <div className="grid grid-cols-2 gap-4 pb-1">
+            <div className="text-right">
+              <span className={`text-[10px] font-medium ${textMuted} block`}>日均时长</span>
+              <DurationValue minutes={sum.avgDurationMin} className="text-[16px] font-semibold text-white mt-0.5 block" />
             </div>
-            <div className="flex items-baseline gap-1.5">
-              <span className={`text-[10px] ${textMuted}`}>平均效率</span>
-              <span className="font-display font-bold tabular-nums text-base text-emerald-400">
+            <div className="text-right">
+              <span className={`text-[10px] font-medium ${textMuted} block`}>平均效率</span>
+              <span className="font-display font-semibold tabular-nums text-[16px] text-emerald-400 mt-0.5 block">
                 {avgEfficiency}
-                <span className="text-[10px] font-medium tracking-wide">%</span>
+                <span className="text-[11px] font-normal ml-0.5">%</span>
               </span>
             </div>
           </div>
         </div>
       )}
 
-      {sum.regularity ? (
-        <div className={`${innerBg} border ${innerBorder} rounded-2xl p-3.5 space-y-1.5`}>
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-slate-200">作息规律度</span>
-            <span
-              className={`font-display font-bold text-lg ${
-                sum.regularity.score >= 80
-                  ? 'text-emerald-400'
-                  : sum.regularity.score >= 50
-                    ? 'text-amber-400'
-                    : 'text-rose-400'
-              }`}
-            >
-              {sum.regularity.score}
-            </span>
-          </div>
-          <p className={`text-[10px] ${textMuted} leading-relaxed`}>
-            就寝 ±{sum.regularity.bedDev} 分钟 · 起床 ±{sum.regularity.wakeDev} 分钟 ·{' '}
-            {regularityTier(sum.regularity.score) === 'steady'
-              ? '作息很稳'
-              : regularityTier(sum.regularity.score) === 'ok'
-                ? '基本规律'
-                : '作息波动大'}
-          </p>
-          {sri && (
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] text-slate-400">节律稳定度 <span className="font-mono">SRI</span></span>
-              <span className="font-display font-bold text-sm text-slate-200">{sri.sri}</span>
-            </div>
+      {/* 2×2 精密指标格 */}
+      <div className="grid grid-cols-2 gap-2.5">
+        <div className={`${innerBg} border ${innerBorder} rounded-2xl p-3.5 flex flex-col justify-between gap-1`}>
+          <span className="text-[11px] font-medium text-slate-400">作息规律度</span>
+          {sum.regularity ? (
+            <>
+              <span
+                className={`font-display font-semibold tabular-nums text-[22px] leading-tight ${
+                  sum.regularity.score >= 80
+                    ? 'text-emerald-400'
+                    : sum.regularity.score >= 50
+                      ? 'text-amber-400'
+                      : 'text-rose-400'
+                }`}
+              >
+                {sum.regularity.score}
+              </span>
+              <span className="text-[10px] text-slate-400 truncate">
+                {regularityTier(sum.regularity.score) === 'steady'
+                  ? '作息很稳'
+                  : regularityTier(sum.regularity.score) === 'ok'
+                    ? '基本规律'
+                    : '波动偏大'}
+                {' · '}±{sum.regularity.bedDev}m
+              </span>
+            </>
+          ) : (
+            <span className="text-[11px] text-slate-400 mt-1">满 3 晚解锁</span>
           )}
-          <SleepRhythmChart records={records} accentHex={theme.accentHex} />
         </div>
-      ) : (
-        <p className={`text-[11px] ${textMuted} leading-relaxed`}>
-          记录满 3 晚后，这里会显示作息规律度（就寝与起床的稳定程度）
-        </p>
-      )}
 
-      <div className={`${innerBg} border ${innerBorder} rounded-2xl p-3.5 space-y-1.5`}>
-        <div className="flex items-center justify-between">
-          <span className="text-[11px] font-bold text-slate-200">睡眠需求</span>
-          <span className={`font-display font-bold text-lg ${theme.accentText}`}>
+        <div className={`${innerBg} border ${innerBorder} rounded-2xl p-3.5 flex flex-col justify-between gap-1`}>
+          <span className="text-[11px] font-medium text-slate-400">睡眠需求</span>
+          <span className={`font-display font-semibold tabular-nums text-[20px] leading-tight ${theme.accentText}`}>
             {formatDurationChinese(need.needMinutes)}
           </span>
+          <span className="text-[10px] text-slate-400 truncate">
+            {need.basis === 'personal' ? '个人基线' : '满 5 晚个性化'}
+          </span>
         </div>
-        {scheduleSuggestion && (
-          <button
-            type="button"
-            data-no-swipe
-            aria-label={`按科学建议采用作息：${scheduleSuggestion.bed} 入睡，${scheduleSuggestion.wake} 醒来`}
-            onClick={() =>
-              onUpdateProfile({
-                targetBedtime: scheduleSuggestion.bed,
-                targetWakeTime: scheduleSuggestion.wake,
-                targetDurationHours: scheduleSuggestion.durationHours,
-              })
-            }
-            className={`w-full flex items-center justify-between gap-2 min-h-10 px-3 rounded-xl border ${theme.cardInnerBorder} ${theme.cardInnerBg} cursor-pointer active:scale-[0.98] transition-transform`}
-          >
-            <span className="text-[11px] font-bold text-slate-200">
-              按科学建议采用 <span className="font-mono">{scheduleSuggestion.bed} – {scheduleSuggestion.wake}</span>
-            </span>
-            <span className={`text-[10px] font-bold ${theme.accentText}`}>
-              {scheduleSuggestion.basis === 'msf' ? '生物钟锚定' : '需求推算'}
-            </span>
-          </button>
-        )}
-        <div className="flex items-center justify-between text-[10px] text-slate-400">
-          <span>生物钟中点 <span className="font-mono">MSFsc {msf ? msf.label : '—'}</span></span>
-          {debt.nights >= 3 && debt.debtMinutes >= 30 && (
-            <span className="font-mono">睡债 +{formatDurationChinese(debt.debtMinutes)}</span>
-          )}
+
+        <div className={`${innerBg} border ${innerBorder} rounded-2xl p-3.5 flex flex-col justify-between gap-1`}>
+          <span className="text-[11px] font-medium text-slate-400">
+            节律稳定度 <span className="font-mono">SRI</span>
+          </span>
+          <span className="font-display font-semibold tabular-nums text-[20px] leading-tight text-white">
+            {sri ? sri.sri : '—'}
+          </span>
+          <span className="text-[10px] text-slate-400 truncate">
+            {sum.regularity ? `起床 ±${sum.regularity.wakeDev}m` : '跨夜节律重合'}
+          </span>
         </div>
-        {need.basis !== 'personal' && (
-          <p className={`text-[10px] ${textMuted} leading-relaxed`}>记录满 5 晚后改用个人基线</p>
-        )}
+
+        <div className={`${innerBg} border ${innerBorder} rounded-2xl p-3.5 flex flex-col justify-between gap-1`}>
+          <span className="text-[11px] font-medium text-slate-400">
+            生物钟中点 <span className="font-mono">MSFsc</span>
+          </span>
+          <span className="font-display font-semibold tabular-nums text-[20px] leading-tight text-white">
+            {msf ? msf.label : '—'}
+          </span>
+          <span className="text-[10px] text-slate-400 font-mono truncate">
+            {debt.nights >= 3 && debt.debtMinutes >= 30
+              ? `睡债 +${formatDurationChinese(debt.debtMinutes)}`
+              : '近 7 晚无明显睡债'}
+          </span>
+        </div>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-        {weekReport.streak > 0 && (
-          <p className={`text-[11px] font-bold ${theme.accentText}`}>
-            连续达标 {weekReport.streak} 晚{weekReport.graceUsed ? '（今晚续上）' : ''}
-          </p>
-        )}
-        {sum.best && (
-          <p className={`text-[11px] ${textMuted}`}>
-            最佳 <span className="text-white font-bold">{sum.best.date}</span> · {sum.best.sleepScore} 分
-          </p>
-        )}
-      </div>
+      {sum.regularity && (
+        <div className={`${innerBg} border ${innerBorder} rounded-2xl p-3.5`}>
+          <SleepRhythmChart records={records} accentHex={theme.accentHex} />
+        </div>
+      )}
+
+      {scheduleSuggestion && (
+        <button
+          type="button"
+          data-no-swipe
+          aria-label={`按科学建议采用作息：${scheduleSuggestion.bed} 入睡，${scheduleSuggestion.wake} 醒来`}
+          onClick={() =>
+            onUpdateProfile({
+              targetBedtime: scheduleSuggestion.bed,
+              targetWakeTime: scheduleSuggestion.wake,
+              targetDurationHours: scheduleSuggestion.durationHours,
+            })
+          }
+          className={`w-full flex items-center justify-between gap-2 min-h-11 px-3.5 rounded-2xl border ${theme.cardInnerBorder} ${theme.cardInnerBg} hover:border-white/15 cursor-pointer active:scale-[0.98] transition-transform`}
+        >
+          <span className="text-[12px] font-medium text-slate-200">
+            按科学建议采用 <span className="font-display font-semibold text-white">{scheduleSuggestion.bed} – {scheduleSuggestion.wake}</span>
+          </span>
+          <span className={`text-[11px] font-medium ${theme.accentText} shrink-0`}>
+            {scheduleSuggestion.basis === 'msf' ? '生物钟锚定' : '需求推算'}
+          </span>
+        </button>
+      )}
+
+      {(weekReport.streak > 0 || sum.best) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]">
+          {weekReport.streak > 0 && (
+            <p className={`font-medium ${theme.accentText}`}>
+              连续达标 {weekReport.streak} 晚{weekReport.graceUsed ? '（今晚续上）' : ''}
+            </p>
+          )}
+          {sum.best && (
+            <p className={textMuted}>
+              最佳 <span className="text-white font-medium font-mono">{sum.best.date}</span> · {sum.best.sleepScore} 分
+            </p>
+          )}
+        </div>
+      )}
     </div>
   );
 });
