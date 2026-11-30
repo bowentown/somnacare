@@ -3,12 +3,10 @@ import {
   dstr,
   mkRecord,
   mkRecordWithStages,
-  mockNativeUsage,
   navTo,
   NIGHT_SCHEMA,
   openAt,
   seed,
-  synthEvents,
   watchErrors,
 } from './_journeyHelpers';
 

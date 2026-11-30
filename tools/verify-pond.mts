@@ -48,7 +48,7 @@ ok(card.includes('setPaused') && card.includes('visibilitychange') && card.inclu
   '接线：离屏/隐藏双通道暂停');
 ok(!card.includes('活的海 ·') || !card.match(/活的海 · \$\{/), '简约：卡片上无文字标注（aria-label 不受影响）');
 ok(card.includes('THEME_WEATHER[theme.id]'), '简约：睡饱时水色回归主题驱动');
-ok(card.includes('sleepDebtOf') && card.includes("'overcast'") && card.includes('nightsOnly'),
+ok(card.includes('sleepDebtOf') && card.includes("'overcast'") && read('src/features/sleep/utils/sleepScore.ts').includes('nightsOnly'),
   '联动：池塘随近 7 夜睡眠债（欠觉→阴天，睡饱→主题本色，纯视觉零文字）');
 ok(card.includes('celebrateSignal') && card.includes('celebrate()') && bootstrap.includes('celebrate(): void'),
   '联动：保存记录 → 池塘落涟漪（第 57 轮）');

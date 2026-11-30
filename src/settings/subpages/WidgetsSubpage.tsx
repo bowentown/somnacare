@@ -127,7 +127,7 @@ export const WidgetsSubpage: React.FC = () => {
       : `目标 ${snapshot.targetBedtime}`;
 
   return (
-    <SubpageShell title="桌面小组件" subtitle="4 款矢量无裁切小组件 · 与应用实时联动" theme={theme}>
+    <SubpageShell title="桌面小组件" subtitle="4 款桌面小组件 · 与应用实时联动" theme={theme}>
       {/* 1. 2×1 睡眠速览卡（防裁切水平双栏） */}
       <div className={`${theme.cardBg} rounded-3xl p-5 border ${theme.cardBorder} shadow-xl space-y-3.5`}>
         <div className="flex items-center justify-between gap-2">
@@ -421,7 +421,7 @@ export const WidgetsSubpage: React.FC = () => {
         </div>
       </div>
 
-      <p className="text-[10px] text-slate-500 leading-relaxed px-1">
+      <p className="text-[10px] text-slate-400 leading-relaxed px-1">
         {native
           ? 'Android 8.0+ 点击「添加到桌面」可直接呼出系统固定弹窗；若厂商桌面屏蔽应用内请求，请长按桌面空白处手动添加。'
           : '网页预览可直接点击各模块测试跳转联动；安装 APK 后即可添加到桌面并与监测态/护眼/主题实时同步。'}

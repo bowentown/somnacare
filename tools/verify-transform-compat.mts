@@ -11,9 +11,6 @@
  * 方法论约束：护栏必须能反向验证——本文件内自检合成输入。
  */
 import { readFileSync, readdirSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-
-const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
 /** 类选择器 token（保留转义序列，逐 selector 提取首个类名）。 */
 const CLASS_TOKEN = /\.((?:\\.|[\w\-\[\].])+)/g;

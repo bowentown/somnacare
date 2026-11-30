@@ -29,9 +29,7 @@ export function computeSuggestedSchedule(
   // 与目标编辑器 4–12h 同域，再对齐半小时档
   const need = Math.max(240, Math.min(720, round30(Math.round(needMinutes))));
   const [cbH, cbM] = current.bed.split(':').map(Number);
-  const [cwH, cwM] = current.wake.split(':').map(Number);
   const curBed = Number.isFinite(cbH) && Number.isFinite(cbM) ? norm(cbH * 60 + cbM) : 1380;   // 缺省 23:00
-  const curWake = Number.isFinite(cwH) && Number.isFinite(cwM) ? norm(cwH * 60 + cwM) : 420;   // 缺省 07:00
 
   let bedMin: number;
   let basis: 'msf' | 'need';

@@ -8,10 +8,6 @@ import {
   Play,
   Square,
   Trash2,
-  Clock,
-  Sparkles,
-  Volume2,
-  Check,
   ShieldCheck,
 } from 'lucide-react';
 import { CustomAlarmSetting } from '../../../shared/types/sleep';
@@ -390,7 +386,7 @@ export const AlarmManager: React.FC<AlarmManagerProps> = ({ alarms, onUpdateAlar
             </div>
             <div className="grid grid-cols-3 gap-2">
               {[
-                { key: 'gentle_chime', label: '528Hz修复颂磬', desc: '纯净共振' },
+                { key: 'gentle_chime', label: '空灵颂钵', desc: '温润共鸣' },
                 { key: 'aurora_melody', label: '极光升华旋律', desc: '五度音阶' },
                 { key: 'radar_beep', label: '柔和脉冲声', desc: '清爽准点' },
               ].map((t) => (

@@ -152,7 +152,7 @@ export const OnboardingCard: React.FC<OnboardingCardProps> = ({ theme, allowAuto
                 <div className="min-w-0">
                   <p className="text-xs font-bold text-white">选择你的作息类型</p>
                   <p className={`text-[10px] ${theme.textMuted} leading-relaxed mt-0.5`}>
-                    在 偏好 → 我的作息 里选（决定哪段算主睡，夜班/白天睡觉的人尤其要选）。选错也没关系，随时能改。
+                    在 偏好 → 我的作息与闹钟 里选（决定哪段算主睡，夜班/白天睡觉的人尤其要选）。选错也没关系，随时能改。
                   </p>
                 </div>
               </div>

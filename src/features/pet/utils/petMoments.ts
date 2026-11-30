@@ -169,7 +169,6 @@ function localMoment(
   const score = get('昨晚睡眠评分');
   const dur = get('昨晚睡眠时长');
   const eff = get('入睡效率');
-  const latency = get('入睡耗时');
   const noData = facts.includes('昨晚没有睡眠记录');
 
   let text: string;
@@ -384,27 +383,6 @@ const CN_NUM: Record<string, number> = {
   一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10, 半: 0.5,
 };
 
-/** 中文数字串（十X / X十 / 百 / 千 / 半）→ 数值；无法解析返回 null */
-function cnNumToValue(str: string): number | null {
-  const d: Record<string, number> = { 一:1, 二:2, 两:2, 三:3, 四:4, 五:5, 六:6, 七:7, 八:8, 九:9 };
-  if (str === '十') return 10;
-  if (str === '半') return 0.5;
-  if (str.includes('百') || str.includes('千')) {
-    const unit = str.includes('千') ? 1000 : 100;
-    const parts = str.split(/[百千]/);
-    const head = parts[0] ? (d[parts[0]] ?? (Number(parts[0]) || 1)) : 1;
-    const rest = parts[1] ? (d[parts[1]] ?? (Number(parts[1]) || 0)) : 0;
-    return head * unit + rest;
-  }
-  const m2 = str.match(/^([一二两三四五六七八九])?十([一二三四五六七八九])?$/);
-  if (m2) {
-    const tens = m2[1] ? d[m2[1]] : 1;
-    const ones = m2[2] ? d[m2[2]] : 0;
-    return tens * 10 + ones;
-  }
-  return str.length === 1 && d[str] !== undefined ? d[str] : null;
-}
-
 /**
  * 数字白名单（(数值, 单位) 对判据）：
  * 文案里"数字+数据单位"（小时/分/次/%/天）的组合，必须能在事实清单中
@@ -415,7 +393,6 @@ function cnNumToValue(str: string): number | null {
 function numbersCheck(text: string, comments: MomentComment[], facts: string[]): boolean {
   const norm = (t: string): string =>
     t.replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
-  const UNIT = /(小时|钟头|分钟|分|次|%|％|天|日)/;
   // 事实清单 → (数值 → 允许的单位集合)
   const allowed = new Map<string, Set<string>>();
   for (const f of norm(facts.join(' ')).matchAll(/(\d+(?:\.\d+)?)\s*(小时|钟头|分钟|分|次|%|％|天|日)/g)) {

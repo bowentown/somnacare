@@ -4,6 +4,7 @@ import {
   BedDouble,
   BookOpen,
   CameraOff,
+  Check,
   CheckCircle2,
   ChevronRight,
   Clock,
@@ -313,21 +314,27 @@ const EyeCareTabInner: React.FC = () => {
         {cfg.preset === 'custom' && (
           <div className={`${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-2xl p-3.5 space-y-3`}>
             <div data-no-swipe className="flex items-center justify-between gap-1.5">
-              {PALETTE_DOTS.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  aria-label={`选择颜色 ${c}`}
-                  onClick={() => {
-                    setHue(hexToHue(c));
-                    patch({ preset: 'custom', warmColor: c });
-                  }}
-                  className={`w-8 h-8 rounded-full cursor-pointer transition-transform active:scale-90 border ${
-                    cfg.warmColor.toUpperCase() === c ? 'border-white scale-110 shadow-md' : 'border-white/10'
-                  }`}
-                  style={{ background: c }}
-                />
-              ))}
+              {PALETTE_DOTS.map((c) => {
+                const selected = cfg.warmColor.toUpperCase() === c;
+                return (
+                  <button
+                    key={c}
+                    type="button"
+                    aria-label={`选择颜色 ${c}`}
+                    aria-pressed={selected}
+                    onClick={() => {
+                      setHue(hexToHue(c));
+                      patch({ preset: 'custom', warmColor: c });
+                    }}
+                    className={`w-8 h-8 rounded-full cursor-pointer transition-transform active:scale-90 border flex items-center justify-center ${
+                      selected ? 'border-white scale-110 shadow-md ring-2 ring-white/50' : 'border-white/15'
+                    }`}
+                    style={{ background: c }}
+                  >
+                    {selected && <Check className="w-4 h-4 text-slate-950 stroke-[2.8]" aria-hidden="true" />}
+                  </button>
+                );
+              })}
             </div>
             <button
               type="button"

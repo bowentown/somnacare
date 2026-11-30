@@ -185,7 +185,7 @@ export const WindDownSubpage: React.FC = () => {
               你可以先浏览下方 6 节科普微课，连续记录满 3 晚夜睡后，系统会自动对照你的入睡耗时与作息波动给出行为习惯参考。
             </p>
           )}
-          <p className="text-[10px] text-slate-500">
+          <p className="text-[10px] text-slate-400">
             说明：微课与建议均为作息科普与行为习惯参考，基于你的记录统计生成，不构成医疗诊断。
           </p>
         </div>
@@ -216,7 +216,7 @@ export const WindDownSubpage: React.FC = () => {
                           已学
                         </span>
                       )}
-                      <span className="text-[10px] text-slate-500">约 {lesson.readMinutes} 分钟</span>
+                      <span className="text-[10px] text-slate-400">约 {lesson.readMinutes} 分钟</span>
                     </div>
                     <p className="text-xs font-bold text-slate-100">{lesson.title}</p>
                   </div>

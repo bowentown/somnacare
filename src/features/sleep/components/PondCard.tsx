@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import { useMinuteTick } from '../../../shared/hooks/useMinuteTick';
 import { SleepRecord, UserProfile } from '../../../shared/types/sleep';
-import { nightsOnly } from '../utils/recordFilter';
 import { computeSleepDebtRatio } from '../utils/sleepScore';
 import { ThemeConfig } from '../../../shared/theme/themeStyles';
 import { useUIStore } from '../../../shared/store/uiStore';
@@ -70,8 +69,7 @@ export const PondCard: React.FC<{
       s.manualLogOpen ||
       s.codexOpen ||
       !!s.pendingPostcardId ||
-      s.momentsOpen ||
-      s.aiConfigOpen,
+      s.momentsOpen,
   );
   const handleRef = useRef<PondHandle | null>(null);
   const inViewRef = useRef(true);

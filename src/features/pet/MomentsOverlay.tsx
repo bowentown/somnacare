@@ -271,17 +271,18 @@ export const MomentsOverlay: React.FC<Props> = ({ records, userProfile, onClose 
     }
   };
 
+  const activeTheme = APP_THEMES[userProfile.themeColor as keyof typeof APP_THEMES] || APP_THEMES.midnight;
+
   return (
     <div
       ref={momentsA11y.ref}
       {...momentsA11y.dialogProps}
-      className="fixed inset-0 z-[90] flex flex-col bg-slate-950"
-      style={{ backgroundColor: '#020617' }}
+      className={`fixed inset-0 z-[90] flex flex-col ${activeTheme.pageBg}`}
     >
       {/* 顶栏：两行布局——第 20 轮实测 5 个胶囊 + 标题挤在 390px 一行里，
           flex 默认收缩到 min-content（中文 = 一个字），标题和胶囊全部竖排。
           行 1：头像+标题（min-w-0 truncate）+ 关闭；行 2：胶囊横向滚动 */}
-      <div className="shrink-0 px-4 pt-3 pb-2.5 border-b border-slate-800/80 space-y-2">
+      <div className={`shrink-0 px-4 pt-3 pb-2.5 border-b ${activeTheme.cardInnerBorder} space-y-2`}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl overflow-hidden bg-slate-900 border border-white/10 flex items-center justify-center shrink-0">
@@ -491,12 +492,12 @@ export const MomentsOverlay: React.FC<Props> = ({ records, userProfile, onClose 
           ))}
         </div>
 
-      {showCodex && <TravelCodexModal onClose={() => setShowCodex(false)} />}
+      {showCodex && <TravelCodexModal theme={activeTheme} onClose={() => setShowCodex(false)} />}
       <ShareCardModal
         open={showShareCard}
         onClose={() => setShowShareCard(false)}
         records={records}
-        theme={APP_THEMES[userProfile.themeColor as keyof typeof APP_THEMES] || APP_THEMES.midnight}
+        theme={activeTheme}
       />
     </div>
   );

@@ -159,7 +159,7 @@ async function syncAlarmsToNativeImpl(alarms: CustomAlarmSetting[]): Promise<{ s
 
         notificationsToSchedule.push({
           id: baseId,
-          title: `⏰ 极光唤醒：${alarm.label || '早晨唤醒'}`,
+          title: `极光唤醒：${alarm.label || '早晨唤醒'}`,
           body: `现在是 ${alarm.time}，起床时间到啦！愿您今日神采奕奕。`,
           schedule: {
             at: targetDate,
@@ -175,7 +175,7 @@ async function syncAlarmsToNativeImpl(alarms: CustomAlarmSetting[]): Promise<{ s
           const capacitorWeekday = isoDay === 7 ? 1 : isoDay + 1;
           notificationsToSchedule.push({
             id: baseId + (index + 1) * 100,
-            title: `⏰ 极光唤醒：${alarm.label || '早晨唤醒'}`,
+            title: `极光唤醒：${alarm.label || '早晨唤醒'}`,
             body: `现在是 ${alarm.time}，起床时间到啦！`,
             schedule: {
               on: {

@@ -39,7 +39,6 @@ export interface UIState {
   codexOpen: boolean;
   pendingPostcardId: string | null;
   momentsOpen: boolean;
-  aiConfigOpen: boolean;
   chatTyping: boolean;
   bedtimeReminder: BedtimeReminderPhase | null;
   ringingAlarm: CustomAlarmSetting | null;
@@ -57,7 +56,6 @@ const initialUIState: UIState = {
   codexOpen: false,
   pendingPostcardId: null,
   momentsOpen: false,
-  aiConfigOpen: false,
   chatTyping: false,
   bedtimeReminder: null,
   ringingAlarm: null,

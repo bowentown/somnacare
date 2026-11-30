@@ -98,6 +98,7 @@
   --color-rose-300: #ffa1ad;
   --color-rose-400: #ff637e;
   --color-rose-500: #ff2056;
+  --color-rose-600: #ec003f;
   --color-rose-800: #a50036;
   --color-rose-950: #4d0218;
   --color-sky-200: #b8e6fe;
@@ -133,6 +134,7 @@
   --color-zinc-500: #71717b;
   --color-zinc-700: #3f3f46;
   --color-zinc-800: #27272a;
+  --color-zinc-950: #09090b;
 }
 
 
@@ -317,10 +319,7 @@ html {
   100% { transform: scale(1.55); opacity: 0; }
 }
 
-/* 品牌开屏：极光弧线描绘 + 文字上浮 */
-@keyframes splash-draw {
-  to { stroke-dashoffset: 0; }
-}
+/* 品牌开屏：文字上浮（splash-draw 已在上方定义，去除重复关键帧） */
 @keyframes splash-rise {
   from { opacity: 0; transform: translateY(10px); }
   to { opacity: 1; transform: translateY(0); }

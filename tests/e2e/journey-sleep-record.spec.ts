@@ -2,7 +2,6 @@ import { expect, test } from '@playwright/test';
 import {
   dstr,
   mkRecord,
-  mkRecordWithStages,
   mockNativeUsage,
   navTo,
   NIGHT_SCHEMA,

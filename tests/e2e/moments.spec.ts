@@ -43,13 +43,6 @@ const openMoments = async (page: Page): Promise<void> => {
   await expect(page.getByText('她不许自己编数字').first()).toBeVisible({ timeout: 15000 });
 };
 
-/** 不进朋友圈的普通打开（漫游到指定底栏分区）。 */
-const open = async (page: Page): Promise<void> => {
-  await page.goto('/');
-  await page.waitForLoadState('domcontentloaded');
-  await page.waitForTimeout(4200);
-};
-
 const readStore = (page: Page, key: string): Promise<any> =>
   page.evaluate((k) => {
     const raw = localStorage.getItem(k);

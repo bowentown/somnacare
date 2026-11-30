@@ -414,7 +414,7 @@ export const PetSubpage: React.FC = () => {
                         onChange={(e) => setAppQuery(e.target.value)}
                         placeholder="输入应用名或包名搜索本机应用…"
                         aria-label="搜索深夜刷屏监控应用"
-                        className={`w-full px-3.5 py-2 rounded-xl bg-slate-900/80 border ${theme.cardInnerBorder} text-xs text-white placeholder:text-slate-500 focus:outline-none ${theme.focusRing}`}
+                        className={`w-full px-3.5 py-2 rounded-xl bg-slate-900/80 border ${theme.cardInnerBorder} text-xs text-white placeholder:text-slate-400 focus:outline-none ${theme.focusRing}`}
                       />
                       {appsLoading ? (
                         <p className="text-[11px] text-slate-400 py-2 text-center">正在读取本机应用…</p>

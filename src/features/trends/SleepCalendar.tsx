@@ -128,7 +128,7 @@ export const SleepCalendar: React.FC<{
       </div>
       <div className="grid grid-cols-7 gap-[3px]">
         {WEEKDAYS.map((w) => (
-          <div key={w} aria-hidden className="text-center text-[9px] font-mono text-slate-500">
+          <div key={w} aria-hidden className="text-center text-[9px] font-mono text-slate-400">
             {w}
           </div>
         ))}

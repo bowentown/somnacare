@@ -1,6 +1,6 @@
 import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { Bell, Volume2, Sparkles, X, ChevronRight, Check, CloudRain, Waves, Flower2, Sunrise, CloudSun, Coffee, CloudFog } from 'lucide-react';
+import { Volume2, Sparkles, X, Check, CloudRain, Waves, Flower2, Sunrise, CloudSun, Coffee, CloudFog } from 'lucide-react';
 import MoonDisc from '../../../shared/ui/MoonDisc';
 import { getMoonInfo } from '../../../shared/utils/moonPhase';
 import { sleepAudio } from '../../intervention/utils/audioSynth';
@@ -78,11 +78,6 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
   // 麦克风会话代号：权限等待期间用户关掉弹窗时，迟到的流要立刻释放（否则麦克风常开泄漏）
   const micEpochRef = useRef(0);
   const [splHistory, setSplHistory] = useState<number[]>([]);
-  // 夜空色调：晚间 19-23 点带一层更深的蓝调渐变（随真实时间演化）
-  const eveningTint = useMemo(() => {
-    const h = new Date().getHours();
-    return Math.max(0, 1 - Math.abs(h - 21) / 4);
-  }, [isOpen]);
 
   // 星点背景：确定性伪随机分布（渲染稳定不闪烁），集中在上半区，随主题强调色着色
   const stars = useMemo(

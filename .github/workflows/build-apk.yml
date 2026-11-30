@@ -4,6 +4,8 @@ on:
   push:
     branches: [ main, master ]
     tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
   workflow_dispatch:
 
 # 顶层只读（第 135 轮收紧）：构建 job 执行 npm ci / 第三方规则拉取 / Gradle
@@ -22,6 +24,7 @@ concurrency:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout Source Code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -245,22 +248,26 @@ jobs:
       - name: Apply Fixed Signing Config (from GitHub Secrets)
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PW: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -z "$KEYSTORE_B64" ]; then
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PW" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PW" ]; then
             # 安全审计 A1：debug 变体 debuggable=true（run-as 可读应用私有数据）
             # 且每次签名不同，绝不允许以正式版本号出现在公开 Release 页面——
-            # 发布标签下缺 Secrets 必须硬失败；只有分支/手动构建才允许回退 debug
+            # 发布标签下缺任意签名 Secrets 必须硬失败；只有分支/PR/手动构建才允许回退 debug
             if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-              echo "::error::发布标签 $GITHUB_REF 必须先配置 ANDROID_KEYSTORE_BASE64（及 KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD），拒绝回退 debug 签名"
+              echo "::error::发布标签 $GITHUB_REF 必须完整配置 ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD，拒绝回退 debug 签名"
               exit 1
             fi
-            # 兜底：Secrets 未配置时保持旧的 debug 签名行为（每次构建签名不同，
+            # 兜底：Secrets 未完整配置时保持旧的 debug 签名行为（每次构建签名不同，
             # 覆盖安装需先卸载）。配置 Secrets 后本分支自动切换为固定签名 release
-            echo "::warning::未配置 ANDROID_KEYSTORE_BASE64，回退 debug 签名（更新需卸载重装）"
+            echo "::warning::未完整配置 Android 签名 Secrets，回退 debug 签名（更新需卸载重装）"
             echo "SIGN_VARIANT=debug" >> "$GITHUB_ENV"
             exit 0
           fi
           echo "$KEYSTORE_B64" | base64 -d > android/app/somnacare-release.keystore
+          chmod 600 android/app/somnacare-release.keystore
           # 签名配置片段入仓可审阅：android{} 块在 Gradle 中可合并
           cat tools/android-signing.gradle >> android/app/build.gradle
           # versionCode = CI 运行号：单调递增，覆盖安装永不拒装
@@ -305,6 +312,10 @@ jobs:
             exit 1
           fi
 
+      - name: Clean Up Ephemeral Keystore
+        if: always()
+        run: rm -f android/app/somnacare-release.keystore
+
       - name: Upload Standalone Offline APK
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -323,6 +334,7 @@ jobs:
       contents: write
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout Source Code (for Release Notes)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -399,7 +411,18 @@ jobs:
           EOF
           } > release_notes.md
 
-          gh release create "$TAG" "$RELEASE_NAME" \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "极光睡眠 SomnaCare $TAG" \
-            --notes-file release_notes.md
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG 已存在，幂等覆盖 APK 资产并更新说明"
+            gh release upload "$TAG" "$RELEASE_NAME" \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+            gh release edit "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "极光睡眠 SomnaCare $TAG" \
+              --notes-file release_notes.md
+          else
+            gh release create "$TAG" "$RELEASE_NAME" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "极光睡眠 SomnaCare $TAG" \
+              --notes-file release_notes.md
+          fi

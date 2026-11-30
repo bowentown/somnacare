@@ -1,5 +1,5 @@
 import React, { useEffect, useState  } from 'react';
-import { X, Moon, Clock, Sparkles, Check, Smartphone, Coffee, Bath, Flower2, BookOpen, Dumbbell, Wine, Utensils } from 'lucide-react';
+import { X, Moon, Clock, Check, Smartphone, Coffee, Bath, Flower2, BookOpen, Dumbbell, Wine, Utensils, Sunrise, CloudSun, CloudFog } from 'lucide-react';
 import { HABIT_OPTIONS as HABIT_CATALOG_LIST } from '../../intervention/utils/habitCatalog';
 import { buildRecordFromWindow } from '../utils/recordBuilder';
 
@@ -108,7 +108,6 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   const modalBg = theme?.cardBg || 'bg-[#1e293b]';
-  const modalBorder = theme?.cardBorder || 'border-slate-700';
   const innerBg = theme?.cardInnerBg || 'bg-[#0f172a]';
   const innerBorder = theme?.cardInnerBorder || 'border-slate-700';
   const accentBg = theme?.accentBg || 'bg-indigo-600 hover:bg-indigo-500';
@@ -309,30 +308,35 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
 
           {/* Morning Mood */}
           <div>
-            <label htmlFor="ml-mood" className="block text-xs font-bold text-white mb-1.5">晨起状态感受</label>
-            <div className="grid grid-cols-4 gap-2">
+            <span id="ml-mood-label" className="block text-xs font-bold text-white mb-1.5">晨起状态感受</span>
+            <div className="grid grid-cols-4 gap-2" role="group" aria-labelledby="ml-mood-label">
               {(
                 [
-                  { key: 'refreshed', label: '精力充沛', emoji: '⚡' },
-                  { key: 'neutral', label: '平淡一般', emoji: '😊' },
-                  { key: 'tired', label: '略微疲劳', emoji: '😐' },
-                  { key: 'groggy', label: '昏沉困倦', emoji: '🥱' },
+                  { key: 'refreshed', label: '精力充沛', icon: Sunrise },
+                  { key: 'neutral', label: '平淡一般', icon: CloudSun },
+                  { key: 'tired', label: '略微疲劳', icon: Coffee },
+                  { key: 'groggy', label: '昏沉困倦', icon: CloudFog },
                 ] as const
-              ).map((m) => (
-                <button
-                  type="button"
-                  key={m.key}
-                  onClick={() => setSelectedMood(m.key)}
-                  className={`p-3 rounded-2xl border flex flex-col items-center gap-1.5 text-xs transition-transform transition-colors cursor-pointer ${
-                    selectedMood === m.key
-                      ? `${accentBg} border-white ${theme?.accentFg ?? "text-white"} font-black shadow-lg scale-[1.02]`
-                      : `${innerBg} ${innerBorder} text-slate-200 hover:border-slate-400`
-                  }`}
-                >
-                  <span className="text-2xl">{m.emoji}</span>
-                  <span className="text-xs font-bold">{m.label}</span>
-                </button>
-              ))}
+              ).map((m) => {
+                const MoodIcon = m.icon;
+                const active = selectedMood === m.key;
+                return (
+                  <button
+                    type="button"
+                    key={m.key}
+                    aria-pressed={active}
+                    onClick={() => setSelectedMood(m.key)}
+                    className={`p-3 rounded-2xl border flex flex-col items-center gap-1.5 text-xs transition-transform transition-colors cursor-pointer ${
+                      active
+                        ? `${accentBg} border-white ${theme?.accentFg ?? 'text-white'} font-black shadow-lg scale-[1.02]`
+                        : `${innerBg} ${innerBorder} text-slate-200 hover:border-slate-400`
+                    }`}
+                  >
+                    <MoodIcon className="w-5 h-5" aria-hidden="true" />
+                    <span className="text-xs font-bold">{m.label}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 

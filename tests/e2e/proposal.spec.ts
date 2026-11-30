@@ -66,7 +66,6 @@ const readStore = (page: Page, key: string): Promise<any> =>
 
 test('启发式：跨午夜历史出卡 → 确认 → 落库 + 影子诊断记采纳', async ({ page }) => {
   const fixed = await openAt(page, 9, 30);   // 醒来 08:56 后 34 分钟：新鲜度门内
-  const today = dstr(0, fixed);
   await seed(page, {
     usageDays: [{ date: dstr(-1, fixed), lastActive: '00:33', firstActive: '08:56', nightPickups: 1 }],
     records: midnightRecords,
@@ -289,7 +288,6 @@ test('用户自检 = 显式要卡：模型拒绝不放行 → 自检解锁启发
   // 凌晨 03:30 打开 = 自动链路必然拒绝（还在睡的保护不可破），启发式合法
   const fixed = new Date();
   fixed.setHours(3, 30, 0, 0);
-  const now = fixed.getTime();
   // 14 夜事件（就寝 00:30 / 起床 07:30）——模型凌晨打开会拒绝，启发式 gate 全过
   let s = 42;
   const rnd = (): number => { s = (s * 1664525 + 1013904223) % 4294967296; return s / 4294967296; };
@@ -384,7 +382,6 @@ test('用户自检 = 显式要卡：模型拒绝不放行 → 自检解锁启发
 test('遗留会话清理：卡住 >24h 的监测会话不再压制提议卡', async ({ page }) => {
   const fixed = new Date();
   fixed.setHours(8, 30, 0, 0);
-  const today = dstr(0, fixed);
   const now = fixed.getTime();
 
   // 与模型路径用例同款事件合成（14 夜，就寝 23:40 / 起床 07:05）
@@ -567,7 +564,6 @@ test('后台驻留隔夜：恢复前台自动强制刷新 → 无需自检出卡
 test('模型路径：mock 原生 → decided 提议 + 引擎入影子档 + 自检报"跑通" → 采纳', async ({ page }) => {
   const fixed = new Date();
   fixed.setHours(8, 30, 0, 0);
-  const today = dstr(0, fixed);
   const now = fixed.getTime();
 
   // 合成 14 夜：07:05–23:40 每 8–18 分钟亮屏，夜里静默（就寝 23:40 / 起床 07:05）。

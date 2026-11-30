@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 
 /**
  * 用户旅程回归（第 55 轮）：扮演真实用户把核心路径走一遍。

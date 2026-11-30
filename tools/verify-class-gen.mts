@@ -12,7 +12,7 @@
  * 运行时机：构建之后（CI 里排在 Build 之后）。
  */
 import { readdirSync, statSync, readFileSync } from 'node:fs';
-import { join, relative, dirname } from 'node:path';
+import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));

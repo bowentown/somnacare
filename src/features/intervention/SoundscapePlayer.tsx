@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { Volume2, VolumeX, Play, Pause, Timer, Music2, Wind, X } from 'lucide-react';
+import { Volume2, Play, Pause, Timer, Music2, Wind, X } from 'lucide-react';
 import { sleepAudio } from './utils/audioSynth';
 import { SoundscapeTrack } from '../../shared/types/sleep';
 import { ThemeConfig } from '../../shared/theme/themeStyles';
@@ -355,14 +355,13 @@ const SoundscapePlayerInner: React.FC<{ theme: ThemeConfig; onClose: () => void 
         </button>
       )}
     </div>
-    </div>,
+    </div>
     {showBreath ? (
-      <div key="breath" ref={breathA11y.ref} {...breathA11y.dialogProps} aria-hidden="false" className="fixed inset-0 z-[160] bg-black/70 flex items-center justify-center p-5" onClick={() => setShowBreath(false)}>
+      <div key="breath" ref={breathA11y.ref} {...breathA11y.dialogProps} aria-hidden="false" className="fixed inset-0 z-[160] bg-black/75 flex items-center justify-center p-5" onClick={() => setShowBreath(false)}>
         <div
           data-no-swipe
           role="presentation"
-          className="w-full max-w-sm rounded-3xl p-5"
-          style={{ background: '#0c1220' }}
+          className={`w-full max-w-sm rounded-3xl p-5 ${theme.cardBg} border ${theme.cardBorder} shadow-2xl`}
           onClick={(e) => e.stopPropagation()}
         >
           <div className="flex items-center justify-between mb-3">
@@ -385,6 +384,7 @@ const SoundscapePlayerInner: React.FC<{ theme: ThemeConfig; onClose: () => void 
   );
 };
 
-// portal 包装：渲染到 body（祖先链带 transform，fixed 会退化）
-export const SoundscapePlayer: React.FC<{ theme: ThemeConfig; onClose: () => void }> = ({ theme, onClose }) =>
-  createPortal(<SoundscapePlayerInner theme={theme} onClose={onClose} />, document.body);
+// SoundscapePlayerInner 自身已通过单层 createPortal 挂载到 document.body（消除嵌套双 Portal）
+export const SoundscapePlayer: React.FC<{ theme: ThemeConfig; onClose: () => void }> = ({ theme, onClose }) => (
+  <SoundscapePlayerInner theme={theme} onClose={onClose} />
+);

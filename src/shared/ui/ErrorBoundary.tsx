@@ -1,4 +1,4 @@
-import React, { Component, ErrorInfo, ReactNode } from 'react';
+import { Component, ErrorInfo, ReactNode } from 'react';
 
 interface Props {
   children: ReactNode;
@@ -7,16 +7,18 @@ interface Props {
 interface State {
   hasError: boolean;
   error: Error | null;
+  confirmReset: boolean;
 }
 
 export class ErrorBoundary extends Component<Props, State> {
   public state: State = {
     hasError: false,
     error: null,
+    confirmReset: false,
   };
 
   public static getDerivedStateFromError(error: Error): State {
-    return { hasError: true, error };
+    return { hasError: true, error, confirmReset: false };
   }
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
@@ -27,9 +29,12 @@ export class ErrorBoundary extends Component<Props, State> {
     window.location.reload();
   };
 
-  // 最后的逃生口：崩溃可能由 localStorage 里的坏数据引起，重载只会读到
-  // 同一份坏数据再次崩溃（死循环）。给用户一条真正能出去的路。
+  // 最后的逃生口：需要二次确认防止崩溃页误触清空全部睡眠数据
   private handleReset = () => {
+    if (!this.state.confirmReset) {
+      this.setState({ confirmReset: true });
+      return;
+    }
     try { localStorage.clear(); } catch { /* ignore */ }
     window.location.reload();
   };
@@ -38,8 +43,10 @@ export class ErrorBoundary extends Component<Props, State> {
     if (this.state.hasError) {
       return (
         <div className="min-h-screen bg-[#070a12] text-white flex flex-col items-center justify-center p-6 text-center">
-          <div className="w-12 h-12 rounded-2xl bg-indigo-600/30 text-indigo-400 flex items-center justify-center text-xl mb-4 border border-indigo-500/40">
-            🌙
+          <div className="w-12 h-12 rounded-2xl bg-indigo-600/30 text-indigo-300 flex items-center justify-center mb-4 border border-indigo-500/40" aria-hidden="true">
+            <svg viewBox="0 0 24 24" className="w-6 h-6 fill-current">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+            </svg>
           </div>
           <h2 className="text-lg font-bold mb-2">应用界面出现小状况</h2>
           <p className="text-xs text-slate-400 mb-4 max-w-xs leading-relaxed">
@@ -49,16 +56,20 @@ export class ErrorBoundary extends Component<Props, State> {
           <button
             type="button"
             onClick={this.handleReload}
-            className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-transform transition-colors shadow-lg"
+            className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-transform transition-colors shadow-lg cursor-pointer"
           >
             重新加载应用
           </button>
           <button
             type="button"
             onClick={this.handleReset}
-            className="mt-3 px-5 py-2.5 rounded-xl bg-slate-800 border border-slate-600 text-slate-300 text-xs font-bold transition-transform transition-colors cursor-pointer hover:border-rose-500 hover:text-rose-300"
+            className={`mt-3 px-5 py-2.5 rounded-xl border text-xs font-bold transition-transform transition-colors cursor-pointer ${
+              this.state.confirmReset
+                ? 'bg-rose-600 border-rose-400 text-white'
+                : 'bg-slate-800 border-slate-600 text-slate-300 hover:border-rose-500 hover:text-rose-300'
+            }`}
           >
-            重置本地数据并重启
+            {this.state.confirmReset ? '再次点击确认清空全部本地数据' : '重置本地数据并重启'}
           </button>
         </div>
       );

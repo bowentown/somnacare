@@ -29,9 +29,6 @@ export interface RegularityResult {
 import { circularDev, clockMinutes, deviationToScore } from '../../../shared/utils/clockMath';
 import { nightsOnly, napsOnly } from './recordFilter';
 
-/** 一天 1440 分钟（SRI 的 24 小时滞后对照用）。 */
-const DAY_MIN = 1440;
-
 /**
  * 记录 → 睡眠区间（epoch 毫秒，start/end）。
  *

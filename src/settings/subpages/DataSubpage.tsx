@@ -94,7 +94,7 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
       })();
       const sessionActive = savedStart !== null;
       const sessionLine = sessionActive
-        ? `⓪ 监测会话：进行中（自 ${new Date(savedStart).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} 起，>14h 自动清理）——gate 5 压制提议，去睡眠页按"已醒来"结算`
+        ? `⓪ 监测会话：进行中（自 ${new Date(savedStart).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} 起，超 14h 自动清理）——监测期间暂不出自动提议，去睡眠页点“已醒来”结算`
         : '⓪ 监测会话：无';
       const model = computeModelProposal({
         events: ev?.events ?? [],
@@ -183,7 +183,7 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
       const resume = getLastResume();
       lines.push(
         resume
-          ? `⑧ 前台恢复触发：${new Date(resume.at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}（${resume.source === 'appstate' ? '原生生命周期' : 'WebView 可见性'}）→ ${resume.outcome ?? '引擎尚未回填（睡眠页未挂载或仍在计算）'}`
+          ? `⑧ 前台恢复触发：${new Date(resume.at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}（${resume.source === 'appstate' ? '系统切回前台' : '页面恢复可见'}）→ ${resume.outcome ?? '引擎尚未回填（睡眠页未挂载或仍在计算）'}`
           : '⑧ 前台恢复触发：本次冷启动后尚未发生（从后台切回时才会记录）',
       );
       setChainDiag(lines.join('\n'));
@@ -429,11 +429,11 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
           </button>
 
           <label
-            className={`py-2.5 px-3 rounded-xl ${theme.cardInnerBg} hover:opacity-90 border ${theme.cardBorder} text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-transform transition-colors cursor-pointer shadow`}
+            className={`relative py-2.5 px-3 rounded-xl ${theme.cardInnerBg} hover:opacity-90 border ${theme.cardBorder} text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-transform transition-colors cursor-pointer shadow focus-within:ring-2 focus-within:ring-white/80`}
           >
             <Upload className={`w-4 h-4 ${theme.accentText}`} />
             <span>导入备份文件</span>
-            <input type="file" accept=".json" onChange={handleImportFile} className="hidden" />
+            <input type="file" accept=".json" onChange={handleImportFile} className="sr-only" />
           </label>
         </div>
 

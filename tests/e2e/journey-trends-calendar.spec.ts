@@ -2,13 +2,10 @@ import { expect, test } from '@playwright/test';
 import {
   dstr,
   mkRecord,
-  mkRecordWithStages,
-  mockNativeUsage,
   navTo,
   NIGHT_SCHEMA,
   openAt,
   seed,
-  synthEvents,
   watchErrors,
 } from './_journeyHelpers';
 
@@ -31,7 +28,7 @@ test('旅程15 就诊摘要：预览可生成、可切换时刻、可下载', as
   await navTo(page, '趋势');
   await page.getByRole('button', { name: '生成就诊摘要' }).click();
   await expect(page.getByRole('img', { name: '就诊摘要预览' })).toBeVisible({ timeout: 8000 });
-  await page.getByRole('button', { name: '包含具体时刻' }).click();
+  await page.getByRole('checkbox', { name: '包含具体时刻' }).locator('xpath=ancestor::label[1]').click();
   await expect(page.getByRole('img', { name: '就诊摘要预览' })).toBeVisible();
 
   const [download] = await Promise.all([

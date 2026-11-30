@@ -225,7 +225,7 @@ export const AppOverlays: React.FC = () => {
       {codexOpen &&
         createPortal(
           <Suspense fallback={null}>
-            <TravelCodexModal onClose={() => uiStore.setState({ codexOpen: false })} />
+            <TravelCodexModal theme={currentTheme} onClose={() => uiStore.setState({ codexOpen: false })} />
           </Suspense>,
           document.body,
         )}

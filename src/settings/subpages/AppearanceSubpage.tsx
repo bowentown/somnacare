@@ -43,6 +43,8 @@ export const AppearanceSubpage: React.FC = () => {
   const soundOn = userProfile.monumentSoundEnabled !== false;
   const hapticStrength = getHapticStrength();
   const currentSky = getAmbientSkySpec(new Date().getHours(), theme.id);
+  // 浅高亮轨（纯黑银灰 / 暖琥珀 / 冰川青）开启时配深色圆点，消除纯黑下白点叠浅灰轨 1.44:1 低对比度
+  const activeThumbClass = theme.id === 'midnight' ? 'bg-white' : 'bg-slate-950';
 
   return (
     <SubpageShell title="外观与主题" subtitle="主题配色与声触氛围" theme={theme}>
@@ -123,14 +125,14 @@ export const AppearanceSubpage: React.FC = () => {
             }}
             aria-pressed={ambientOn}
             aria-label="环境光"
-            className="relative inline-flex items-center cursor-pointer shrink-0 active:scale-95 transition-transform duration-150"
+            className="relative inline-flex items-center cursor-pointer shrink-0 active:scale-95 transition-transform duration-150 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
           >
             <span
               className="block w-10 h-5 rounded-full transition-colors duration-200 relative"
               style={{ background: ambientOn ? theme.accentHex : '#475569' }}
             >
               <span
-                className="absolute top-0.5 left-0.5 w-4 h-4 bg-white rounded-full shadow-sm will-change-transform switch-thumb"
+                className={`absolute top-0.5 left-0.5 w-4 h-4 ${ambientOn ? activeThumbClass : 'bg-white'} rounded-full shadow-sm will-change-transform switch-thumb`}
                 style={{
                   transform: ambientOn ? 'translate3d(20px, 0, 0)' : 'translate3d(0, 0, 0)',
                 }}
@@ -160,14 +162,14 @@ export const AppearanceSubpage: React.FC = () => {
               }}
               aria-pressed={hapticStrength !== 'off'}
               aria-label="触感反馈（线性马达）"
-              className="relative inline-flex items-center cursor-pointer shrink-0 active:scale-95 transition-transform duration-150"
+              className="relative inline-flex items-center cursor-pointer shrink-0 active:scale-95 transition-transform duration-150 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
             >
               <span
                 className="block w-10 h-5 rounded-full transition-colors duration-200 relative"
                 style={{ background: hapticStrength !== 'off' ? theme.accentHex : '#475569' }}
               >
                 <span
-                  className="absolute top-0.5 left-0.5 w-4 h-4 bg-white rounded-full shadow-sm will-change-transform switch-thumb"
+                  className={`absolute top-0.5 left-0.5 w-4 h-4 ${hapticStrength !== 'off' ? activeThumbClass : 'bg-white'} rounded-full shadow-sm will-change-transform switch-thumb`}
                   style={{
                     transform: hapticStrength !== 'off' ? 'translate3d(20px, 0, 0)' : 'translate3d(0, 0, 0)',
                   }}
@@ -224,14 +226,14 @@ export const AppearanceSubpage: React.FC = () => {
             }}
             aria-pressed={soundOn}
             aria-label="纪念碑谷动态音效"
-            className="relative inline-flex items-center cursor-pointer shrink-0 active:scale-95 transition-transform duration-150"
+            className="relative inline-flex items-center cursor-pointer shrink-0 active:scale-95 transition-transform duration-150 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
           >
             <span
               className="block w-10 h-5 rounded-full transition-colors duration-200 relative"
               style={{ background: soundOn ? theme.accentHex : '#475569' }}
             >
               <span
-                className="absolute top-0.5 left-0.5 w-4 h-4 bg-white rounded-full shadow-sm will-change-transform switch-thumb"
+                className={`absolute top-0.5 left-0.5 w-4 h-4 ${soundOn ? activeThumbClass : 'bg-white'} rounded-full shadow-sm will-change-transform switch-thumb`}
                 style={{
                   transform: soundOn ? 'translate3d(20px, 0, 0)' : 'translate3d(0, 0, 0)',
                 }}

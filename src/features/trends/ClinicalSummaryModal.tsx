@@ -8,6 +8,7 @@ import { useModalA11y } from '../../shared/utils/modalA11y';
 import { setPetOverlayVisible } from '../pet/utils/petOverlay';
 import { tapTick } from '../../shared/utils/haptics';
 import { nativePlugin } from '../../shared/native/nativeBridge';
+import { Switch } from '../../shared/ui';
 
 interface Props {
   open: boolean;
@@ -35,6 +36,7 @@ export const ClinicalSummaryModal: React.FC<Props> = ({ open, onClose, records, 
   }, [open]);
   const [includeTimes, setIncludeTimes] = useState(false);
   const [zoomed, setZoomed] = useState(false);
+  const zoomA11y = useModalA11y(zoomed, () => setZoomed(false), '就诊摘要大图');
   const [preview, setPreview] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
@@ -109,7 +111,7 @@ export const ClinicalSummaryModal: React.FC<Props> = ({ open, onClose, records, 
       {...a11y.dialogProps}
       className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/90 animate-fadeIn"
     >
-      <div className="w-full max-w-sm bg-gradient-to-b from-[#0f172a] to-[#020617] border border-[#1e293b] rounded-3xl p-5 shadow-2xl space-y-4 max-h-[92dvh] overflow-y-auto no-scrollbar animate-modal-spring">
+      <div className={`w-full max-w-sm ${theme.cardBg} border ${theme.cardBorder} rounded-3xl p-5 shadow-2xl space-y-4 max-h-[92dvh] overflow-y-auto no-scrollbar animate-modal-spring`}>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5">
             <Stethoscope className={`w-4 h-4 ${theme.accentText}`} />
@@ -119,13 +121,13 @@ export const ClinicalSummaryModal: React.FC<Props> = ({ open, onClose, records, 
             type="button"
             onClick={onClose}
             aria-label="关闭就诊摘要预览"
-            className="w-10 h-10 rounded-full bg-slate-800/80 border border-slate-700 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer active:scale-90 transition-transform"
+            className={`w-10 h-10 rounded-full ${theme.cardInnerBg} border ${theme.cardInnerBorder} text-slate-300 hover:text-white flex items-center justify-center cursor-pointer active:scale-90 transition-transform`}
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="rounded-2xl overflow-hidden border border-slate-700/60 bg-black/40 flex items-center justify-center min-h-[280px]">
+        <div className={`rounded-2xl overflow-hidden border ${theme.cardInnerBorder} bg-black/40 flex items-center justify-center min-h-[280px]`}>
           {busy && !preview ? (
             <div className="flex items-center gap-2 text-slate-400 text-xs py-10">
               <Loader2 className="w-4 h-4 animate-spin" /> 正在绘制…
@@ -147,20 +149,15 @@ export const ClinicalSummaryModal: React.FC<Props> = ({ open, onClose, records, 
           <p className="text-[9px] text-slate-400 text-center -mt-2">点按预览可放大查看</p>
         )}
 
-        <button
-          type="button"
-          onClick={() => setIncludeTimes((v) => !v)}
-          aria-pressed={includeTimes}
-          className="flex items-center gap-2.5 cursor-pointer py-2.5 -my-2.5"
-        >
-          <span className={`relative w-10 h-5 rounded-full transition-colors ${includeTimes ? 'bg-sky-500' : 'bg-slate-600'}`}>
-            <span
-              className="absolute top-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform transition-colors"
-              style={{ left: includeTimes ? '22px' : '2px' }}
-            />
-          </span>
+        <div className="flex items-center justify-between gap-2.5 py-1">
           <span className="text-[11px] font-bold text-slate-200">包含具体时刻</span>
-        </button>
+          <Switch
+            checked={includeTimes}
+            onChange={setIncludeTimes}
+            ariaLabel="包含具体时刻"
+            onClass={theme.accentBg.split(' ')[0]}
+          />
+        </div>
         <p className="text-[10px] text-slate-400 leading-relaxed -mt-1">不含梦境、心情与习惯记录</p>
 
         {note && <p className="text-[11px] text-rose-300 font-bold">{note}</p>}
@@ -169,8 +166,7 @@ export const ClinicalSummaryModal: React.FC<Props> = ({ open, onClose, records, 
           type="button"
           onClick={() => void handleExport()}
           disabled={busy || !preview}
-          style={{ background: theme.accentHex }}
-          className="w-full py-3 rounded-2xl text-[#0b1026] text-xs font-black shadow-lg active:scale-95 transition-transform cursor-pointer disabled:opacity-40 flex items-center justify-center gap-1.5"
+          className={`w-full py-3 rounded-2xl ${theme.accentBg} ${theme.accentFg} text-xs font-black shadow-lg active:scale-95 transition-transform cursor-pointer disabled:opacity-40 flex items-center justify-center gap-1.5`}
         >
           <Share2 className="w-4 h-4" />
           {busy ? '处理中…' : '保存 / 分享'}
@@ -179,9 +175,9 @@ export const ClinicalSummaryModal: React.FC<Props> = ({ open, onClose, records, 
 
       {zoomed && preview && (
         <div
+          ref={zoomA11y.ref}
+          {...zoomA11y.dialogProps}
           className="fixed inset-0 z-[120] bg-black/95 overflow-auto"
-          role="dialog"
-          aria-label="就诊摘要大图"
           onClick={() => setZoomed(false)}
         >
           <img

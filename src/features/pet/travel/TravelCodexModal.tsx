@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { X, Lock, Compass, Sparkles, ChevronRight, Gift } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { X, Lock, Compass, Sparkles, Gift } from 'lucide-react';
 import type { ContinentType, TravelPostcard } from '../types/travel';
 
 // 大洲标签：ready 与否由 ART_READY_CONTINENTS 驱动——补齐插画后把大洲加进
@@ -15,14 +15,17 @@ import { getTravelProgress, loadTravelState, TRIP_ENERGY_TARGET } from '../servi
 import { useModalA11y } from '../../../shared/utils/modalA11y';
 import { PostcardCard } from './PostcardCard';
 import { MoonEnergy } from '../../sleep/components/MoonEnergy';
+import { APP_THEMES, type ThemeConfig } from '../../../shared/theme/themeStyles';
 
 interface Props {
   onClose: () => void;
+  theme?: ThemeConfig;
 }
 
 type TabFilter = 'all' | ContinentType;
 
-export const TravelCodexModal: React.FC<Props> = ({ onClose }) => {
+export const TravelCodexModal: React.FC<Props> = ({ onClose, theme }) => {
+  const activeTheme = theme ?? APP_THEMES.midnight;
   const modalA11y = useModalA11y(true, onClose, '大肥鱼的漫游图鉴');
   const [tab, setTab] = useState<TabFilter>('all');
   const [selectedCard, setSelectedCard] = useState<TravelPostcard | null>(null);
@@ -77,11 +80,10 @@ export const TravelCodexModal: React.FC<Props> = ({ onClose }) => {
     <div
       ref={modalA11y.ref}
       {...modalA11y.dialogProps}
-      className="fixed inset-0 z-[95] flex flex-col bg-[#020617] text-[#f1f5f9]"
-      style={{ backgroundColor: '#020617' }}
+      className={`fixed inset-0 z-[95] flex flex-col ${activeTheme.pageBg} text-[#f1f5f9]`}
     >
       {/* 顶栏 */}
-      <div className="shrink-0 flex items-center justify-between px-4 pt-3 pb-2.5 border-b border-slate-800/80 bg-slate-950/95">
+      <div className={`shrink-0 flex items-center justify-between px-4 pt-3 pb-2.5 border-b ${activeTheme.cardInnerBorder} bg-black/25`}>
         <div className="flex items-center gap-2.5">
           <div
             className="w-9 h-9 rounded-xl flex items-center justify-center shadow-md"

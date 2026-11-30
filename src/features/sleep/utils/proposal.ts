@@ -49,10 +49,6 @@ export function epochOfEvent(dateKey: string, hhmm: string, kind: 'lastActive' |
   return new Date(y, mo - 1, d + dayShift, h, mi, 0, 0).getTime();
 }
 
-function pad(n: number): string {
-  return String(n).padStart(2, '0');
-}
-
 /**
  * computeProposal 的带轨迹版本：模型诊断卡的"自检"需要知道启发式
  * 【被哪道门拦住】——此前整条链路失败是静默的（返回 null 无任何解释），

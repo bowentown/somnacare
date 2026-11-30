@@ -135,7 +135,7 @@ export const TrendsSummarySection: React.FC<TrendsSummarySectionProps> = React.m
           </p>
           {sri && (
             <div className="flex items-center justify-between">
-              <span className="text-[10px] font-mono text-slate-400">SRI</span>
+              <span className="text-[10px] text-slate-400">节律稳定度 <span className="font-mono">SRI</span></span>
               <span className="font-display font-bold text-sm text-slate-200">{sri.sri}</span>
             </div>
           )}
@@ -143,7 +143,7 @@ export const TrendsSummarySection: React.FC<TrendsSummarySectionProps> = React.m
         </div>
       ) : (
         <p className={`text-[11px] ${textMuted} leading-relaxed`}>
-          📊 记录满 3 晚后，这里会显示作息规律度（就寝与起床的稳定程度）
+          记录满 3 晚后，这里会显示作息规律度（就寝与起床的稳定程度）
         </p>
       )}
 
@@ -172,14 +172,14 @@ export const TrendsSummarySection: React.FC<TrendsSummarySectionProps> = React.m
               按科学建议采用 <span className="font-mono">{scheduleSuggestion.bed} – {scheduleSuggestion.wake}</span>
             </span>
             <span className={`text-[10px] font-bold ${theme.accentText}`}>
-              {scheduleSuggestion.basis === 'msf' ? 'MSFsc 锚定' : '需求推算'}
+              {scheduleSuggestion.basis === 'msf' ? '生物钟锚定' : '需求推算'}
             </span>
           </button>
         )}
-        <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
-          <span>MSFsc {msf ? msf.label : '—'}</span>
+        <div className="flex items-center justify-between text-[10px] text-slate-400">
+          <span>生物钟中点 <span className="font-mono">MSFsc {msf ? msf.label : '—'}</span></span>
           {debt.nights >= 3 && debt.debtMinutes >= 30 && (
-            <span>睡债 +{formatDurationChinese(debt.debtMinutes)}</span>
+            <span className="font-mono">睡债 +{formatDurationChinese(debt.debtMinutes)}</span>
           )}
         </div>
         {need.basis !== 'personal' && (
@@ -190,7 +190,7 @@ export const TrendsSummarySection: React.FC<TrendsSummarySectionProps> = React.m
       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
         {weekReport.streak > 0 && (
           <p className={`text-[11px] font-bold ${theme.accentText}`}>
-            🔥 连续达标 {weekReport.streak} 晚{weekReport.graceUsed ? '（今晚续上）' : ''}
+            连续达标 {weekReport.streak} 晚{weekReport.graceUsed ? '（今晚续上）' : ''}
           </p>
         )}
         {sum.best && (

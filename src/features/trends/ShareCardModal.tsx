@@ -1,13 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { tapTick } from '../../shared/utils/haptics';
 import { createPortal } from 'react-dom';
-import { X, Share2, Download, Loader2 } from 'lucide-react';
+import { X, Share2, Loader2 } from 'lucide-react';
 import { ThemeConfig } from '../../shared/theme/themeStyles';
 import { SleepRecord } from '../../shared/types/sleep';
 import { renderWeeklyCard } from './utils/sleepShareCard';
 import { useModalA11y } from '../../shared/utils/modalA11y';
+import { Switch } from '../../shared/ui/Switch';
 import { setPetOverlayVisible } from '../pet/utils/petOverlay';
-import { isNativePlatform } from '../sleep/utils/nativeAlarmScheduler';
 import { nativePlugin } from '../../shared/native/nativeBridge';
 
 interface Props {
@@ -102,31 +102,13 @@ export const ShareCardModal: React.FC<Props> = ({ open, onClose, records, theme 
 
   if (!open) return null;
 
-  const Toggle = ({ label, on, set }: { label: string; on: boolean; set: (v: boolean) => void }) => (
-    <button
-      type="button"
-      onClick={() => set(!on)}
-      aria-pressed={on}
-      className="flex items-center gap-2.5 cursor-pointer py-2.5 -my-2.5"
-    >
-      <span className={`relative w-10 h-5 rounded-full transition-colors ${on ? 'bg-sky-500' : 'bg-slate-600'}`}>
-        <span
-          className="absolute top-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform transition-colors"
-          style={{ left: on ? '22px' : '2px' }}
-        />
-      </span>
-      <span className="text-[11px] font-bold text-slate-200">{label}</span>
-    </button>
-  );
-
   return createPortal(
     <div
       ref={modalA11y.ref}
       {...modalA11y.dialogProps}
-      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/90 animate-fadeIn"
-      style={{ backgroundColor: 'rgba(2, 6, 23, 0.92)' }}
+      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/85 animate-fadeIn"
     >
-      <div className="w-full max-w-sm bg-gradient-to-b from-[#0f172a] to-[#020617] border border-[#1e293b] rounded-3xl p-5 shadow-2xl space-y-4 max-h-[92dvh] overflow-y-auto no-scrollbar animate-modal-spring">
+      <div className={`w-full max-w-sm ${theme.cardBg} border ${theme.cardBorder} rounded-3xl p-5 shadow-2xl space-y-4 max-h-[92dvh] overflow-y-auto no-scrollbar animate-modal-spring`}>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5">
             <Share2 className={`w-4 h-4 ${theme.accentText}`} />
@@ -157,8 +139,24 @@ export const ShareCardModal: React.FC<Props> = ({ open, onClose, records, theme 
 
         {/* 内容开关（隐私：默认只放聚合数字） */}
         <div className="flex items-center gap-5 px-1">
-          <Toggle label="显示规律度" on={showRegularity} set={setShowRegularity} />
-          <Toggle label="显示平均时长" on={showDuration} set={setShowDuration} />
+          <div className="flex items-center gap-2.5">
+            <Switch
+              checked={showRegularity}
+              onChange={setShowRegularity}
+              ariaLabel="显示规律度"
+              onClass={theme.accentBg}
+            />
+            <span className="text-[11px] font-bold text-slate-200">显示规律度</span>
+          </div>
+          <div className="flex items-center gap-2.5">
+            <Switch
+              checked={showDuration}
+              onChange={setShowDuration}
+              ariaLabel="显示平均时长"
+              onClass={theme.accentBg}
+            />
+            <span className="text-[11px] font-bold text-slate-200">显示平均时长</span>
+          </div>
         </div>
         <p className="text-[10px] text-slate-400 leading-relaxed -mt-1">
           卡片只包含聚合数字，不含具体就寝/起床时刻与梦境记录，可放心分享。

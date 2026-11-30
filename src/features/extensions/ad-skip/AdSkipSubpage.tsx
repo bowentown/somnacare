@@ -342,7 +342,7 @@ export const AdSkipSubpage: React.FC = () => {
           <div className="px-5 pb-4 -mt-1 flex items-center justify-between gap-2 text-[10px]">
             <span className={adSkip.enabled && adSkip.serviceEnabled ? 'text-emerald-400 font-bold' : 'text-slate-400'}>
               {adSkip.enabled ? (adSkip.serviceEnabled ? '已生效' : '待授权') : '已关闭'}
-              <span className="text-slate-500 font-mono font-normal"> · 已跳过 {adSkip.hits} 次</span>
+              <span className="text-slate-400 font-mono font-normal"> · 已跳过 {adSkip.hits} 次</span>
             </span>
             <button
               type="button"
@@ -462,7 +462,7 @@ export const AdSkipSubpage: React.FC = () => {
                 <div className="min-w-0">
                   <p className="text-[10px] font-bold text-slate-300">
                     Shizuku 守护
-                    <span className="ml-1 font-normal text-slate-500">可选</span>
+                    <span className="ml-1 font-normal text-slate-400">可选</span>
                   </p>
                   <p className={`text-[10px] ${shizuku.granted ? 'text-emerald-400' : 'text-slate-400'}`}>
                     {shizukuStatusText}
@@ -673,7 +673,7 @@ export const AdSkipSubpage: React.FC = () => {
                 onChange={(e) => setAppQuery(e.target.value)}
                 placeholder="输入应用名或包名筛选…"
                 aria-label="搜索本机应用"
-                className={`w-full px-3.5 py-2 rounded-xl bg-slate-900/80 border ${theme.cardInnerBorder} text-xs text-white placeholder:text-slate-500 focus:outline-none ${theme.focusRing}`}
+                className={`w-full px-3.5 py-2 rounded-xl bg-slate-900/80 border ${theme.cardInnerBorder} text-xs text-white placeholder:text-slate-400 focus:outline-none ${theme.focusRing}`}
               />
               {appsLoading ? (
                 <p className="text-[11px] text-slate-400 py-2 text-center">正在读取本机应用…</p>

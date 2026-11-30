@@ -7,7 +7,7 @@
  * 报告的方法论约束：本护栏做过反向验证（造缺陷必须报红）。
  */
 import { readdirSync, statSync, readFileSync } from 'node:fs';
-import { join, relative, dirname } from 'node:path';
+import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SRC = fileURLToPath(new URL('../src', import.meta.url)).replace(/\/$/, '');

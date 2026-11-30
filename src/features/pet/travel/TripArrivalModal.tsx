@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { Sparkles, Heart } from 'lucide-react';
+import { Sparkles, Heart, MailOpen } from 'lucide-react';
 import type { TravelPostcard } from '../types/travel';
 import { getPostcardById } from '../data/travelPostcards';
 import { clearPendingArrival, TRIP_ENERGY_TARGET } from '../services/travelService';
 import { createPostcardMoment } from '../utils/petMoments';
 import { useModalA11y } from '../../../shared/utils/modalA11y';
+import { getCurrentTheme, useProfileStore } from '../../../shared/store/profileStore';
 import { PostcardCard } from './PostcardCard';
 
 interface Props {
@@ -15,6 +16,7 @@ interface Props {
 
 export const TripArrivalModal: React.FC<Props> = ({ postcardId, onClose, onOpenMoments }) => {
   const modalA11y = useModalA11y(true, onClose, '大肥鱼寄来明信片');
+  const theme = getCurrentTheme(useProfileStore((s) => s.profile));
   const [opened, setOpened] = useState(false);
   const card: TravelPostcard | undefined = getPostcardById(postcardId);
 
@@ -52,8 +54,7 @@ export const TripArrivalModal: React.FC<Props> = ({ postcardId, onClose, onOpenM
       style={{ backgroundColor: 'rgba(2, 6, 23, 0.92)' }}
     >
       <div
-        className="w-full max-w-sm border border-[#1e293b] rounded-3xl p-5 shadow-2xl flex flex-col items-center text-center space-y-4 animate-modal-spring"
-        style={{ background: 'linear-gradient(180deg, #0f172a, #020617)' }}
+        className={`w-full max-w-sm ${theme.cardBg} border ${theme.cardBorder} rounded-3xl p-5 shadow-2xl flex flex-col items-center text-center space-y-4 animate-modal-spring`}
       >
         {/* 顶部标题与徽章 */}
         <div className="space-y-1">
@@ -99,10 +100,10 @@ export const TripArrivalModal: React.FC<Props> = ({ postcardId, onClose, onOpenM
             <button
               type="button"
               onClick={handleOpenEnvelope}
-              style={{ background: '#0ea5e9' }}
-              className="w-full py-3 rounded-2xl text-[#0b1026] text-xs font-bold shadow-lg active:scale-95 transition-transform cursor-pointer"
+              className={`w-full py-3 rounded-2xl ${theme.accentBg} ${theme.accentFg} text-xs font-bold shadow-lg active:scale-95 transition-transform cursor-pointer flex items-center justify-center gap-1.5`}
             >
-              ✉️ 拆开信封并查看
+              <MailOpen className="w-4 h-4" aria-hidden="true" />
+              <span>拆开信封并查看</span>
             </button>
             {/* 不想看仪式的用户也有一条出路——此前未拆封状态没有任何关闭控件，
                 只能靠返回键/Escape（第 81 轮视觉审查） */}

@@ -434,7 +434,7 @@ export const ScheduleSubpage: React.FC = () => {
           </div>
           <div className="min-w-0">
             <h3 className="text-sm font-black text-white">关怀提醒</h3>
-            <p className="text-[10px] text-slate-400">只在原生应用生效；权限沿用首次询问纪律</p>
+            <p className="text-[10px] text-slate-400">仅在原生应用生效，开启提醒时才会请求通知权限</p>
           </div>
         </div>
         {([

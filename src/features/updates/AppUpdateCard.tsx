@@ -313,7 +313,7 @@ export const AppUpdateCard: React.FC<Props> = ({ theme }) => {
             <div className="space-y-2.5">
               <div className="flex items-baseline justify-between gap-3">
                 <p className="text-sm font-black text-white">发现新版本 {release.tag}</p>
-                <p className="text-[9px] font-mono text-slate-500 shrink-0">
+                <p className="text-[9px] font-mono text-slate-400 shrink-0">
                   {release.publishedAt ? release.publishedAt.slice(0, 10) : '未标注日期'}
                 </p>
               </div>

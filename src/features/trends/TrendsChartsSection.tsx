@@ -490,7 +490,7 @@ export const TrendsChartsSection: React.FC<TrendsChartsSectionProps> = React.mem
                       {label} {stageAvg[key]}%
                     </span>
                   ))}
-                  <span className="ml-auto text-slate-500">近 7 晚平均</span>
+                  <span className="ml-auto text-slate-400">近 7 晚平均</span>
                 </div>
               </div>
             </div>
@@ -507,7 +507,7 @@ export const TrendsChartsSection: React.FC<TrendsChartsSectionProps> = React.mem
                     />
                     {targetLabel}
                   </span>
-                  <span className="text-slate-500 shrink-0 font-mono tabular-nums">
+                  <span className="text-slate-400 shrink-0 font-mono tabular-nums">
                     {activeSleep
                       ? `${activeSleep.record.date.slice(5)} ${activeSleep.record.bedtime}→${activeSleep.record.wakeTime}`
                       : '点按任一行查看'}
