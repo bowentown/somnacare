@@ -65,7 +65,7 @@ export const GroupedRow: React.FC<GroupedRowProps> = ({
     <>
       <div className="flex items-center gap-3 min-w-0 flex-1">
         <div
-          className={`w-8 h-8 rounded-[10px] ${theme.cardInnerBg} border ${theme.cardInnerBorder} ${theme.accentText} flex items-center justify-center shrink-0`}
+          className={`w-8 h-8 rounded-[10px] bg-white/[0.04] ${theme.accentText} flex items-center justify-center shrink-0`}
         >
           {icon}
         </div>

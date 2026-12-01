@@ -570,10 +570,10 @@ test('旅程41 桌面小组件矩阵：4 款预览、原生同步/固定请求�
   expect(synced.length).toBeGreaterThanOrEqual(1);
   expect(typeof synced[synced.length - 1].weekDots).toBe('string');
 
-  // v1.47.0 零 Emoji 与深度联动回归锁：页面不含旧丑 Emoji，大肥鱼真实头像在场，补录按钮直达手动补录弹窗
+  // v1.49.1 零 Emoji 与原创矢量徽章回归锁：页面不含旧丑 Emoji，大肥鱼原创矢量月鲸徽章在场
   const regionText = await region.innerText();
   expect(regionText).not.toMatch(/[🐋🐳🌙🫧👁]/u);
-  await expect(region.getByAltText('大肥鱼立绘')).toBeVisible();
+  await expect(region.getByRole('img', { name: /大肥鱼/ }).first()).toBeVisible();
 
   // 点击 4×2 节律卡的「添加到桌面」应把 kind='rhythm' 送入原生 requestPinWidget
   await region.getByRole('button', { name: '添加到桌面' }).nth(2).click();

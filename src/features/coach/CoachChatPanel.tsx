@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { ChevronDown, ChevronsUpDown, Loader2, MessageSquare, Moon, Plus, Send } from 'lucide-react';
+import { ChevronDown, Loader2, MessageSquare, Moon, Plus, Send } from 'lucide-react';
 import type { ChatMessage } from '../../shared/types/sleep';
 import type { ThemeConfig } from '../../shared/theme/themeStyles';
 import { stripMd } from '../../shared/utils/markdown';
@@ -33,8 +33,6 @@ interface CoachChatPanelProps {
   theme: ThemeConfig;
   sessionTitle: string;
   chatMessages: ChatMessage[];
-  chatCollapsed: boolean;
-  onToggleCollapse: () => void;
   onOpenSessions: () => void;
   onNewSession: () => void;
   inputText: string;
@@ -51,8 +49,6 @@ export const CoachChatPanel: React.FC<CoachChatPanelProps> = React.memo(function
   theme,
   sessionTitle,
   chatMessages,
-  chatCollapsed,
-  onToggleCollapse,
   onOpenSessions,
   onNewSession,
   inputText,
@@ -87,7 +83,7 @@ export const CoachChatPanel: React.FC<CoachChatPanelProps> = React.memo(function
     const el = promptRowRef.current;
     if (!el) return;
     return attachHScroll(el);
-  }, [chatCollapsed]);
+  }, []);
 
   useEffect(() => {
     const el = chatScrollRef.current;
@@ -100,7 +96,7 @@ export const CoachChatPanel: React.FC<CoachChatPanelProps> = React.memo(function
   }, [chatMessages, isSendingChat, chatStickRef]);
 
   return (
-    <div className={`${theme.cardBg} rounded-[26px] p-4 border ${theme.cardBorder} surface-specular flex flex-col ${chatCollapsed ? 'h-auto' : 'h-[540px]'}`}>
+    <div className={`${theme.cardBg} rounded-[24px] p-4 border ${theme.cardBorder} surface-specular flex flex-col flex-1 min-h-[420px]`}>
       {/* 会话顶栏 */}
       <div className={`flex items-center justify-between pb-3 border-b ${theme.cardInnerBorder} shrink-0`}>
         <button
@@ -110,144 +106,104 @@ export const CoachChatPanel: React.FC<CoachChatPanelProps> = React.memo(function
           className="flex items-center gap-2 min-w-0 cursor-pointer group"
         >
           <MessageSquare className={`w-4 h-4 ${theme.accentText} shrink-0`} />
-          <span className="text-[13px] font-semibold text-white truncate max-w-[190px]">{sessionTitle}</span>
+          <span className="text-[13px] font-semibold text-white truncate max-w-[210px]">{sessionTitle}</span>
           <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0 group-hover:text-white transition-colors" />
         </button>
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={onNewSession}
-            aria-label="开始新对话"
-            className={`p-2 rounded-xl ${theme.cardInnerBg} border ${theme.cardInnerBorder} ${theme.accentText} hover:opacity-80 transition-transform transition-colors cursor-pointer`}
-          >
-            <Plus className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={onToggleCollapse}
-            aria-label={chatCollapsed ? '展开聊天卡片' : '收起聊天卡片'}
-            className={`p-2 rounded-xl ${theme.cardInnerBg} border ${theme.cardInnerBorder} ${theme.accentText} hover:opacity-80 transition-transform transition-colors cursor-pointer`}
-          >
-            <ChevronsUpDown className="w-4 h-4" />
-          </button>
-        </div>
-      </div>
-
-      {chatCollapsed && (
         <button
           type="button"
-          onClick={onToggleCollapse}
-          aria-label="展开聊天卡片查看对话"
-          className="flex items-center gap-2 py-2.5 text-left cursor-pointer min-w-0"
+          onClick={onNewSession}
+          aria-label="开始新对话"
+          className={`w-8 h-8 rounded-full bg-white/[0.05] hover:bg-white/[0.1] ${theme.accentText} flex items-center justify-center active:scale-90 transition-transform transition-colors cursor-pointer shrink-0`}
         >
-          {(() => {
-            const last = chatMessages[chatMessages.length - 1];
-            if (!last) {
-              return <span className={`text-[11px] ${theme.textMuted}`}>暂无消息 · 点按展开对话</span>;
-            }
-            return (
-              <>
-                <span className={`text-[9px] font-black shrink-0 ${last.role === 'user' ? theme.accentText : 'text-emerald-300'}`}>
-                  {last.role === 'user' ? '我' : '鱼'}
-                </span>
-                <span className="text-[11px] text-slate-300 truncate">
-                  {stripMd(last.content).replace(/\s+/g, ' ').slice(0, 60)}
-                </span>
-              </>
-            );
-          })()}
+          <Plus className="w-4 h-4" />
         </button>
-      )}
+      </div>
 
-      {!chatCollapsed && (
-        <>
-          <div
-            ref={chatScrollRef}
-            onScroll={(e) => {
-              const el = e.currentTarget;
-              chatStickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
-            }}
-            className="flex-1 overflow-y-auto py-2 space-y-3 pr-1 text-xs no-scrollbar swipe-nested"
-          >
-            {chatMessages.length === 0 && (
-              <div className="flex flex-col items-center justify-center py-9 gap-3 select-none" aria-hidden>
-                <div
-                  className="w-16 h-16 rounded-full flex items-center justify-center"
-                  style={{ background: `radial-gradient(circle, ${theme.accentHex}24 0%, transparent 72%)` }}
-                >
-                  <Moon className={`w-8 h-8 ${theme.accentText}`} />
-                </div>
-                <span className={`text-[11px] ${theme.accentText} font-medium tracking-[0.28em]`}>懂睡眠 · 更懂你</span>
-              </div>
-            )}
-            {chatMessages.map((msg) => (
-              <ChatBubble
-                key={msg.id}
-                msg={msg}
-                bubbleUserCls={`${theme.accentBg.split(' ')[0]} ${theme.accentFg} font-medium`}
-                bubbleBotCls="bg-white/[0.04] text-slate-100 border border-white/[0.06]"
-              />
-            ))}
-
-            {persistFailed && !isSendingChat && (
-              <p className="text-[10px] text-amber-300 py-1">
-                存储空间不足，最新对话可能没有保存——重开应用后会回到上次成功保存的位置。
-              </p>
-            )}
-
-            {isSendingChat && (
-              <div className={`flex items-center gap-1.5 ${theme.accentText} text-xs py-1`}>
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>顾问正在组织回复...</span>
-              </div>
-            )}
-          </div>
-
-          <div
-            ref={promptRowRef}
-            data-native-hscroll
-            className="py-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0 -mx-1 px-1"
-          >
-            {quickPrompts.map((prompt, i) => (
-              <button
-                key={i}
-                type="button"
-                onClick={() => onSend(prompt)}
-                disabled={isSendingChat}
-                className={`text-xs whitespace-nowrap px-3 py-1 rounded-full ${theme.cardInnerBg} hover:opacity-80 text-slate-300 border ${theme.cardInnerBorder} transition-transform transition-colors shrink-0 cursor-pointer`}
-              >
-                {prompt}
-              </button>
-            ))}
-          </div>
-
-          <div className={`pt-2.5 border-t ${theme.cardInnerBorder} flex items-center gap-2 shrink-0`}>
-            <input
-              ref={chatInputRef}
-              type="text"
-              value={inputText}
-              onChange={(e) => onInputChange(e.target.value)}
-              onFocus={() => setChatTypingFocus(true)}
-              onBlur={() => setChatTypingFocus(false)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) onSend();
-              }}
-              enterKeyHint="send"
-              placeholder="输入睡眠疑问..."
-              className={`flex-1 ${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-2xl px-4 py-2.5 text-xs text-white placeholder-slate-400 focus:outline-none ${theme.focusRing} font-medium`}
-            />
-            <button
-              type="button"
-              aria-label="发送睡眠疑问"
-              onClick={() => onSend()}
-              disabled={!inputText.trim() || isSendingChat}
-              className={`min-w-10 min-h-10 p-0 flex items-center justify-center rounded-2xl ${theme.accentBg} disabled:opacity-40 ${theme.accentFg} transition-transform transition-colors cursor-pointer`}
+      <div
+        ref={chatScrollRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          chatStickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+        }}
+        className="flex-1 overflow-y-auto py-3 space-y-3 pr-1 text-xs no-scrollbar swipe-nested flex flex-col"
+      >
+        {chatMessages.length === 0 && (
+          <div className="flex-1 flex flex-col items-center justify-center py-6 gap-2.5 select-none" aria-hidden>
+            <div
+              className="w-14 h-14 rounded-full flex items-center justify-center"
+              style={{ background: `radial-gradient(circle, ${theme.accentHex}20 0%, transparent 72%)` }}
             >
-              <Send className="w-4 h-4" />
-            </button>
+              <Moon className={`w-7 h-7 ${theme.accentText}`} />
+            </div>
+            <span className={`text-[11px] ${theme.accentText} font-medium tracking-[0.26em] opacity-85`}>懂睡眠 · 更懂你</span>
           </div>
-        </>
-      )}
+        )}
+        {chatMessages.map((msg) => (
+          <ChatBubble
+            key={msg.id}
+            msg={msg}
+            bubbleUserCls={`${theme.accentBg.split(' ')[0]} ${theme.accentFg} font-medium`}
+            bubbleBotCls="bg-white/[0.04] text-slate-100"
+          />
+        ))}
+
+        {persistFailed && !isSendingChat && (
+          <p className="text-[10px] text-amber-300 py-1">
+            存储空间不足，最新对话可能没有保存——重开应用后会回到上次成功保存的位置。
+          </p>
+        )}
+
+        {isSendingChat && (
+          <div className={`flex items-center gap-1.5 ${theme.accentText} text-xs py-1`}>
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <span>顾问正在组织回复...</span>
+          </div>
+        )}
+      </div>
+
+      <div
+        ref={promptRowRef}
+        data-native-hscroll
+        className="py-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0 -mx-1 px-1"
+      >
+        {quickPrompts.map((prompt, i) => (
+          <button
+            key={i}
+            type="button"
+            onClick={() => onSend(prompt)}
+            disabled={isSendingChat}
+            className="text-[11px] whitespace-nowrap px-3 py-1.5 rounded-full bg-white/[0.04] hover:bg-white/[0.08] text-slate-300 transition-colors shrink-0 cursor-pointer"
+          >
+            {prompt}
+          </button>
+        ))}
+      </div>
+
+      <div className={`pt-2.5 border-t ${theme.cardInnerBorder} flex items-center gap-2 shrink-0`}>
+        <input
+          ref={chatInputRef}
+          type="text"
+          value={inputText}
+          onChange={(e) => onInputChange(e.target.value)}
+          onFocus={() => setChatTypingFocus(true)}
+          onBlur={() => setChatTypingFocus(false)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) onSend();
+          }}
+          enterKeyHint="send"
+          placeholder="输入睡眠疑问..."
+          className={`flex-1 ${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-2xl px-4 py-2.5 text-xs text-white placeholder-slate-400 focus:outline-none ${theme.focusRing} font-medium`}
+        />
+        <button
+          type="button"
+          aria-label="发送睡眠疑问"
+          onClick={() => onSend()}
+          disabled={!inputText.trim() || isSendingChat}
+          className={`min-w-10 min-h-10 p-0 flex items-center justify-center rounded-2xl ${theme.accentBg} disabled:opacity-40 ${theme.accentFg} transition-transform transition-colors cursor-pointer`}
+        >
+          <Send className="w-4 h-4" />
+        </button>
+      </div>
     </div>
   );
 });

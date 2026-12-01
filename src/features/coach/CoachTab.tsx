@@ -130,24 +130,6 @@ const CoachTabInner: React.FC = () => {
   const chatStickRef = useRef(true);
   const chatInputRef = useRef<HTMLInputElement>(null);
 
-  const [chatCollapsed, setChatCollapsed] = useState(() => {
-    try {
-      return localStorage.getItem('somnacare_chat_collapsed') === '1';
-    } catch {
-      return false;
-    }
-  });
-  const toggleChatCollapsed = () => {
-    setChatCollapsed((v) => {
-      try {
-        localStorage.setItem('somnacare_chat_collapsed', v ? '0' : '1');
-      } catch {
-        /* ignore */
-      }
-      return !v;
-    });
-  };
-
   const handleNewSession = () => {
     chatStickRef.current = true;
     setChat((prev) => {
@@ -272,7 +254,7 @@ const CoachTabInner: React.FC = () => {
   };
 
   return (
-    <div className={`space-y-3.5 pb-28 ${theme.textPrimary}`}>
+    <div className={`flex-1 flex flex-col gap-3.5 pb-24 ${theme.textPrimary}`}>
       <PageHeader
         eyebrow={activeProviderName}
         title="AI 顾问"
@@ -294,8 +276,6 @@ const CoachTabInner: React.FC = () => {
         theme={theme}
         sessionTitle={activeSession?.title ?? '新对话'}
         chatMessages={chatMessages}
-        chatCollapsed={chatCollapsed}
-        onToggleCollapse={toggleChatCollapsed}
         onOpenSessions={() => setShowSessions(true)}
         onNewSession={handleNewSession}
         inputText={inputText}

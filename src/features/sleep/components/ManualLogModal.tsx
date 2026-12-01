@@ -196,6 +196,9 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
     onClose();
   };
 
+  const latencyPct = Math.round(((latencyMinutes - 5) / (60 - 5)) * 100);
+  const wakePct = Math.round((wakeCount / 6) * 100);
+
   return (
     <BottomSheet
       open={isOpen}
@@ -204,7 +207,7 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
       ariaLabel={isEditing ? '编辑睡眠记录' : '手动补录睡眠记录'}
       closeLabel="关闭"
       headerIcon={
-        <div className={`w-8 h-8 rounded-xl ${innerBg} ${activeTheme.accentText} flex items-center justify-center border ${innerBorder}`}>
+        <div className={`w-8 h-8 rounded-xl bg-white/[0.05] ${activeTheme.accentText} flex items-center justify-center`}>
           <Moon className="w-4 h-4" />
         </div>
       }
@@ -219,10 +222,11 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
           <button
             type="button"
             onClick={handleSave}
-            className={`w-full py-3.5 rounded-2xl ${accentBg} ${accentFg} font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition-transform transition-colors cursor-pointer`}
+            aria-label={isEditing ? '保存修改' : '保存记录并更新睡眠趋势'}
+            className={`w-full py-3 rounded-2xl ${accentBg} ${accentFg} font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition-transform transition-colors cursor-pointer`}
           >
-            <Check className="w-4 h-4 stroke-[2.6]" />
-            <span>{isEditing ? '保存修改' : '保存记录并更新睡眠趋势'}</span>
+            <Check className="w-4 h-4 stroke-[2.4]" />
+            <span>{isEditing ? '保存修改' : '保存记录'}</span>
           </button>
         </div>
       }
@@ -231,151 +235,209 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
       <div className="space-y-4">
         {/* Date Selector */}
         <div>
-          <label htmlFor="ml-date" className="block text-xs font-medium text-slate-200 mb-1.5">记录哪一晚</label>
+          <label htmlFor="ml-date" className="block text-[11px] font-medium text-slate-400 mb-1.5">记录哪一晚</label>
           <input
             id="ml-date"
             type="date"
             value={date}
             onChange={(e) => setDate(e.target.value)}
-            className={`w-full ${innerBg} border ${innerBorder} rounded-xl px-4 py-2.5 text-xs text-white focus:outline-none ${activeTheme.focusRing} font-mono cursor-pointer`}
+            className={`w-full ${innerBg} border ${innerBorder} rounded-2xl px-4 py-2.5 text-[13px] text-white focus:outline-none ${activeTheme.focusRing} font-mono cursor-pointer`}
           />
         </div>
 
         {/* Times */}
-        <div className="grid grid-cols-2 gap-3">
-            <div className={`${innerBg} border ${innerBorder} rounded-2xl p-3.5 shadow-inner`}>
-              <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5 mb-1">
-                <Clock className={`w-3.5 h-3.5 ${theme?.accentText}`} />
-                入睡时间
-              </span>
-              <input
-                type="time"
-                value={bedtime}
-                onChange={(e) => setBedtime(e.target.value)}
-                className={`w-full bg-transparent text-2xl font-black text-white font-mono focus:outline-none ${theme?.focusRing} cursor-pointer`}
-              />
-            </div>
-
-            <div className={`${innerBg} border ${innerBorder} rounded-2xl p-3.5 shadow-inner`}>
-              <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5 mb-1">
-                <Clock className="w-3.5 h-3.5 text-amber-400" />
-                醒来时间
-              </span>
-              <input
-                type="time"
-                value={wakeTime}
-                onChange={(e) => setWakeTime(e.target.value)}
-                className={`w-full bg-transparent text-2xl font-black text-white font-mono focus:outline-none ${theme?.focusRing} cursor-pointer`}
-              />
-            </div>
+        <div className="grid grid-cols-2 gap-2.5">
+          <div className={`${innerBg} border ${innerBorder} rounded-2xl px-3.5 py-3`}>
+            <span className="text-[11px] font-medium text-slate-400 flex items-center gap-1.5 mb-1">
+              <Clock className={`w-3.5 h-3.5 ${activeTheme.accentText}`} />
+              入睡时间
+            </span>
+            <input
+              type="time"
+              value={bedtime}
+              onChange={(e) => setBedtime(e.target.value)}
+              className={`w-full bg-transparent text-[22px] leading-tight font-semibold text-white font-display tabular-nums focus:outline-none ${activeTheme.focusRing} cursor-pointer`}
+            />
           </div>
 
-          {/* Latency & Wake count */}
-          <div className="grid grid-cols-2 gap-3">
-            <div className={`${innerBg} border ${innerBorder} rounded-2xl p-3.5 shadow-inner`}>
-              <div className="flex justify-between text-xs text-slate-200 mb-1.5 font-bold">
-                <span>入睡耗时</span>
-                <span className={`font-display ${theme?.accentText}`}>{latencyMinutes} 分钟</span>
+          <div className={`${innerBg} border ${innerBorder} rounded-2xl px-3.5 py-3`}>
+            <span className="text-[11px] font-medium text-slate-400 flex items-center gap-1.5 mb-1">
+              <Clock className="w-3.5 h-3.5 text-amber-400" />
+              醒来时间
+            </span>
+            <input
+              type="time"
+              value={wakeTime}
+              onChange={(e) => setWakeTime(e.target.value)}
+              className={`w-full bg-transparent text-[22px] leading-tight font-semibold text-white font-display tabular-nums focus:outline-none ${activeTheme.focusRing} cursor-pointer`}
+            />
+          </div>
+        </div>
+
+        {/* Latency & Wake count — 定制精密胶囊滑条，彻底告别丑陋原生浏览器滑块 */}
+        <div className="grid grid-cols-2 gap-2.5">
+          <div className={`${innerBg} border ${innerBorder} rounded-2xl px-3.5 py-3 space-y-2.5`}>
+            <div className="flex items-baseline justify-between gap-1">
+              <span className="text-[11px] font-medium text-slate-400">入睡耗时</span>
+              <span className={`text-[13px] font-semibold font-display tabular-nums ${activeTheme.accentText}`}>
+                {latencyMinutes} 分钟
+              </span>
+            </div>
+            <div className="relative h-6 flex items-center" data-no-sheet-drag>
+              <div className="w-full h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                <div
+                  className="h-full rounded-full"
+                  style={{
+                    width: `${latencyPct}%`,
+                    background: `linear-gradient(90deg, ${activeTheme.accentHex}70, ${activeTheme.accentHex})`,
+                  }}
+                />
+              </div>
+              <div className="pointer-events-none absolute inset-x-2 top-1/2 -mt-2 h-4">
+                <span
+                  className="absolute top-0 w-4 h-4 rounded-full bg-white shadow-md"
+                  style={{ left: `calc(${latencyPct}% - 8px)` }}
+                />
               </div>
               <input
                 type="range"
+                aria-label="入睡耗时"
                 min={5}
                 max={60}
                 step={5}
                 value={latencyMinutes}
                 onChange={(e) => setLatencyMinutes(Number(e.target.value))}
-                className="w-full cursor-pointer h-2 bg-slate-700 rounded-lg"
-                style={{ accentColor: theme?.accentHex }}
+                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
               />
             </div>
+          </div>
 
-            <div className={`${innerBg} border ${innerBorder} rounded-2xl p-3.5 shadow-inner`}>
-              <div className="flex justify-between text-xs text-slate-200 mb-1.5 font-bold">
-                <span>夜醒次数</span>
-                <span className="text-amber-300 font-display">{wakeCount} 次</span>
+          <div className={`${innerBg} border ${innerBorder} rounded-2xl px-3.5 py-3 space-y-2.5`}>
+            <div className="flex items-baseline justify-between gap-1">
+              <span className="text-[11px] font-medium text-slate-400">夜醒次数</span>
+              <span className="text-[13px] font-semibold font-display tabular-nums text-amber-300">
+                {wakeCount} 次
+              </span>
+            </div>
+            <div className="relative h-6 flex items-center" data-no-sheet-drag>
+              <div className="w-full h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                <div
+                  className="h-full rounded-full"
+                  style={{
+                    width: `${wakePct}%`,
+                    background: 'linear-gradient(90deg, rgba(251,191,36,0.5), #fbbf24)',
+                  }}
+                />
+              </div>
+              <div className="pointer-events-none absolute inset-x-2 top-1/2 -mt-2 h-4">
+                <span
+                  className="absolute top-0 w-4 h-4 rounded-full bg-white shadow-md"
+                  style={{ left: `calc(${wakePct}% - 8px)` }}
+                />
               </div>
               <input
                 type="range"
+                aria-label="夜醒次数"
                 min={0}
                 max={6}
                 value={wakeCount}
                 onChange={(e) => setWakeCount(Number(e.target.value))}
-                className="w-full cursor-pointer h-2 bg-slate-700 rounded-lg"
-                style={{ accentColor: theme?.accentHex }}
+                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
               />
             </div>
           </div>
+        </div>
 
-          {/* Morning Mood */}
-          <div>
-            <span id="ml-mood-label" className="block text-xs font-bold text-white mb-1.5">晨起状态感受</span>
-            <div className="grid grid-cols-4 gap-2" role="group" aria-labelledby="ml-mood-label">
-              {(
-                [
-                  { key: 'refreshed', label: '精力充沛', icon: Sunrise },
-                  { key: 'neutral', label: '平淡一般', icon: CloudSun },
-                  { key: 'tired', label: '略微疲劳', icon: Coffee },
-                  { key: 'groggy', label: '昏沉困倦', icon: CloudFog },
-                ] as const
-              ).map((m) => {
-                const MoodIcon = m.icon;
-                const active = selectedMood === m.key;
-                return (
-                  <button
-                    type="button"
-                    key={m.key}
-                    aria-pressed={active}
-                    onClick={() => setSelectedMood(m.key)}
-                    className={`p-3 rounded-2xl border flex flex-col items-center gap-1.5 text-xs transition-transform transition-colors cursor-pointer ${
-                      active
-                        ? `${accentBg} border-white ${theme?.accentFg ?? 'text-white'} font-black shadow-lg scale-[1.02]`
-                        : `${innerBg} ${innerBorder} text-slate-200 hover:border-slate-400`
-                    }`}
-                  >
-                    <MoodIcon className="w-5 h-5" aria-hidden="true" />
-                    <span className="text-xs font-bold">{m.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+        {/* Morning Mood — 克制半透明色调高亮，无刺眼白框 */}
+        <div>
+          <span id="ml-mood-label" className="block text-[11px] font-medium text-slate-400 mb-2">晨起状态感受</span>
+          <div className="grid grid-cols-4 gap-2" role="group" aria-labelledby="ml-mood-label">
+            {(
+              [
+                { key: 'refreshed', label: '精力充沛', icon: Sunrise },
+                { key: 'neutral', label: '平淡一般', icon: CloudSun },
+                { key: 'tired', label: '略微疲劳', icon: Coffee },
+                { key: 'groggy', label: '昏沉困倦', icon: CloudFog },
+              ] as const
+            ).map((m) => {
+              const MoodIcon = m.icon;
+              const active = selectedMood === m.key;
+              return (
+                <button
+                  type="button"
+                  key={m.key}
+                  aria-pressed={active}
+                  onClick={() => setSelectedMood(m.key)}
+                  style={
+                    active
+                      ? {
+                          backgroundColor: `${activeTheme.accentHex}1c`,
+                          borderColor: `${activeTheme.accentHex}66`,
+                        }
+                      : undefined
+                  }
+                  className={`py-2.5 px-1.5 rounded-2xl border flex flex-col items-center gap-1.5 transition-colors cursor-pointer active:scale-[0.97] ${
+                    active
+                      ? 'text-white font-semibold'
+                      : `${innerBg} ${innerBorder} text-slate-300 font-medium hover:bg-white/[0.04]`
+                  }`}
+                >
+                  <MoodIcon
+                    className={`w-[18px] h-[18px] ${active ? activeTheme.accentText : 'text-slate-400'}`}
+                    aria-hidden="true"
+                  />
+                  <span className="text-[11px] leading-none">{m.label}</span>
+                </button>
+              );
+            })}
           </div>
+        </div>
 
-          {/* Pre-sleep Habits tags */}
-          <div>
-            <label className="block text-xs font-bold text-white mb-1.5">{nightWord}睡前行为习惯</label>
-            <div className="flex flex-wrap gap-2">
-              {HABIT_OPTIONS.map((h) => {
-                const active = selectedHabits.includes(h.id);
-                return (
-                  <button
-                    type="button"
-                    key={h.id}
-                    onClick={() => toggleHabit(h.id)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-transform transition-colors cursor-pointer ${
-                      active
-                        ? `${accentBg} ${accentFg} border border-white shadow-md`
-                        : `${innerBg} text-slate-200 border ${innerBorder} hover:border-slate-400`
-                    }`}
-                  >
-                    <h.icon className="w-3.5 h-3.5" />
-                    <span>{h.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+        {/* Pre-sleep Habits tags — 规整 2 列对称网格，告别参差 4 行堆叠 */}
+        <div>
+          <label className="block text-[11px] font-medium text-slate-400 mb-2">{nightWord}睡前行为习惯</label>
+          <div className="grid grid-cols-2 gap-2">
+            {HABIT_OPTIONS.map((h) => {
+              const active = selectedHabits.includes(h.id);
+              return (
+                <button
+                  type="button"
+                  key={h.id}
+                  aria-pressed={active}
+                  onClick={() => toggleHabit(h.id)}
+                  style={
+                    active
+                      ? {
+                          backgroundColor: `${activeTheme.accentHex}1a`,
+                          borderColor: `${activeTheme.accentHex}58`,
+                        }
+                      : undefined
+                  }
+                  className={`px-3 py-2.5 rounded-xl border text-[12px] flex items-center gap-2 text-left transition-colors cursor-pointer active:scale-[0.98] ${
+                    active
+                      ? 'text-white font-medium'
+                      : `${innerBg} text-slate-300 ${innerBorder} font-normal hover:bg-white/[0.04]`
+                  }`}
+                >
+                  <h.icon className={`w-3.5 h-3.5 shrink-0 ${active ? activeTheme.accentText : 'text-slate-400'}`} />
+                  <span className="truncate">{h.label}</span>
+                </button>
+              );
+            })}
           </div>
+        </div>
 
-          {/* Dream diary notes */}
-          <div>
-            <label className="block text-xs font-bold text-white mb-1.5">梦境与醒来体验 (选填)</label>
-            <textarea
-              value={dreamNotes}
-              onChange={(e) => setDreamNotes(e.target.value)}
-              placeholder={`记录${nightWord}梦境场景、心情或特别的细节...`}
-              rows={2}
-              className={`w-full ${innerBg} border ${innerBorder} rounded-xl p-3 text-xs text-white placeholder-slate-400 focus:outline-none ${theme?.focusRing} shadow-inner font-medium`}
-            />
-          </div>
+        {/* Dream diary notes */}
+        <div>
+          <label className="block text-[11px] font-medium text-slate-400 mb-1.5">梦境与醒来体验（选填）</label>
+          <textarea
+            value={dreamNotes}
+            onChange={(e) => setDreamNotes(e.target.value)}
+            placeholder={`记录${nightWord}梦境场景、心情或特别的细节...`}
+            rows={2}
+            className={`w-full ${innerBg} border ${innerBorder} rounded-2xl px-3.5 py-2.5 text-[12px] text-white placeholder-slate-400 focus:outline-none ${activeTheme.focusRing}`}
+          />
+        </div>
         {isEditing && (
           <p className="text-[11px] text-slate-400 leading-relaxed">
             编辑将按新时刻重算分期与评分（原记录会被这一晚的新记录替换）。

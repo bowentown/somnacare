@@ -326,9 +326,27 @@ html {
 }
 
 /* 无障碍：系统开启减弱动效时全部静止 */
-/* 安全区留白：viewport-fit=cover 已开启，此前 pb-safe 写了却从未有定义 */
+/* 安全区留白：viewport-fit=cover 已开启，补齐顶底安全区工具类 */
+@utility pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
 @utility pb-safe {
   padding-bottom: max(env(safe-area-inset-bottom), 0.5rem);
+}
+
+/* 底部抽屉安全高度上限（双兜底）：老 WebView 走固定 56px + 100vh，现代内核叠加顶部安全区，
+   确保抓手、标题栏与关闭按钮永不顶出屏幕或被 Android 状态栏遮挡 */
+.sheet-safe-top {
+  padding-top: 56px;
+  padding-top: max(calc(env(safe-area-inset-top, 0px) + 20px), 56px);
+}
+.sheet-max-h {
+  max-height: calc(100vh - 76px);
+}
+@supports (height: 100dvh) {
+  .sheet-max-h {
+    max-height: calc(100dvh - max(env(safe-area-inset-top, 0px), 44px) - 24px);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -358,15 +376,15 @@ html {
 }
 
 
-/* ===== 卡片质感：暗色主题下 shadow-xl 换成大半径柔影 + 顶部 1px 内高光 ===== */
+/* ===== 卡片质感：暗色主题下 shadow-xl 换成大半径柔影 + 极细顶部微光 ===== */
 .theme-midnight .shadow-xl,
 .theme-pure_dark .shadow-xl,
 .theme-warm_amber .shadow-xl,
 .theme-serene_blue .shadow-xl {
   box-shadow:
-    0 14px 40px -18px rgb(0 0 0 / 0.6),
-    0 2px 8px -4px rgb(0 0 0 / 0.5),
-    inset 0 1px 0 0 rgb(255 255 255 / 0.06);
+    0 12px 32px -18px rgb(0 0 0 / 0.56),
+    0 2px 8px -4px rgb(0 0 0 / 0.45),
+    inset 0 1px 0 0 rgb(255 255 255 / 0.038);
 }
 
 /* ===== 主 CTA 呼吸光晕（currentColor 跟随主题文字强调色） =====
@@ -475,21 +493,21 @@ html, body, #root {
   overscroll-behavior: auto;
 }
 
-/* ===== 旗舰暗夜表面微光系统（Oura / Linear 风格，纯合成层零 backdrop-blur） ===== */
+/* ===== 旗舰暗夜哑光微光系统（Apple / Oura / Things 3 克制层次，纯合成层零 backdrop-blur） ===== */
 .surface-specular {
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.065),
-    0 14px 34px -16px rgba(0, 0, 0, 0.62);
+    inset 0 1px 0 rgba(255, 255, 255, 0.038),
+    0 12px 28px -18px rgba(0, 0, 0, 0.55);
 }
 .dock-specular {
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.11),
-    0 18px 40px -10px rgba(0, 0, 0, 0.82);
+    inset 0 1px 0 rgba(255, 255, 255, 0.065),
+    0 14px 32px -10px rgba(0, 0, 0, 0.78);
 }
 .sheet-specular {
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.10),
-    0 -20px 50px -12px rgba(0, 0, 0, 0.78);
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 -16px 42px -12px rgba(0, 0, 0, 0.76);
 }
 @keyframes sheet-enter {
   from {

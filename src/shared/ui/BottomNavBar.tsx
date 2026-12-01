@@ -45,18 +45,18 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = React.memo(function Bot
       }`}
     >
       <div
-        className={`mb-2.5 max-w-md mx-auto rounded-[26px] p-1.5 ${theme.navBg} border ${theme.navBorder} dock-specular transition-colors ${
+        className={`mb-2 max-w-md mx-auto rounded-[24px] p-1 ${theme.navBg} border ${theme.navBorder} dock-specular transition-colors ${
           hidden ? 'pointer-events-none' : 'pointer-events-auto'
         }`}
       >
         <div className="relative grid grid-cols-5 items-center">
-          {/* 滑动胶囊：一枚共享的激活底片，拖拽五分区时 1:1 实时跟手，点击切换带微弹性回弹 */}
+          {/* 滑动胶囊：极轻盈中性柔光底片，拖拽五分区时 1:1 实时跟手 */}
           <div
             ref={registerNavPill}
             aria-hidden="true"
             data-testid="nav-pill"
             data-active-index={activeIndex}
-            className={`absolute inset-y-0.5 left-0 w-1/5 rounded-[20px] ${theme.navActiveBg} pointer-events-none nav-pill-spring`}
+            className={`absolute inset-y-0.5 left-0 w-1/5 rounded-[19px] ${theme.navActiveBg} pointer-events-none nav-pill-spring`}
             style={{ transform: `translate3d(${activeIndex * 100}%, 0, 0)` }}
           />
           {tabs.map((t, idx) => {
@@ -75,19 +75,19 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = React.memo(function Bot
                   }
                   onChangeTab(t.key);
                 }}
-                className={`relative z-10 flex flex-col items-center justify-center min-h-[48px] py-1 px-1.5 rounded-[20px] transition-transform duration-150 active:scale-90 group focus:outline-none ${theme?.focusRing} cursor-pointer`}
+                className={`relative z-10 flex flex-col items-center justify-center min-h-[42px] py-1 px-1 rounded-[19px] transition-transform duration-150 active:scale-90 group focus:outline-none ${theme?.focusRing} cursor-pointer`}
               >
                 <div
                   className={`transition-transform transition-colors duration-200 flex items-center justify-center ${
                     isActive
-                      ? `${theme.navActiveText} scale-105`
+                      ? theme.navActiveText
                       : `${theme.navInactiveText} group-hover:text-white`
                   }`}
                 >
-                  <Icon className={`w-[19px] h-[19px] ${isActive ? 'stroke-[2.25]' : 'stroke-[1.75]'}`} />
+                  <Icon className={`w-[18px] h-[18px] ${isActive ? 'stroke-[2.2]' : 'stroke-[1.7]'}`} />
                 </div>
                 <span
-                  className={`text-[10px] mt-1 tracking-tight leading-none transition-colors ${
+                  className={`text-[10px] mt-0.5 tracking-tight leading-none transition-colors ${
                     isActive ? 'font-semibold text-white' : `${theme.navInactiveText} font-medium`
                   }`}
                 >

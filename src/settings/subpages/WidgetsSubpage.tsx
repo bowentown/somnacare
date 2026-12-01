@@ -11,6 +11,7 @@ import {
   Wind,
 } from 'lucide-react';
 import { SubpageShell } from '../../shared/ui/SubpageShell';
+import { WhaleEmblem, type WhaleMood } from '../../shared/ui';
 import { getCurrentTheme, updateProfile, useProfileStore } from '../../shared/store/profileStore';
 import { useSleepStore } from '../../features/sleep/store/sleepStore';
 import { handleDeepLink, showToast, useUIStore } from '../../shared/store/uiStore';
@@ -126,24 +127,33 @@ export const WidgetsSubpage: React.FC = () => {
         : `${snapshot.lastBedtime} – ${snapshot.lastWakeTime}`
       : `目标 ${snapshot.targetBedtime}`;
 
+  const petMoodKind: WhaleMood = (() => {
+    const h = new Date().getHours();
+    if (snapshot.isMonitoring || h >= 23 || h < 6) return 'sleep';
+    if (snapshot.petEnergyPct >= 85 || (snapshot.lastScore !== null && snapshot.lastScore >= 85)) return 'happy';
+    return 'idle';
+  })();
+
+  const pinBtnCls = `px-3 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.1] ${theme.accentText} text-[11px] font-semibold flex items-center gap-1 active:scale-95 transition-transform shrink-0 cursor-pointer`;
+
   return (
     <SubpageShell title="桌面小组件" subtitle="4 款桌面小组件 · 与应用实时联动" theme={theme}>
       {/* 1. 2×1 睡眠速览卡（防裁切水平双栏） */}
       <div className={`${theme.cardBg} rounded-[24px] p-5 border ${theme.cardBorder} surface-specular space-y-3.5`}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className={`w-8 h-8 rounded-xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
+            <div className={`w-8 h-8 rounded-xl bg-white/[0.04] ${theme.accentText} flex items-center justify-center shrink-0`}>
               <LayoutGrid className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-sm font-black text-white">2×1 睡眠速览卡</h3>
+              <h3 className="text-sm font-semibold text-white">2×1 睡眠速览卡</h3>
               <p className="text-[10px] text-slate-400">水平双栏防裁切 · 评分与起卧时段</p>
             </div>
           </div>
           <button
             type="button"
             onClick={() => void handlePin('score', '睡眠评分 (2×1)')}
-            className="px-2.5 py-1.5 rounded-xl bg-indigo-500/20 border border-indigo-400/35 text-indigo-200 text-[11px] font-bold flex items-center gap-1 active:scale-95 transition-transform shrink-0 cursor-pointer"
+            className={pinBtnCls}
           >
             <PlusCircle className="w-3.5 h-3.5" />
             添加到桌面
@@ -153,7 +163,7 @@ export const WidgetsSubpage: React.FC = () => {
         <button
           type="button"
           onClick={() => handleDeepLink(snapshot.isMonitoring ? 'sleep/start' : 'today')}
-          className="w-full text-left rounded-2xl px-4 py-3 border border-white/15 flex items-center gap-3.5 active:scale-[0.98] transition-transform cursor-pointer"
+          className="w-full text-left rounded-2xl px-4 py-3 border border-white/[0.07] flex items-center gap-3.5 active:scale-[0.98] transition-transform cursor-pointer"
           style={{
             background: `linear-gradient(135deg, rgba(15,23,42,0.92), ${theme.accentHex}24)`,
           }}
@@ -180,18 +190,18 @@ export const WidgetsSubpage: React.FC = () => {
       <div className={`${theme.cardBg} rounded-[24px] p-5 border ${theme.cardBorder} surface-specular space-y-3.5`}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className={`w-8 h-8 rounded-xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
+            <div className={`w-8 h-8 rounded-xl bg-white/[0.04] ${theme.accentText} flex items-center justify-center shrink-0`}>
               <Wind className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-sm font-black text-white">2×2 睡前快捷操作</h3>
+              <h3 className="text-sm font-semibold text-white">2×2 睡前快捷操作</h3>
               <p className="text-[10px] text-slate-400">入睡倒计时 · 实时监测态 · 护眼就地切</p>
             </div>
           </div>
           <button
             type="button"
             onClick={() => void handlePin('bedtime', '睡前快捷操作 (2×2)')}
-            className="px-2.5 py-1.5 rounded-xl bg-indigo-500/20 border border-indigo-400/35 text-indigo-200 text-[11px] font-bold flex items-center gap-1 active:scale-95 transition-transform shrink-0 cursor-pointer"
+            className={pinBtnCls}
           >
             <PlusCircle className="w-3.5 h-3.5" />
             添加到桌面
@@ -199,7 +209,7 @@ export const WidgetsSubpage: React.FC = () => {
         </div>
 
         <div
-          className="rounded-2xl p-4 border border-white/15 space-y-2.5"
+          className="rounded-2xl p-4 border border-white/[0.07] space-y-2.5"
           style={{
             background: `linear-gradient(135deg, rgba(15,23,42,0.92), ${theme.accentHex}20)`,
           }}
@@ -268,18 +278,18 @@ export const WidgetsSubpage: React.FC = () => {
       <div className={`${theme.cardBg} rounded-[24px] p-5 border ${theme.cardBorder} surface-specular space-y-3.5`}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className={`w-8 h-8 rounded-xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
+            <div className={`w-8 h-8 rounded-xl bg-white/[0.04] ${theme.accentText} flex items-center justify-center shrink-0`}>
               <Activity className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-sm font-black text-white">4×2 7 晚睡眠节律</h3>
+              <h3 className="text-sm font-semibold text-white">4×2 7 晚睡眠节律</h3>
               <p className="text-[10px] text-slate-400">7 晚分档、星期刻度、SRI 与快捷补录</p>
             </div>
           </div>
           <button
             type="button"
             onClick={() => void handlePin('rhythm', '7 晚睡眠节律 (4×2)')}
-            className="px-2.5 py-1.5 rounded-xl bg-indigo-500/20 border border-indigo-400/35 text-indigo-200 text-[11px] font-bold flex items-center gap-1 active:scale-95 transition-transform shrink-0 cursor-pointer"
+            className={pinBtnCls}
           >
             <PlusCircle className="w-3.5 h-3.5" />
             添加到桌面
@@ -287,7 +297,7 @@ export const WidgetsSubpage: React.FC = () => {
         </div>
 
         <div
-          className="rounded-2xl p-4 border border-white/15 space-y-3"
+          className="rounded-2xl p-4 border border-white/[0.07] space-y-3"
           style={{
             background: `linear-gradient(135deg, rgba(15,23,42,0.92), ${theme.accentHex}1c)`,
           }}
@@ -338,22 +348,20 @@ export const WidgetsSubpage: React.FC = () => {
         </div>
       </div>
 
-      {/* 4. 2×2 大肥鱼能量卡（真实大肥鱼立绘 + 定制能量轨 + 图鉴/朋友圈双联动） */}
+      {/* 4. 2×2 大肥鱼能量卡（原创矢量月鲸徽章 + 定制能量轨 + 图鉴/朋友圈双联动） */}
       <div className={`${theme.cardBg} rounded-[24px] p-5 border ${theme.cardBorder} surface-specular space-y-3.5`}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className={`w-8 h-8 rounded-xl ${theme.cardInnerBg} overflow-hidden flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
-              <img src="/whale-selfie.png" alt="大肥鱼头像" className="w-7 h-7 object-contain" />
-            </div>
+            <WhaleEmblem size={32} accentHex={theme.accentHex} mood={petMoodKind} />
             <div className="min-w-0">
-              <h3 className="text-sm font-black text-white">2×2 大肥鱼能量卡</h3>
-              <p className="text-[10px] text-slate-400">动态神情立绘 · 能量进度与图鉴/朋友圈</p>
+              <h3 className="text-sm font-semibold text-white">2×2 大肥鱼能量卡</h3>
+              <p className="text-[10px] text-slate-400">原创矢量月鲸 · 能量进度与图鉴/朋友圈</p>
             </div>
           </div>
           <button
             type="button"
             onClick={() => void handlePin('pet', '大肥鱼能量卡 (2×2)')}
-            className="px-2.5 py-1.5 rounded-xl bg-indigo-500/20 border border-indigo-400/35 text-indigo-200 text-[11px] font-bold flex items-center gap-1 active:scale-95 transition-transform shrink-0 cursor-pointer"
+            className={pinBtnCls}
           >
             <PlusCircle className="w-3.5 h-3.5" />
             添加到桌面
@@ -361,19 +369,20 @@ export const WidgetsSubpage: React.FC = () => {
         </div>
 
         <div
-          className="rounded-2xl p-4 border border-white/15 space-y-3"
+          className="rounded-2xl p-4 border border-white/[0.07] space-y-3"
           style={{
             background: `linear-gradient(135deg, rgba(15,23,42,0.92), ${theme.accentHex}24)`,
           }}
         >
           <div className="flex items-center gap-3">
-            <img
-              src="/whale-selfie.png"
-              alt="大肥鱼立绘"
-              className="w-11 h-11 object-contain shrink-0"
+            <WhaleEmblem
+              size={44}
+              accentHex={theme.accentHex}
+              mood={petMoodKind}
+              ariaLabel="大肥鱼月鲸徽章"
             />
             <div className="min-w-0 flex-1">
-              <span className="text-xs font-bold text-slate-100 block">大肥鱼</span>
+              <span className="text-xs font-semibold text-slate-100 block">大肥鱼</span>
               <div className="flex items-baseline gap-1.5 mt-0.5">
                 <span className={`text-xl font-black font-display leading-none tabular-nums ${theme.accentText}`}>
                   {snapshot.petEnergyPct}%

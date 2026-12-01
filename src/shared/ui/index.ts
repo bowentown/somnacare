@@ -7,6 +7,7 @@ export { BottomSheet, computeSheetDragOffset, shouldDismissSheet, type BottomShe
 export { PageHeader, type PageHeaderProps } from './PageHeader';
 export { BentoTile, type BentoTileProps } from './BentoTile';
 export { GroupedList, GroupedRow, type GroupedListProps, type GroupedRowProps } from './GroupedList';
+export { WhaleEmblem, type WhaleEmblemProps, type WhaleMood } from './WhaleEmblem';
 export {
   ConfirmDialogHost,
   alertDialog,

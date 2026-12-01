@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Camera, CheckCircle2, ChevronDown, Info, Loader2, Moon, RefreshCw, Stethoscope } from 'lucide-react';
+import { AlertCircle, CheckCircle2, ChevronDown, Info, Loader2, Moon, RefreshCw, Stethoscope } from 'lucide-react';
 import type { SleepAnalysisResult, SleepRecord, UserProfile } from '../../shared/types/sleep';
 import type { ThemeConfig } from '../../shared/theme/themeStyles';
+import { WhaleEmblem } from '../../shared/ui';
 import { generateLocalClinicalAnalysis, type PersonalInsight } from './utils/clinicalSleepEngine';
 import { buildAnalysisPrompts } from './utils/clinicalAnalysisPrompt';
 import { nightsOnly } from '../sleep/utils/recordFilter';
@@ -278,11 +279,11 @@ export const CoachClinicalCard: React.FC<CoachClinicalCardProps> = React.memo(fu
     ) : sev === 'warn' ? (
       <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
     ) : (
-      <Info className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+      <Info className={`w-3.5 h-3.5 ${theme.accentText} shrink-0`} />
     );
 
   const severityBorder = (sev: PersonalInsight['severity']) =>
-    sev === 'good' ? 'border-emerald-500/40' : sev === 'warn' ? 'border-amber-500/40' : 'border-indigo-500/40';
+    sev === 'good' ? 'border-emerald-400/20' : sev === 'warn' ? 'border-amber-400/20' : theme.cardBorder;
 
   const nightCount = nightsOnly(records).length;
   const insightsScrollRef = useRef<HTMLDivElement>(null);
@@ -294,25 +295,16 @@ export const CoachClinicalCard: React.FC<CoachClinicalCardProps> = React.memo(fu
 
   return (
     <div className="space-y-2.5">
-      {/* 1. 紧凑双列 Bento 顶栏：大肥鱼的朋友圈 + 睡眠医学完整评估 */}
+      {/* 1. 紧凑双列 Bento 顶栏：大肥鱼的朋友圈（原创月鲸徽章）+ 睡眠评估（零截断） */}
       <div className="grid grid-cols-2 gap-2.5">
         <button
           type="button"
           onClick={onOpenMoments}
-          className={`${theme.cardBg} rounded-[22px] px-3.5 py-3 border ${theme.cardBorder} surface-specular text-left cursor-pointer active:scale-[0.98] transition-transform flex items-center gap-2.5 hover:border-white/15`}
+          className={`${theme.cardBg} rounded-[22px] px-3 py-3 border ${theme.cardBorder} surface-specular text-left cursor-pointer active:scale-[0.98] transition-transform flex items-center gap-2.5 hover:bg-white/[0.03]`}
         >
-          <div className="w-9 h-9 shrink-0 rounded-xl overflow-hidden bg-slate-900 border border-white/10 flex items-center justify-center">
-            <img
-              src={`${import.meta.env.BASE_URL || '/'}whale-selfie.png`}
-              alt=""
-              className="w-full h-full object-cover"
-            />
-          </div>
+          <WhaleEmblem size={36} accentHex={theme.accentHex} mood="idle" />
           <div className="min-w-0 flex-1">
-            <h3 className="text-[12px] font-semibold text-white flex items-center gap-1 truncate">
-              大肥鱼的朋友圈
-              <Camera className={`w-3 h-3 ${theme.accentText} shrink-0`} />
-            </h3>
+            <h3 className="text-[12px] font-semibold text-white truncate">大肥鱼的朋友圈</h3>
             <p className="text-[10px] text-slate-400 truncate mt-0.5">每日动态与点评</p>
           </div>
         </button>
@@ -321,17 +313,21 @@ export const CoachClinicalCard: React.FC<CoachClinicalCardProps> = React.memo(fu
           type="button"
           onClick={() => setShowAssessment((v) => !v)}
           aria-expanded={showAssessment}
-          className={`${theme.cardBg} rounded-[22px] px-3.5 py-3 border ${
+          aria-label="睡眠医学完整评估"
+          className={`${theme.cardBg} rounded-[22px] px-3 py-3 border ${
             showAssessment ? theme.accentBorder : theme.cardBorder
-          } surface-specular text-left cursor-pointer active:scale-[0.98] transition-transform transition-colors flex items-center justify-between gap-2 hover:border-white/15`}
+          } surface-specular text-left cursor-pointer active:scale-[0.98] transition-transform transition-colors flex items-center justify-between gap-2 hover:bg-white/[0.03]`}
         >
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className={`w-9 h-9 shrink-0 rounded-xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardInnerBorder}`}>
+            <div className={`w-9 h-9 shrink-0 rounded-xl bg-white/[0.04] ${theme.accentText} flex items-center justify-center`}>
               <Stethoscope className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-[12px] font-semibold text-white truncate">睡眠医学完整评估</h3>
-              <p className="text-[10px] text-slate-400 truncate mt-0.5">五维临床指标</p>
+              <h3 className="text-[12px] font-semibold text-white truncate">
+                <span aria-hidden="true">睡眠评估</span>
+                <span className="sr-only">睡眠医学完整评估</span>
+              </h3>
+              <p className="text-[10px] text-slate-400 truncate mt-0.5">五维临床洞察</p>
             </div>
           </div>
           <ChevronDown className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform ${showAssessment ? 'rotate-180' : ''}`} />
@@ -394,20 +390,24 @@ export const CoachClinicalCard: React.FC<CoachClinicalCardProps> = React.memo(fu
         </div>
       )}
 
-      {/* 2. 单行横向速问洞察胶囊条（不挤占主对话首屏） */}
+      {/* 2. 单行横向速问洞察条（单条占满齐边，多条横向轻滑，严随主题色零紫色撞色） */}
       {insights.length > 0 && (
-        <div ref={insightsScrollRef} data-no-swipe className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
+        <div ref={insightsScrollRef} data-no-swipe className="flex items-center gap-2 overflow-x-auto no-scrollbar">
           {insights.map((ins) => (
             <button
               key={ins.id}
               type="button"
               onClick={() => onAskPrompt(ins.quickPrompt)}
               title={ins.body}
-              className={`shrink-0 ${theme.cardBg} rounded-2xl px-3 py-2 border ${severityBorder(ins.severity)} text-left cursor-pointer active:scale-95 transition-transform shadow-sm flex items-center gap-1.5 max-w-[82%]`}
+              className={`${
+                insights.length === 1 ? 'w-full justify-between' : 'shrink-0 max-w-[86%]'
+              } ${theme.cardBg} rounded-[18px] px-3.5 py-2.5 border ${severityBorder(ins.severity)} surface-specular text-left cursor-pointer active:scale-[0.98] transition-transform flex items-center gap-2`}
             >
-              {severityIcon(ins.severity)}
-              <span className="text-[11px] font-bold text-white truncate">{ins.title}</span>
-              <span className={`text-[10px] font-bold ${theme.accentText} shrink-0`}>问顾问 ›</span>
+              <span className="flex items-center gap-2 min-w-0">
+                {severityIcon(ins.severity)}
+                <span className="text-[12px] font-medium text-slate-100 truncate">{ins.title}</span>
+              </span>
+              <span className={`text-[11px] font-medium ${theme.accentText} shrink-0`}>问顾问 ›</span>
             </button>
           ))}
         </div>

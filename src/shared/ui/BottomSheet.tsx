@@ -166,7 +166,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
     <div
       ref={modalA11y.ref}
       {...modalA11y.dialogProps}
-      className={`fixed inset-0 ${zIndexClass} flex items-end sm:items-center justify-center sm:p-4`}
+      className={`fixed inset-0 ${zIndexClass} flex items-end sm:items-center justify-center sheet-safe-top sm:p-4`}
     >
       {/* 暗场遮罩（零 backdrop-blur 保 120Hz，点按关闭） */}
       <div
@@ -183,7 +183,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
         onPointerMove={moveDrag}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
-        className={`relative z-10 w-full max-w-lg ${theme.surfaceElevated} border-t sm:border ${theme.cardBorder} rounded-t-[28px] sm:rounded-[28px] sheet-specular max-h-[90dvh] flex flex-col overflow-hidden ${
+        className={`relative z-10 w-full max-w-lg ${theme.surfaceElevated} border-t sm:border ${theme.cardBorder} rounded-t-[28px] sm:rounded-[28px] sheet-specular max-h-full sheet-max-h flex flex-col overflow-hidden ${
           dragging ? '' : 'animate-sheet-enter'
         }`}
       >
@@ -192,14 +192,14 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
           onPointerDown={(e) => beginDrag(e, false)}
           className="pt-2.5 pb-1 flex flex-col items-center cursor-grab active:cursor-grabbing select-none shrink-0 touch-none"
         >
-          <span className="w-9 h-1 rounded-full bg-white/20" aria-hidden="true" />
+          <span className="w-9 h-1 rounded-full bg-white/15" aria-hidden="true" />
         </div>
 
         {/* 抽屉头部 */}
         {!hideHeader && (
           <div
             onPointerDown={(e) => beginDrag(e, false)}
-            className={`px-5 pt-1.5 pb-3.5 flex items-center justify-between gap-3 border-b ${theme.cardBorder} shrink-0 select-none`}
+            className={`px-5 pt-1.5 pb-3.5 flex items-center justify-between gap-3 border-b ${theme.cardInnerBorder} shrink-0 select-none`}
           >
             <div className="flex items-center gap-2.5 min-w-0">
               {headerIcon && <span className="shrink-0">{headerIcon}</span>}
@@ -214,7 +214,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
                 type="button"
                 onClick={onClose}
                 aria-label={closeLabel ?? `关闭${title}`}
-                className="w-8 h-8 rounded-full bg-white/[0.06] border border-white/[0.08] text-slate-300 hover:text-white flex items-center justify-center cursor-pointer active:scale-90 transition-transform"
+                className="w-8 h-8 rounded-full bg-white/[0.06] hover:bg-white/[0.1] text-slate-300 hover:text-white flex items-center justify-center cursor-pointer active:scale-90 transition-transform transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -233,7 +233,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
 
         {/* 底部固定区（可选） */}
         {footer && (
-          <div className={`px-5 pt-3 pb-5 pb-safe border-t ${theme.cardBorder} shrink-0`}>
+          <div className={`px-5 pt-3 pb-5 pb-safe border-t ${theme.cardInnerBorder} shrink-0`}>
             {footer}
           </div>
         )}

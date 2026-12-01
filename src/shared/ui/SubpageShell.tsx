@@ -52,16 +52,16 @@ export const SubpageShell: React.FC<SubpageShellProps> = ({
       data-no-swipe
       role="region"
       aria-label={title}
-      className="w-full h-full flex flex-col overflow-hidden"
+      className="w-full h-full flex flex-col overflow-hidden pt-safe"
     >
       <div className="w-full flex-1 max-w-lg mx-auto flex flex-col min-h-0">
-        <header className={`px-4 pt-4 pb-3 flex items-center justify-between gap-2 border-b ${theme.cardBorder} shrink-0`}>
+        <header className={`px-4 pt-3.5 pb-3 flex items-center justify-between gap-2 border-b ${theme.cardInnerBorder} shrink-0`}>
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={handleBack}
               aria-label="返回"
-              className="w-9 h-9 rounded-full bg-white/[0.05] border border-white/[0.08] flex items-center justify-center text-slate-200 hover:text-white active:scale-95 transition-transform cursor-pointer shrink-0"
+              className="w-9 h-9 rounded-full bg-white/[0.06] hover:bg-white/[0.1] flex items-center justify-center text-slate-200 hover:text-white active:scale-95 transition-transform transition-colors cursor-pointer shrink-0"
             >
               <ChevronLeft className="w-4 h-4" />
             </button>

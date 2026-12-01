@@ -183,14 +183,14 @@ const TodayTabInner: React.FC = () => {
         : dayPhase === 'evening'
           ? '夜幕安眠'
           : '深夜守护';
-  const heroEyebrow = latestRecord
-    ? `昨晚 ${formatDurationChinese(latestRecord.durationMinutes)}`
-    : '离线睡眠与节律伴侣';
+  const todayDateLabel = phaseNow.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric', weekday: 'short' });
+  const heroEyebrow = `极光睡眠 · ${todayDateLabel}`;
 
   return (
-    <div className={`flex flex-col gap-3.5 pb-28 ${theme.textPrimary}`}>
-      {/* 0. Editorial 顶栏 */}
+    <div className={`flex flex-col gap-3.5 pb-24 ${theme.textPrimary}`}>
+      {/* 0. 单层 Editorial 顶栏 */}
       <PageHeader
+        as="h1"
         eyebrow={heroEyebrow}
         title={heroTitle}
         rightSlot={
@@ -198,7 +198,7 @@ const TodayTabInner: React.FC = () => {
             type="button"
             onClick={onOpenManualLog}
             aria-label="快速补录"
-            className={`h-9 px-3 rounded-full ${theme.cardBg} border ${theme.cardBorder} surface-specular flex items-center gap-1.5 text-[12px] font-medium text-slate-200 hover:text-white active:scale-95 transition-transform cursor-pointer`}
+            className="h-8 px-3 rounded-full bg-white/[0.06] hover:bg-white/[0.1] flex items-center gap-1.5 text-[12px] font-medium text-slate-200 hover:text-white active:scale-95 transition-transform transition-colors cursor-pointer"
           >
             <Plus className={`w-3.5 h-3.5 ${theme.accentText}`} />
             <span>补录</span>

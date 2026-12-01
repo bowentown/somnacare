@@ -66,7 +66,7 @@ export const BentoTile: React.FC<BentoTileProps> = ({
         type="button"
         onClick={onClick}
         aria-label={ariaLabel}
-        className={`${baseClass} cursor-pointer hover:border-white/15 active:scale-[0.98] transition-transform transition-colors focus:outline-none ${theme.focusRing}`}
+        className={`${baseClass} cursor-pointer hover:bg-white/[0.03] active:scale-[0.98] transition-transform transition-colors focus:outline-none ${theme.focusRing}`}
       >
         {content}
       </button>

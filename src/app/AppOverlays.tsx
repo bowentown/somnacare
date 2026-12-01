@@ -168,9 +168,9 @@ export const AppOverlays: React.FC = () => {
         <div
           role="status"
           aria-live="polite"
-          className={`fixed ${undoDeleted ? 'bottom-36' : 'bottom-24'} left-0 right-0 mx-auto w-fit max-w-[calc(100vw-2rem)] z-[350] px-5 py-3 rounded-2xl ${currentTheme.accentBg.split(' ')[0]} ${currentTheme.accentFg} text-xs font-black shadow-2xl flex items-center gap-2.5 animate-toast-spring border border-white/10`}
+          className={`fixed ${undoDeleted ? 'bottom-36' : 'bottom-24'} left-0 right-0 mx-auto w-fit max-w-[calc(100vw-2rem)] z-[350] px-4 py-2.5 rounded-full ${currentTheme.accentBg.split(' ')[0]} ${currentTheme.accentFg} text-xs font-semibold shadow-2xl flex items-center gap-2 animate-toast-spring`}
         >
-          <CheckCircle2 className="w-5 h-5 shrink-0 opacity-90" />
+          <CheckCircle2 className="w-4 h-4 shrink-0 opacity-90" />
           <span>{toastMessage}</span>
         </div>
       )}
@@ -178,13 +178,13 @@ export const AppOverlays: React.FC = () => {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-24 left-0 right-0 mx-auto w-fit z-[340] px-4 py-2.5 rounded-2xl bg-slate-900 border border-slate-700 text-xs text-slate-200 shadow-2xl flex items-center gap-3 animate-toast-spring"
+          className={`fixed bottom-24 left-0 right-0 mx-auto w-fit z-[340] px-4 py-2.5 rounded-full ${currentTheme.surfaceElevated} border ${currentTheme.cardBorder} dock-specular text-xs text-slate-200 flex items-center gap-3 animate-toast-spring`}
         >
           <span>已删除 {undoDeleted.date} 的记录</span>
           <button
             type="button"
             onClick={undoDeleteSleepRecord}
-            className={`px-2 py-1 rounded-lg font-black ${currentTheme.accentText} cursor-pointer active:scale-95 transition-transform`}
+            className={`px-2 py-0.5 rounded-full font-semibold ${currentTheme.accentText} cursor-pointer active:scale-95 transition-transform`}
           >
             撤销
           </button>

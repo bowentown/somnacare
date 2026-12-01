@@ -16,7 +16,6 @@ import {
   getMomentsCap,
   setMomentsCap,
 } from './utils/petMoments';
-import { getPetSkin } from './utils/petOverlay';
 import { stripMd } from '../../shared/utils/markdown';
 import { loadTravelState } from './services/travelService';
 import { getPostcardById, thumbUrlOf } from './data/travelPostcards';
@@ -26,6 +25,7 @@ import { PostcardCard } from './travel/PostcardCard';
 import { TravelCodexModal } from './travel/TravelCodexModal';
 import { ShareCardModal } from '../trends/ShareCardModal';
 import { APP_THEMES } from '../../shared/theme/themeStyles';
+import { WhaleEmblem } from '../../shared/ui';
 import { getTravelProgress } from './services/travelService';
 
 interface Props {
@@ -56,14 +56,11 @@ function factOf(facts: string[], prefix: string): string {
   return f ? f.slice(prefix.length).trim() : '';
 }
 
-const SELFIE_SRC = `${import.meta.env.BASE_URL || '/'}whale-selfie.png`;
-const SELFIE_SRC_SAKURA = `${import.meta.env.BASE_URL || '/'}whale-selfie-sport.png`;
-
 /** 配图卡（CSS 渲染零依赖，致敬 dsh-plugin-moments 的九宫格混合图卡）。 */
 const CardView: React.FC<{
   type: MomentCard;
   moment: Moment;
-  selfieCtx: { rotated?: TravelPostcard; isSakura: boolean };
+  selfieCtx: { rotated?: TravelPostcard; accentHex: string };
 }> = ({ type, moment, selfieCtx }) => {
   if (type === 'postcard') {
     return (
@@ -73,18 +70,28 @@ const CardView: React.FC<{
     );
   }
   if (type === 'selfie') {
-    // 皮肤跟随 petOverlay 单一真相源；轮换明信片由父级算好传入
-    const { rotated, isSakura } = selfieCtx;
-    const src = rotated ? thumbUrlOf(rotated.imageUrl) : (isSakura ? SELFIE_SRC_SAKURA : SELFIE_SRC);
+    // 轮换已解锁明信片；未解锁时渲染原创矢量月鲸徽章暗夜卡
+    const { rotated, accentHex } = selfieCtx;
     return (
-      <div className="relative overflow-hidden rounded-xl bg-gradient-to-br from-sky-500/30 to-blue-900/40 border border-slate-700/60 aspect-square flex items-center justify-center">
-        <img
-          src={src}
-          alt={rotated ? `大肥鱼在${rotated.country}的旅行自拍` : '大肥鱼自拍'}
-          className={rotated ? 'w-full h-full object-cover' : 'w-4/5 h-4/5 object-contain drop-shadow-[0_2px_8px_rgba(56,189,248,0.35)]'}
-        />
-        <span className="absolute bottom-1 left-0 right-0 mx-auto w-fit px-1.5 py-0.5 rounded-md bg-black/50 text-[9px] font-bold text-sky-200 whitespace-nowrap">
-          {rotated ? `旅行营业中 · ${rotated.country}` : '今日营业自拍 · 拒绝加班'}
+      <div
+        className="relative overflow-hidden rounded-xl border border-white/[0.06] aspect-square flex items-center justify-center"
+        style={
+          rotated
+            ? undefined
+            : { background: `radial-gradient(circle at 35% 28%, ${accentHex}28 0%, #0b1220 75%)` }
+        }
+      >
+        {rotated ? (
+          <img
+            src={thumbUrlOf(rotated.imageUrl)}
+            alt={`大肥鱼在${rotated.country}的旅行自拍`}
+            className="w-full h-full object-cover"
+          />
+        ) : (
+          <WhaleEmblem size={84} accentHex={accentHex} mood="happy" ariaLabel="大肥鱼自拍" />
+        )}
+        <span className="absolute bottom-1.5 left-0 right-0 mx-auto w-fit px-2 py-0.5 rounded-full bg-black/55 text-[9px] font-medium text-slate-200 whitespace-nowrap">
+          {rotated ? `旅行营业中 · ${rotated.country}` : '今日营业 · 静候好眠'}
         </span>
       </div>
     );
@@ -199,6 +206,8 @@ export const MomentsOverlay: React.FC<Props> = ({ records, userProfile, onClose 
 
   const travelProgress = getTravelProgress();
 
+  const activeTheme = APP_THEMES[userProfile.themeColor as keyof typeof APP_THEMES] || APP_THEMES.midnight;
+
   // 自拍轮换上下文提升（第 81 轮性能）：此前每张自拍卡每次渲染都要
   // JSON.parse 一次旅行状态；评论输入打字会触发父级重渲染，逐卡重复解析
   const selfieCtx = React.useMemo(() => {
@@ -208,9 +217,9 @@ export const MomentsOverlay: React.FC<Props> = ({ records, userProfile, onClose 
     const dayKey = toLocalDateString().split('-').reduce((a, p) => a + Number(p), 0);
     return {
       rotated: unlocked.length > 0 ? unlocked[dayKey % unlocked.length] : undefined,
-      isSakura: getPetSkin() === 'sakura',
+      accentHex: activeTheme.accentHex,
     };
-  }, [moments]);
+  }, [moments, activeTheme.accentHex]);
 
   const hasAi =
     (!!userProfile?.aiConfig?.provider === true &&
@@ -271,36 +280,26 @@ export const MomentsOverlay: React.FC<Props> = ({ records, userProfile, onClose 
     }
   };
 
-  const activeTheme = APP_THEMES[userProfile.themeColor as keyof typeof APP_THEMES] || APP_THEMES.midnight;
-
   return (
     <div
       ref={momentsA11y.ref}
       {...momentsA11y.dialogProps}
       className={`fixed inset-0 z-[90] flex flex-col ${activeTheme.pageBg}`}
     >
-      {/* 顶栏：两行布局——第 20 轮实测 5 个胶囊 + 标题挤在 390px 一行里，
-          flex 默认收缩到 min-content（中文 = 一个字），标题和胶囊全部竖排。
-          行 1：头像+标题（min-w-0 truncate）+ 关闭；行 2：胶囊横向滚动 */}
-      <div className={`shrink-0 px-4 pt-3 pb-2.5 border-b ${activeTheme.cardInnerBorder} space-y-2`}>
+      {/* 顶栏：两行布局——行 1：原创月鲸徽章+标题+关闭；行 2：胶囊横向滚动 */}
+      <div className={`shrink-0 px-4 pt-3 pt-safe pb-2.5 border-b ${activeTheme.cardInnerBorder} space-y-2.5`}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl overflow-hidden bg-slate-900 border border-white/10 flex items-center justify-center shrink-0">
-              <img
-                src={`${import.meta.env.BASE_URL || '/'}whale-selfie.png`}
-                alt=""
-                className="w-full h-full object-cover"
-              />
-            </div>
+            <WhaleEmblem size={36} accentHex={activeTheme.accentHex} mood="idle" />
             <div className="min-w-0">
-              <p className="text-xs font-black text-white leading-tight truncate">大肥鱼的朋友圈</p>
-              <p className="text-[9px] text-slate-400 truncate">蓝色大肥鱼 · 聪明但懒 · 事已至此，先吃饭吧</p>
+              <p className="text-[13px] font-semibold text-white leading-tight truncate">大肥鱼的朋友圈</p>
+              <p className="text-[10px] text-slate-400 truncate mt-0.5">极光月鲸 · 每日睡眠动态与点评</p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="w-8 h-8 rounded-full bg-slate-800/80 border border-slate-700 text-white flex items-center justify-center cursor-pointer active:scale-90 transition-transform shrink-0"
+            className="w-8 h-8 rounded-full bg-white/[0.06] hover:bg-white/[0.1] text-slate-200 flex items-center justify-center cursor-pointer active:scale-90 transition-transform shrink-0"
             aria-label="关闭朋友圈"
           >
             <X className="w-4 h-4" />
@@ -311,9 +310,9 @@ export const MomentsOverlay: React.FC<Props> = ({ records, userProfile, onClose 
           <button
             type="button"
             onClick={() => setShowShareCard(true)}
-            className="shrink-0 inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full border border-white/10 bg-white/5 px-3 text-[10px] font-bold text-slate-200 cursor-pointer active:scale-95 transition-transform"
+            className="shrink-0 inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full bg-white/[0.05] px-3 text-[11px] font-medium text-slate-200 cursor-pointer active:scale-95 transition-transform"
           >
-            <ImageIcon className="w-3.5 h-3.5 text-indigo-300" />
+            <ImageIcon className={`w-3.5 h-3.5 ${activeTheme.accentText}`} />
             <span>睡眠卡</span>
           </button>
           <button
@@ -325,7 +324,7 @@ export const MomentsOverlay: React.FC<Props> = ({ records, userProfile, onClose 
               setMomentsCapState(next);
               setMoments(capMoments(loadMoments()));
             }}
-            className="shrink-0 inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full border border-white/10 bg-white/5 px-3 text-[10px] font-bold text-slate-200 cursor-pointer active:scale-95 transition-transform"
+            className="shrink-0 inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full bg-white/[0.05] px-3 text-[11px] font-medium text-slate-200 cursor-pointer active:scale-95 transition-transform"
             aria-label={`朋友圈容量 ${momentsCap} 条，点击切换到下一档`}
           >
             <Package className="w-3.5 h-3.5 text-slate-400" />
@@ -334,23 +333,21 @@ export const MomentsOverlay: React.FC<Props> = ({ records, userProfile, onClose 
           <button
             type="button"
             onClick={() => setShowCodex(true)}
-            className="shrink-0 inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full border border-sky-400/25 bg-sky-500/10 px-3 text-[10px] font-bold text-sky-200 cursor-pointer active:scale-95 transition-transform"
+            className="shrink-0 inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full bg-white/[0.06] px-3 text-[11px] font-medium text-slate-200 cursor-pointer active:scale-95 transition-transform"
           >
-            <Map className="w-3.5 h-3.5 text-sky-300" />
+            <Map className={`w-3.5 h-3.5 ${activeTheme.accentText}`} />
             <span>图鉴 {travelProgress.unlockedCount}/{travelProgress.totalCount}</span>
           </button>
           <button
             type="button"
             onClick={() => void regenerate()}
             disabled={busy}
-            className="shrink-0 inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full border border-white/15 bg-white/10 px-3 text-[10px] font-bold text-white cursor-pointer disabled:opacity-40 active:scale-95 transition-transform"
+            className="shrink-0 inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full bg-white/[0.09] px-3 text-[11px] font-medium text-white cursor-pointer disabled:opacity-40 active:scale-95 transition-transform"
           >
             {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
             生成动态
           </button>
         </div>
-        {/* 右缘渐隐：胶囊可横向滚动（no-scrollbar 藏了滚动条） */}
-        <div aria-hidden className="pointer-events-none absolute right-0 top-0 bottom-0 w-8" style={{ background: 'linear-gradient(90deg, transparent, #020617)' }} />
         </div>
       </div>
 
@@ -376,12 +373,10 @@ export const MomentsOverlay: React.FC<Props> = ({ records, userProfile, onClose 
             </div>
           )}
           {moments.map((m) => (
-            <div key={m.id} className="flex gap-2.5">
-              <div className="w-9 h-9 shrink-0 rounded-xl bg-gradient-to-br from-sky-400 to-blue-600 flex items-center justify-center text-lg">
-                🐋
-              </div>
+            <div key={m.id} className="flex gap-3">
+              <WhaleEmblem size={36} accentHex={activeTheme.accentHex} mood={m.liked ? 'happy' : 'idle'} />
               <div className="flex-1 min-w-0 space-y-1.5">
-                <p className="text-[11px] font-black text-sky-300">蓝色大肥鱼</p>
+                <p className={`text-[12px] font-semibold ${activeTheme.accentText}`}>蓝色大肥鱼</p>
                 <p className="text-xs text-slate-100 leading-relaxed whitespace-pre-wrap break-words">{stripMd(m.text)}</p>
 
                 {/* 配图卡：九宫格布局（1 张大图 / 2-3 张并排 / 明信片独占） */}

@@ -1,5 +1,4 @@
 import React, { Suspense, lazy, useEffect, useState } from 'react';
-import { Moon } from 'lucide-react';
 import { DEFAULT_EYE_CARE } from '../shared/types/sleep';
 import { getCurrentTheme, profileStore, updateProfile, useProfileStore } from '../shared/store/profileStore';
 import { hydrateSleepStore, useSleepStore } from '../features/sleep/store/sleepStore';
@@ -272,34 +271,19 @@ export const App: React.FC = () => {
         <OnboardingCard theme={currentTheme} allowAutoRecordStep={isNativePlatform()} onFinish={finishOnboarding} />
       )}
 
-      {/* 主舞台：顶栏 + 五分区跟手滑动轨道 + 底栏（二级页推入/右滑拖回时同步 -16% 景深视差，零重渲染） */}
+      {/* 主舞台：五分区跟手滑动轨道 + 纤细悬浮 Dock（二级页推入/右滑拖回时同步 -16% 景深视差，零重渲染） */}
       <div ref={registerMainStage} className="relative z-[2] w-full flex-1 flex flex-col min-h-0">
         <div
           aria-hidden={hasSubpage || undefined}
           inert={hasSubpage || undefined}
           className="w-full flex-1 max-w-lg mx-auto flex flex-col min-h-0"
         >
-          <header className="px-5 pt-4 pb-1.5 flex items-center justify-between shrink-0">
-            <div className="flex items-center gap-2">
-              <div
-                className={`w-7 h-7 rounded-[10px] ${currentTheme.accentFg} flex items-center justify-center`}
-                style={{ background: `linear-gradient(135deg, ${currentTheme.accentHex}, ${currentTheme.accentHex}70)` }}
-              >
-                <Moon className="w-3.5 h-3.5 fill-current opacity-95" />
-              </div>
-              <h1 className="text-[15px] font-semibold tracking-tight text-white/95">极光睡眠</h1>
-            </div>
-            <span className="text-[11px] font-medium font-mono text-slate-400 tracking-wide">
-              {new Date().toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric', weekday: 'short' })}
-            </span>
-          </header>
-
           {hydrated && (
-            <main className="flex-1 min-h-0 overflow-hidden">
+            <main className="flex-1 min-h-0 overflow-hidden pt-safe">
               <div ref={trackRef} className="flex h-full swipe-track" style={{ width: `${TAB_ORDER.length * 100}%` }}>
                 {TAB_ORDER.map((id) => (
                   <div key={id} className="h-full overflow-y-auto no-scrollbar swipe-pane" style={{ width: `${100 / TAB_ORDER.length}%` }}>
-                    <div className="p-4 space-y-4">
+                    <div className="px-4 pt-3 pb-4 space-y-4 min-h-full flex flex-col">
                       {mountedPanes.has(id) && (
                         <PaneErrorBoundary label={PANE_LABELS[id] ?? id}>
                           <Suspense fallback={<PaneSkeleton />}>
