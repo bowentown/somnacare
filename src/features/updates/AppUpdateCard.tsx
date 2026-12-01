@@ -14,6 +14,7 @@ import { isNativePlatform } from '../sleep/utils/nativeAlarmScheduler';
 import { tapTick } from '../../shared/utils/haptics';
 import {
   canInstallPackages,
+  cancelUpdateDownload,
   compareVersions,
   fetchLatestRelease,
   formatBytes,
@@ -48,6 +49,8 @@ export const AppUpdateCard: React.FC<Props> = ({ theme }) => {
   const native = isNativePlatform();
   const [open, setOpen] = useState(false);
   const [installed, setInstalled] = useState<InstalledVersion | null>(null);
+  const installedRef = useRef<InstalledVersion | null>(null);
+  installedRef.current = installed;
   const [phase, setPhase] = useState<Phase>('idle');
   const [release, setRelease] = useState<LatestRelease | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -131,9 +134,15 @@ export const AppUpdateCard: React.FC<Props> = ({ theme }) => {
         setMessage('之前下载的安装包已经装过，已清理；点「重新检查」下载新版');
         return;
       }
+      if (st.status === 'missing') {
+        setDownload(null);
+        setMessage('下载任务已中断或取消，请重新点击下载');
+        return;
+      }
       setDownload(st);
       if (st.status === 'ready') {
-        if (!installed || (st.versionCode && st.versionCode <= installed.versionCode)) {
+        const cur = installedRef.current;
+        if (cur && cur.native && st.versionCode && st.versionCode <= cur.versionCode) {
           setDownload(null);
           setMessage('之前下载的安装包已经装过，已清理；点「重新检查」下载新版');
           return;
@@ -149,7 +158,7 @@ export const AppUpdateCard: React.FC<Props> = ({ theme }) => {
       }
     };
     void tick();
-    const timer = window.setInterval(() => void tick(), 1000);
+    const timer = window.setInterval(() => void tick(), 400);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
@@ -202,7 +211,7 @@ export const AppUpdateCard: React.FC<Props> = ({ theme }) => {
     if (next && phase === 'idle') void handleCheck();
   };
 
-  const handleDownload = async (allowMetered = false) => {
+  const handleDownload = async (allowMetered = true) => {
     if (!release?.asset || busy) return;
     tapTick();
     setBusy(true);
@@ -221,13 +230,21 @@ export const AppUpdateCard: React.FC<Props> = ({ theme }) => {
       autoInstallOnReadyRef.current = true;
       setDownload({
         downloadId: started.downloadId,
-        status: 'pending',
+        status: 'running',
         bytesDownloaded: 0,
         totalBytes: release.asset.size,
       });
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleCancelDownload = async () => {
+    tapTick();
+    autoInstallOnReadyRef.current = false;
+    await cancelUpdateDownload();
+    setDownload(null);
+    setMessage('已取消下载');
   };
 
   const versionLabel = installed
@@ -260,11 +277,11 @@ export const AppUpdateCard: React.FC<Props> = ({ theme }) => {
         aria-expanded={open}
         className={`w-full flex items-center gap-3 px-5 text-left cursor-pointer ${open ? 'py-4' : 'py-4'}`}
       >
-        <div className={`w-9 h-9 rounded-2xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
-          <RefreshCw className={`w-5 h-5 ${phase === 'checking' ? 'animate-spin' : ''}`} />
+        <div className={`w-9 h-9 rounded-2xl bg-white/[0.04] ${theme.accentText} flex items-center justify-center shrink-0`}>
+          <RefreshCw className={`w-4 h-4 ${phase === 'checking' ? 'animate-spin' : ''}`} />
         </div>
         <div className="min-w-0 flex-1">
-          <h3 className="text-sm font-black text-white">应用更新</h3>
+          <h3 className="text-sm font-semibold text-white">应用更新</h3>
           <p className={`text-[10px] truncate ${phase === 'available' ? theme.accentText : 'text-slate-400'}`}>
             {summary}
           </p>
@@ -351,29 +368,42 @@ export const AppUpdateCard: React.FC<Props> = ({ theme }) => {
                 <div className="rounded-xl bg-black/20 border border-white/[0.06] p-3 space-y-2">
                   {(downloadBusy || download.status === 'failed') && (
                     <>
-                      <div className="flex items-center justify-between text-[10px] text-slate-300">
-                        <span>
+                      <div className="flex items-center justify-between gap-2 text-[10px] text-slate-300">
+                        <span className="truncate">
                           {download.status === 'paused'
-                            ? download.pausedReason === 'wifi' ? '等待 Wi-Fi（默认不用移动流量）' : '下载已暂停'
+                            ? download.pausedReason === 'wifi' ? '等待 Wi-Fi（可改用移动流量）' : '下载已暂停'
                             : download.verifying
                               ? '正在后台校验 SHA-256 与签名…'
-                              : '正在下载'}
+                              : '正在直连下载安装包'}
                         </span>
-                        <span className="font-mono text-slate-400">
-                          {pct !== null ? `${pct}%` : formatBytes(download.bytesDownloaded)}
+                        <span className="font-mono text-slate-400 shrink-0 tabular-nums">
+                          {download.totalBytes > 0
+                            ? `${formatBytes(download.bytesDownloaded)} / ${formatBytes(download.totalBytes)}${pct !== null ? ` · ${pct}%` : ''}`
+                            : formatBytes(download.bytesDownloaded)}
                         </span>
                       </div>
-                      <div className="h-1.5 rounded-full bg-slate-700 overflow-hidden">
+                      <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
                         <div
-                          className="h-full rounded-full transition-[width] duration-500"
-                          style={{ width: `${pct ?? 8}%`, background: theme.accentHex }}
+                          className="h-full rounded-full transition-[width] duration-300"
+                          style={{ width: `${Math.max(4, pct ?? 6)}%`, background: theme.accentHex }}
                         />
                       </div>
+                      {downloadBusy && !download.verifying && (
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => void handleCancelDownload()}
+                            className="text-[10px] font-medium text-slate-400 hover:text-slate-200 cursor-pointer"
+                          >
+                            取消下载
+                          </button>
+                        </div>
+                      )}
                       {download.status === 'paused' && download.pausedReason === 'wifi' && release.asset && (
                         <button
                           type="button"
                           onClick={() => void handleDownload(true)}
-                          className="w-full py-2 rounded-xl bg-slate-800/80 border border-slate-600 text-slate-200 text-[10px] font-bold cursor-pointer active:scale-[0.98] transition-transform"
+                          className="w-full py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] text-slate-200 text-[10px] font-semibold cursor-pointer active:scale-[0.98] transition-transform"
                         >
                           改用移动数据下载（{formatBytes(release.asset.size)}）
                         </button>
@@ -425,7 +455,7 @@ export const AppUpdateCard: React.FC<Props> = ({ theme }) => {
                 <button
                   type="button"
                   onClick={() => void openReleasePage(release.htmlUrl)}
-                  className={`${native && release.asset && comparable ? '' : 'flex-1'} px-3 py-2.5 rounded-xl bg-slate-800/80 border border-slate-600 text-slate-200 text-[11px] font-bold cursor-pointer active:scale-[0.98] transition-transform flex items-center justify-center gap-1.5`}
+                  className={`${native && release.asset && comparable ? '' : 'flex-1'} px-3 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] text-slate-200 text-[11px] font-semibold cursor-pointer active:scale-[0.98] transition-transform flex items-center justify-center gap-1.5`}
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
                   Release 页面

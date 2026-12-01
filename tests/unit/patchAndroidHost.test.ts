@@ -54,6 +54,7 @@ describe('patch-android-host 宿主结构化补丁', () => {
 
       const filePathsAfter = readFileSync(join(dir, 'app/src/main/res/xml/file_paths.xml'), 'utf-8');
       expect(filePathsAfter).toContain('name="somnacare_updates"');
+      expect(filePathsAfter).toContain('name="somnacare_internal_updates"');
       expect(filePathsAfter).not.toContain('path="."');
 
       const rulesAfter = readFileSync(join(dir, 'app/src/main/res/xml/data_extraction_rules.xml'), 'utf-8');

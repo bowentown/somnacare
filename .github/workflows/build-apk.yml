@@ -411,9 +411,33 @@ jobs:
           EOF
           } > release_notes.md
 
+          APK_SHA256=$(sha256sum "$RELEASE_NAME" | awk '{print $1}')
+          PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          export TAG RELEASE_NAME APK_BYTES APK_SHA256 PUBLISHED_AT GITHUB_REPOSITORY
+          node -e '
+            const fs = require("node:fs");
+            const notes = fs.readFileSync("release_notes.md", "utf8");
+            const repo = process.env.GITHUB_REPOSITORY || "bowentown/somnacare";
+            const tag = process.env.TAG;
+            const name = process.env.RELEASE_NAME;
+            const manifest = {
+              tag_name: tag,
+              published_at: process.env.PUBLISHED_AT,
+              html_url: `https://github.com/${repo}/releases/tag/${tag}`,
+              body: notes,
+              assets: [{
+                name,
+                browser_download_url: `https://github.com/${repo}/releases/download/${tag}/${name}`,
+                size: Number(process.env.APK_BYTES),
+                digest: `sha256:${process.env.APK_SHA256}`,
+              }],
+            };
+            fs.writeFileSync("latest.json", JSON.stringify(manifest, null, 2) + "\n", "utf8");
+          '
+
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $TAG 已存在，幂等覆盖 APK 资产并更新说明"
-            gh release upload "$TAG" "$RELEASE_NAME" \
+            echo "Release $TAG 已存在，幂等覆盖 APK 与 latest.json 并更新说明"
+            gh release upload "$TAG" "$RELEASE_NAME" latest.json \
               --repo "$GITHUB_REPOSITORY" \
               --clobber
             gh release edit "$TAG" \
@@ -421,7 +445,7 @@ jobs:
               --title "极光睡眠 SomnaCare $TAG" \
               --notes-file release_notes.md
           else
-            gh release create "$TAG" "$RELEASE_NAME" \
+            gh release create "$TAG" "$RELEASE_NAME" latest.json \
               --repo "$GITHUB_REPOSITORY" \
               --title "极光睡眠 SomnaCare $TAG" \
               --notes-file release_notes.md

@@ -211,11 +211,22 @@ public class SleepCorePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void appUpdateFetchLatest(PluginCall call) {
+        AppUpdateManager.fetchLatestReleaseAsync(call::resolve);
+    }
+
+    @PluginMethod
     public void appUpdateDownload(PluginCall call) {
         String url = call.getData().optString("url", "");
         String sha256 = call.getData().optString("sha256", "");
-        boolean allowMetered = call.getData().optBoolean("allowMetered", false);
-        call.resolve(AppUpdateManager.enqueue(getContext(), url, sha256, allowMetered));
+        boolean allowMetered = call.getData().optBoolean("allowMetered", true);
+        long totalBytes = call.getData().optLong("totalBytes", 0L);
+        call.resolve(AppUpdateManager.enqueue(getContext(), url, sha256, allowMetered, totalBytes));
+    }
+
+    @PluginMethod
+    public void appUpdateCancel(PluginCall call) {
+        call.resolve(AppUpdateManager.cancel(getContext()));
     }
 
     @PluginMethod

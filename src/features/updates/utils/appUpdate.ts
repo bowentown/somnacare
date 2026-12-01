@@ -177,20 +177,7 @@ function pickApkAsset(assets: any[]): UpdateAsset | null {
   };
 }
 
-export async function fetchLatestRelease(signal?: AbortSignal): Promise<LatestRelease> {
-  const res = await fetch(RELEASES_API, {
-    method: 'GET',
-    headers: {
-      Accept: 'application/vnd.github+json',
-      'X-GitHub-Api-Version': '2022-11-28',
-    },
-    cache: 'no-store',
-    signal,
-  });
-  if (!res.ok) {
-    throw new Error(res.status === 404 ? '还没有发布过 APK' : `GitHub 返回 ${res.status}`);
-  }
-  const data = await res.json();
+function parseReleasePayload(data: any): LatestRelease {
   const tag = typeof data?.tag_name === 'string' ? data.tag_name : '';
   if (!tag) throw new Error('Release 缺少版本标签');
   return {
@@ -201,6 +188,49 @@ export async function fetchLatestRelease(signal?: AbortSignal): Promise<LatestRe
     htmlUrl: typeof data?.html_url === 'string' ? data.html_url : RELEASES_PAGE,
     asset: pickApkAsset(Array.isArray(data?.assets) ? data.assets : []),
   };
+}
+
+export async function fetchLatestRelease(signal?: AbortSignal): Promise<LatestRelease> {
+  // 原生 APK 环境优先走应用进程内双通道检查（latest.json 不受 60/h API IP 限流 + 自动走应用 VPN）
+  const pl = plugin();
+  let nativeReason: string | null = null;
+  if (pl?.appUpdateFetchLatest) {
+    try {
+      const nativeRes = await pl.appUpdateFetchLatest();
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (nativeRes?.ok === true && typeof nativeRes.body === 'string' && nativeRes.body.trim()) {
+        return parseReleasePayload(JSON.parse(nativeRes.body));
+      }
+      if (typeof nativeRes?.reason === 'string' && nativeRes.reason) {
+        nativeReason = nativeRes.reason;
+      }
+    } catch (e) {
+      if (e instanceof DOMException && e.name === 'AbortError') throw e;
+      nativeReason = e instanceof Error ? e.message : null;
+    }
+  }
+
+  try {
+    const res = await fetch(RELEASES_API, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+      },
+      cache: 'no-store',
+      signal,
+    });
+    if (!res.ok) {
+      if (res.status === 404) throw new Error('还没有发布过 APK');
+      if (res.status === 403) throw new Error('GitHub 接口访问频率受限（403），请稍后重试或切换代理节点');
+      throw new Error(`GitHub 返回 ${res.status}`);
+    }
+    return parseReleasePayload(await res.json());
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'AbortError') throw e;
+    if (nativeReason) throw new Error(nativeReason);
+    throw e;
+  }
 }
 
 /** 当前安装包版本（APK）。Web 环境返回 native:false。 */
@@ -280,14 +310,25 @@ export async function startUpdateDownload(
     const res = await pl.appUpdateDownload({
       url: asset.url,
       sha256: asset.sha256 ?? '',
-      // 默认仅 Wi-Fi：APK 通常 60-100MB，移动流量需用户在卡上显式选择
-      allowMetered: opts?.allowMetered === true,
+      // 安装包已瘦身至 ~10MB，用户显式点「下载并安装」后默认支持 5G/Wi-Fi/VPN 直下
+      allowMetered: opts?.allowMetered !== false,
+      totalBytes: asset.size,
     });
     const downloadId = toInt(res?.downloadId);
     if (res?.ok === true && downloadId > 0) return { ok: true, downloadId };
     return { ok: false, reason: typeof res?.reason === 'string' ? res.reason : '无法开始下载' };
   } catch (e) {
     return { ok: false, reason: e instanceof Error ? e.message : '无法开始下载' };
+  }
+}
+
+export async function cancelUpdateDownload(): Promise<void> {
+  const pl = plugin();
+  if (!pl?.appUpdateCancel) return;
+  try {
+    await pl.appUpdateCancel();
+  } catch {
+    /* ignore */
   }
 }
 

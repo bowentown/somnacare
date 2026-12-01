@@ -99,6 +99,51 @@ public class SleepCoreAlarmLogicTest {
     }
 
     @Test
+    public void appUpdateUrlWhitelist_allowsGitHubReleaseAndRejectsSpoofingOrHttp() {
+        assertTrue(AppUpdateManager.isTrustedUrl(
+                "https://github.com/bowentown/somnacare/releases/download/v1.49.2/SomnaCare-v1.49.2.apk"));
+        assertTrue(AppUpdateManager.isTrustedUrl(
+                "https://github.com/bowentown/somnacare/releases/latest/download/latest.json"));
+        assertTrue(AppUpdateManager.isTrustedUrl(
+                "https://release-assets.githubusercontent.com/github-production-release-asset/123/abc"));
+        assertTrue(AppUpdateManager.isTrustedUrl(
+                "https://objects.githubusercontent.com/github-production-release-asset-2e65be/123"));
+
+        // 拒绝明文 HTTP、其它仓库、路径穿越、userinfo 欺骗、非 443 端口与第三方域名
+        assertFalse(AppUpdateManager.isTrustedUrl(
+                "http://github.com/bowentown/somnacare/releases/download/v1.0.0/a.apk"));
+        assertFalse(AppUpdateManager.isTrustedUrl(
+                "https://github.com/evil/repo/releases/download/v1.0.0/a.apk"));
+        assertFalse(AppUpdateManager.isTrustedUrl(
+                "https://github.com/bowentown/somnacare/../../evil/a.apk"));
+        assertFalse(AppUpdateManager.isTrustedUrl(
+                "https://github.com/bowentown/somnacare/%2e%2e/evil/a.apk"));
+        assertFalse(AppUpdateManager.isTrustedUrl(
+                "https://github.com@evil.com/bowentown/somnacare/a.apk"));
+        assertFalse(AppUpdateManager.isTrustedUrl(
+                "https://github.com:8443/bowentown/somnacare/a.apk"));
+        assertFalse(AppUpdateManager.isTrustedUrl(
+                "https://api.github.com/repos/bowentown/somnacare/releases/latest"));
+
+        // Release API 白名单：允许固定仓库 latest API 与可信 Release 源，拒绝其它 API 路径
+        assertTrue(AppUpdateManager.isTrustedReleaseApiUrl(AppUpdateManager.RELEASES_API_URL));
+        assertTrue(AppUpdateManager.isTrustedReleaseApiUrl(AppUpdateManager.LATEST_MANIFEST_URL));
+        assertFalse(AppUpdateManager.isTrustedReleaseApiUrl("https://api.github.com/repos/other/repo/releases/latest"));
+
+        // 302 相对/绝对 Location 解析
+        assertEquals(
+                "https://release-assets.githubusercontent.com/asset/1",
+                AppUpdateManager.resolveRedirectUrl(
+                        AppUpdateManager.LATEST_MANIFEST_URL,
+                        "https://release-assets.githubusercontent.com/asset/1"));
+        assertEquals(
+                "https://github.com/bowentown/somnacare/releases/tag/v1.49.2",
+                AppUpdateManager.resolveRedirectUrl(
+                        "https://github.com/bowentown/somnacare/releases/latest",
+                        "/bowentown/somnacare/releases/tag/v1.49.2"));
+    }
+
+    @Test
     public void resolveHapticConstant_mapsSemanticStylesAcrossSdkLevels() {
         assertEquals(android.view.HapticFeedbackConstants.CLOCK_TICK,
                 SleepCorePlugin.resolveHapticConstant("tick", 34));

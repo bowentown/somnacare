@@ -404,7 +404,10 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
   }`;
 
   return (
-    <SubpageShell title="数据备份与诊断" subtitle="全量备份迁移、自动记录自检与版本更新" theme={theme}>
+    <SubpageShell title="数据备份与诊断" subtitle="版本更新、全量备份迁移与自动记录自检" theme={theme}>
+      {/* 应用更新置顶（显式点击才联网，进程内 HTTPS 直连 + 原生四重校验） */}
+      <AppUpdateCard theme={theme} />
+
       {/* 数据备份 */}
       <div className={`${theme.cardBg} rounded-[24px] border ${theme.cardBorder} surface-specular p-5 space-y-3.5`}>
         <div className="flex items-center gap-2.5">
@@ -578,9 +581,6 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
             );
           })()}
       </div>
-
-      {/* 应用更新（显式点击才联网，安装前原生四重校验） */}
-      <AppUpdateCard theme={theme} />
     </SubpageShell>
   );
 };

@@ -24,6 +24,8 @@ export interface PatchSummary {
 
 const UPDATES_PATH_ENTRY =
   '    <external-files-path name="somnacare_updates" path="Download/" />';
+const INTERNAL_UPDATES_PATH_ENTRY =
+  '    <files-path name="somnacare_internal_updates" path="updates/" />';
 
 const DATA_EXTRACTION_RULES_XML = `<?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
@@ -52,6 +54,9 @@ export function patchFilePathsXml(xml: string): string {
   let out = xml.replace(/^[ \t]*<external-path\b[^>]*path="\."[^>]*\/>\r?\n?/gm, '');
   if (!out.includes('name="somnacare_updates"')) {
     out = out.replace('</paths>', `${UPDATES_PATH_ENTRY}\n</paths>`);
+  }
+  if (!out.includes('name="somnacare_internal_updates"')) {
+    out = out.replace('</paths>', `${INTERNAL_UPDATES_PATH_ENTRY}\n</paths>`);
   }
   return out;
 }

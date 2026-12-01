@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  DownloadCloud,
   Fish,
   LayoutGrid,
   Moon,
@@ -189,6 +190,13 @@ const SettingsTabInner: React.FC = () => {
 
       {/* 3. 数据与系统 */}
       <GroupedList theme={theme} label="数据与系统">
+        <GroupedRow
+          theme={theme}
+          icon={<DownloadCloud className="w-4 h-4" />}
+          title="检查新版本"
+          value="在线更新"
+          onClick={() => openPage('settings/data')}
+        />
         <GroupedRow
           theme={theme}
           icon={<ShieldCheck className="w-4 h-4" />}

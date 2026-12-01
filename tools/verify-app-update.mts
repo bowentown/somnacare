@@ -86,14 +86,16 @@ ok('设置页接入更新卡',
   settings.includes('<AppUpdateCard theme={theme} />'));
 
 // ── 原生下载与安装 ──
-ok('原生：只接受 GitHub https 域名',
+ok('原生：只接受 GitHub https 域名，关闭自动跳转并逐跳校验 302 白名单',
   manager.includes('"https".equalsIgnoreCase(uri.getScheme())')
   && manager.includes('github.com')
   && manager.includes('objects.githubusercontent.com')
-  && manager.includes('release-assets.githubusercontent.com'));
-ok('原生：DownloadManager + 私有目录 + FileProvider',
-  manager.includes('DownloadManager')
-  && manager.includes('setDestinationInExternalFilesDir')
+  && manager.includes('release-assets.githubusercontent.com')
+  && manager.includes('setInstanceFollowRedirects(false)')
+  && manager.includes('openTrustedConnection'));
+ok('原生：进程内 HttpURLConnection 流式直下 + 私有目录 + FileProvider（不绕 VPN、不卡 Wi-Fi）',
+  manager.includes('HttpURLConnection')
+  && manager.includes('apkDir(context)')
   && manager.includes('FileProvider.getUriForFile')
   && manager.includes('ACTION_VIEW'));
 ok('原生：包名 / versionCode / 签名 / SHA-256 四重校验',
@@ -116,7 +118,7 @@ ok('原生：装过的旧包判定为 stale 并彻底清理（修“第二次更
 ok('原生：SHA-256 不匹配时删除安装包并拒绝',
   manager.includes('已阻止安装')
   && manager.includes('deleteQuietly(apk)'));
-ok('清单：模板 FileProvider 复用 + 下载目录注入 + ShizukuProvider',
+ok('清单：模板 FileProvider 复用 + 外部/内部下载目录注入 + ShizukuProvider + latest.json 发布',
   pluginManifest.includes('REQUEST_INSTALL_PACKAGES')
   && pluginManifest.includes('REQUEST_IGNORE_BATTERY_OPTIMIZATIONS')
   && adSkipManifest.includes('rikka.shizuku.ShizukuProvider')
@@ -125,16 +127,20 @@ ok('清单：模板 FileProvider 复用 + 下载目录注入 + ShizukuProvider',
   && !pluginManifest.includes('androidx.core.content.FileProvider')
   && manager.includes('.fileprovider')
   && hostPatch.includes('somnacare_updates')
+  && hostPatch.includes('somnacare_internal_updates')
   && hostPatch.includes('res/xml/file_paths.xml')
   && workflow.includes('somnacare_updates')
-  && workflow.includes('res/xml/file_paths.xml'));
+  && workflow.includes('res/xml/file_paths.xml')
+  && workflow.includes('latest.json'));
 ok('Gradle：Shizuku api/provider + AndroidX core（FileProvider 编译类路径）',
   adSkipGradle.includes('dev.rikka.shizuku:api:13.1.5')
   && adSkipGradle.includes('dev.rikka.shizuku:provider:13.1.5')
   && gradle.includes('androidx.core:core:1.17.0'));
-ok('桥接：版本 / 下载 / 状态 / 安装 / 待安装',
+ok('桥接：版本 / 原生检查 / 下载 / 取消 / 状态 / 安装 / 待安装',
   plugin.includes('public void appUpdateVersion')
+  && plugin.includes('public void appUpdateFetchLatest')
   && plugin.includes('public void appUpdateDownload')
+  && plugin.includes('public void appUpdateCancel')
   && plugin.includes('public void appUpdateDownloadStatus')
   && plugin.includes('public void appUpdateInstall')
   && plugin.includes('public void appUpdatePending'));
