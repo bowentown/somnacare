@@ -1,55 +1,24 @@
-import React, { useRef, useState } from 'react';
-import {
-  Area,
-  AreaChart,
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ReferenceArea,
-  ReferenceLine,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
+import React, { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { SleepRecord } from '../../shared/types/sleep';
 import type { ThemeConfig } from '../../shared/theme/themeStyles';
-import { toLocalDateString } from '../../shared/utils/dateUtils';
+import { useUIStore } from '../../shared/store/uiStore';
 import { nightsOnly } from '../sleep/utils/recordFilter';
-import { formatDurationChinese } from '../sleep/utils/sleepScore';
 import { hapticStep } from '../../shared/utils/haptics';
 import { EmptyState } from '../../shared/ui';
-
-type MetricViewMode = 'quality' | 'stages' | 'circadian';
-
-const STAGE_COLORS = {
-  deep: '#3f9e8f',
-  light: '#4f86d9',
-  rem: '#8b7fd6',
-  awake: '#d9955f',
-} as const;
-
-const RANGE_START = 21 * 60;
-const RANGE_MINUTES = 13 * 60;
-const DEV_THRESHOLD = 45;
-
-const clockToMinutes = (time: string): number => {
-  const [hour, minute] = time.split(':').map(Number);
-  return (Number.isFinite(hour) ? hour : 0) * 60 + (Number.isFinite(minute) ? minute : 0);
-};
-
-const toRangeMinutes = (time: string): number => {
-  const minutes = clockToMinutes(time);
-  return minutes < RANGE_START ? minutes + 24 * 60 : minutes;
-};
-
-const fmtClock = (minutes: number): string => {
-  const norm = ((Math.round(minutes) % 1440) + 1440) % 1440;
-  return `${String(Math.floor(norm / 60)).padStart(2, '0')}:${String(norm % 60).padStart(2, '0')}`;
-};
-
-const rangePct = (minutes: number): number =>
-  Math.max(0, Math.min(100, ((minutes - RANGE_START) / RANGE_MINUTES) * 100));
+import {
+  buildSanctuarySlots,
+  createSanctuaryAnimState,
+  formatShortDateWithWeekday,
+  formatShortDuration,
+  renderSanctuaryFrame,
+  SANCTUARY_PALETTES,
+  SCENE_H,
+  SCENE_W,
+  stepSanctuaryAnim,
+  type PlatformHitRect,
+  type SanctuaryAnimState,
+  type SanctuarySceneInput,
+} from './monumentSanctuaryEngine';
 
 interface TrendsChartsSectionProps {
   records: SleepRecord[];
@@ -60,6 +29,13 @@ interface TrendsChartsSectionProps {
   targetWakeTime?: string;
 }
 
+/**
+ * 趋势主卡 —— 纪念碑谷「月晷水宫」单卡交互视图：
+ * 将原「起卧时段 / 得分曲线 / 分期估算」三张图融合为一幅实时渲染的水上圣殿：
+ * - 上半月蚀日晷时钟：珠光月相盈亏映射睡眠评分，液态弧带与双指针映射起卧时段与目标参照；
+ * - 下半单体水上圣殿：盘旋长阶与动态银瀑环绕，1~7 晚化作可升降机关月台与暖金/珊瑚灯龛；
+ * - 切离趋势页、推入子页、退入后台或处于主屏横向拖拽闸门（gesture-live）时自动停帧省电。
+ */
 export const TrendsChartsSection: React.FC<TrendsChartsSectionProps> = React.memo(function TrendsChartsSection({
   records,
   theme,
@@ -68,563 +44,387 @@ export const TrendsChartsSection: React.FC<TrendsChartsSectionProps> = React.mem
   targetBedtime,
   targetWakeTime,
 }) {
-  const innerBg = theme.cardInnerBg || 'bg-[#0a0f1d]';
-  const innerBorder = theme.cardInnerBorder || 'border-slate-700/80';
-  const accentText = theme.accentText || 'text-indigo-400';
-  const textMuted = theme.textMuted || 'text-slate-400';
-  const accentBg = theme.accentBg;
-  const accentFg = theme.accentFg || 'text-white';
+  const activeTab = useUIStore((s) => s.activeTab);
+  const subpageDepth = useUIStore((s) => s.subpageStack.length);
+  const isVisible = activeTab === 'trends' && subpageDepth === 0;
 
-  const [viewMode, setViewMode] = useState<MetricViewMode>('circadian');
+  const nights = useMemo(() => nightsOnly(records), [records]);
+  const last7Records = useMemo(() => nights.slice(0, 7).reverse(), [nights]);
 
-  const nights = nightsOnly(records);
-  const last7Records = nights.slice(0, 7).reverse();
-  const focusRecord = focusDate
-    ? (records.find((r) => r.date === focusDate && r.kind !== 'nap') ?? records.find((r) => r.date === focusDate)) ??
-      null
-    : null;
-  const activeRecord = focusRecord || last7Records[last7Records.length - 1];
+  const { slots, targetBedRad, targetWakeRad } = useMemo(
+    () => buildSanctuarySlots(last7Records, targetBedtime, targetWakeTime),
+    [last7Records, targetBedtime, targetWakeTime],
+  );
 
-  const avgScore = last7Records.length
-    ? Math.round(last7Records.reduce((sum, r) => sum + r.sleepScore, 0) / last7Records.length)
-    : null;
-
-  const scoreData = (() => {
-    if (last7Records.length === 0) return [];
-    const byDate = new Map(last7Records.map((r) => [r.date, r]));
-    const end = new Date(`${last7Records[last7Records.length - 1].date}T00:00:00`);
-    let start = new Date(`${last7Records[0].date}T00:00:00`);
-    const rawSpan = Math.max(0, Math.round((end.getTime() - start.getTime()) / 86400000));
-    const span = Math.min(30, rawSpan);
-    if (rawSpan > 30) {
-      start = new Date(end);
-      start.setDate(end.getDate() - span);
+  const activeIndex = useMemo(() => {
+    if (slots.length === 0) return -1;
+    if (focusDate) {
+      const idx = slots.findIndex((s) => s.record.date === focusDate);
+      if (idx >= 0) return idx;
     }
-    const out: Array<{ date: string; label: string; score: number | null; record: SleepRecord | null }> = [];
-    for (let i = 0; i <= span; i += 1) {
-      const day = new Date(start);
-      day.setDate(start.getDate() + i);
-      const date = toLocalDateString(day);
-      const record = byDate.get(date) ?? null;
-      out.push({ date, label: date.slice(5), score: record ? record.sleepScore : null, record });
-    }
-    return out;
-  })();
+    return slots.length - 1;
+  }, [slots, focusDate]);
 
-  const scoreHapticRef = useRef<string | null>(null);
-  const scoreScrubRef = useRef(false);
-  const selectScoreAt = (record: SleepRecord | null | undefined): void => {
-    if (!record) return;
-    if (scoreHapticRef.current !== record.id) {
-      scoreHapticRef.current = record.id;
-      hapticStep();
-    }
-    onFocusDate(record.date);
-  };
-  const onScoreHover = (state: { activeTooltipIndex?: number | string | null } | null | undefined): void => {
-    const rawIndex = state?.activeTooltipIndex;
-    const index = typeof rawIndex === 'string' ? Number(rawIndex) : rawIndex;
-    selectScoreAt(typeof index === 'number' && Number.isInteger(index) ? scoreData[index]?.record : null);
-  };
-  const pickScoreAt = (clientX: number, el: HTMLElement): void => {
-    if (scoreData.length === 0) return;
-    const rect = el.getBoundingClientRect();
-    const usable = Math.max(1, rect.width - 30 - 6);
-    const ratio = Math.max(0, Math.min(1, (clientX - rect.left - 30) / usable));
-    const index = Math.round(ratio * (scoreData.length - 1));
-    selectScoreAt(scoreData[index]?.record);
-  };
+  const activeSlot = activeIndex >= 0 ? slots[activeIndex] : null;
+  const palette = SANCTUARY_PALETTES[theme.id] ?? SANCTUARY_PALETTES.midnight;
 
-  const ScoreTooltip = (props: { active?: boolean; payload?: Array<{ payload?: { record?: SleepRecord } }> }) => {
-    const record = props?.payload?.[0]?.payload?.record;
-    if (!props?.active || !record) return null;
-    return (
-      <div className="animate-tab-fade-in rounded-xl border border-slate-600/80 bg-slate-950/95 px-3 py-2 shadow-xl">
-        <p className="text-[10px] text-slate-300 font-mono tabular-nums">
-          {record.date.slice(5)} <span className="text-white font-bold">{record.sleepScore} 分</span>
-        </p>
-        <p className="text-[9px] text-slate-400 font-mono">{formatDurationChinese(record.durationMinutes)}</p>
-      </div>
-    );
-  };
+  const sceneInput: SanctuarySceneInput = useMemo(
+    () => ({
+      slots,
+      activeRecordIndex: Math.max(0, activeIndex),
+      targetBedRad,
+      targetWakeRad,
+      themeMode: theme.id,
+    }),
+    [slots, activeIndex, targetBedRad, targetWakeRad, theme.id],
+  );
 
-  // 分期横带
-  const stageRows = last7Records.map((record) => {
-    const total = Math.max(1, record.durationMinutes + record.awakeMinutes);
-    return {
-      record,
-      total,
-      deep: (record.deepSleepMinutes / total) * 100,
-      light: (record.lightSleepMinutes / total) * 100,
-      rem: (record.remSleepMinutes / total) * 100,
-      awake: (record.awakeMinutes / total) * 100,
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const animRef = useRef<SanctuaryAnimState | null>(null);
+  const hitRectsRef = useRef<PlatformHitRect[]>([]);
+  const sceneInputRef = useRef<SanctuarySceneInput>(sceneInput);
+  sceneInputRef.current = sceneInput;
+
+  const lastHapticIdRef = useRef<string | null>(null);
+  const selectIndex = useCallback(
+    (nextIdx: number) => {
+      if (slots.length === 0) return;
+      const clamped = Math.max(0, Math.min(slots.length - 1, nextIdx));
+      const target = slots[clamped]?.record;
+      if (!target) return;
+      if (lastHapticIdRef.current !== target.id) {
+        lastHapticIdRef.current = target.id;
+        hapticStep();
+      }
+      onFocusDate(target.date);
+    },
+    [slots, onFocusDate],
+  );
+
+  const hasSlots = slots.length > 0;
+
+  // 初始化画布尺寸、立即绘出首帧，并在趋势页可见时驱动平滑 60/120fps rAF 循环
+  useEffect(() => {
+    if (!hasSlots) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const syncDpr = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 3);
+      const targetW = Math.round(SCENE_W * dpr);
+      const targetH = Math.round(SCENE_H * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
-  });
-  const stageAvg = stageRows.length
-    ? (() => {
-        const count = stageRows.length;
-        const deep = Math.round(stageRows.reduce((sum, row) => sum + row.deep, 0) / count);
-        const light = Math.round(stageRows.reduce((sum, row) => sum + row.light, 0) / count);
-        const rem = Math.round(stageRows.reduce((sum, row) => sum + row.rem, 0) / count);
-        return { deep, light, rem, awake: Math.max(0, 100 - deep - light - rem) };
-      })()
-    : null;
-  const activeStage = stageRows.find((row) => row.record.id === activeRecord?.id) ?? stageRows[stageRows.length - 1] ?? null;
 
-  const stageData = stageRows.map((row) => ({
-    record: row.record,
-    label: row.record.date.slice(5),
-    deep: row.deep,
-    light: row.light,
-    rem: row.rem,
-    awake: row.awake,
-  }));
+    syncDpr();
 
-  const StageTooltip = (props: { active?: boolean; payload?: Array<{ payload?: { label: string; record?: SleepRecord } }> }) => {
-    const row = props?.payload?.[0]?.payload;
-    if (!props?.active || !row?.record) return null;
-    const r = row.record;
-    const total = Math.max(1, r.durationMinutes + r.awakeMinutes);
-    const items = [
-      { key: 'deep', label: '深睡', minutes: r.deepSleepMinutes },
-      { key: 'light', label: '浅睡', minutes: r.lightSleepMinutes },
-      { key: 'rem', label: 'REM', minutes: r.remSleepMinutes },
-      { key: 'awake', label: '清醒', minutes: r.awakeMinutes },
-    ] as const;
-    return (
-      <div className="animate-tab-fade-in rounded-xl border border-slate-600/80 bg-slate-950/95 px-3 py-2 shadow-xl">
-        <p className="text-[10px] text-white font-bold font-mono mb-1">{row.label}</p>
-        {items.map((it) => (
-          <p key={it.key} className="text-[9px] text-slate-300 font-mono flex items-center gap-1.5 tabular-nums">
-            <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: STAGE_COLORS[it.key] }} />
-            {it.label} {it.minutes}m · {Math.round((it.minutes / total) * 100)}%
-          </p>
-        ))}
-      </div>
-    );
-  };
-
-  const stageScrubRef = useRef(false);
-  const stageHapticRef = useRef<string | null>(null);
-  const pickStageAt = (clientY: number, el: HTMLElement): void => {
-    if (stageData.length === 0) return;
-    const rect = el.getBoundingClientRect();
-    const band = Math.max(1, (rect.height - 6 - 20) / stageData.length);
-    const index = Math.max(0, Math.min(stageData.length - 1, Math.floor((clientY - rect.top - 6) / band)));
-    const record = stageData[index]?.record;
-    if (!record) return;
-    if (stageHapticRef.current !== record.id) {
-      stageHapticRef.current = record.id;
-      hapticStep();
+    if (!animRef.current) {
+      animRef.current = createSanctuaryAnimState(sceneInputRef.current);
     }
-    onFocusDate(record.date);
+
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    const drawStatic = () => {
+      if (!animRef.current) return;
+      stepSanctuaryAnim(animRef.current, sceneInputRef.current, 0.016, true);
+      hitRectsRef.current = renderSanctuaryFrame(ctx, animRef.current, sceneInputRef.current, 0);
+    };
+
+    if (!isVisible || reducedMotion) {
+      drawStatic();
+      return;
+    }
+
+    let rafId = 0;
+    let lastTs = performance.now();
+
+    const tick = (now: number) => {
+      if (document.hidden) {
+        rafId = 0;
+        return;
+      }
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+      lastTs = now;
+
+      // 主分区横向跟手拖拽期间（gesture-live）暂停重绘，保证 120Hz 滑动零掉帧
+      if (!document.documentElement.classList.contains('gesture-live') && animRef.current) {
+        stepSanctuaryAnim(animRef.current, sceneInputRef.current, dt, false);
+        hitRectsRef.current = renderSanctuaryFrame(ctx, animRef.current, sceneInputRef.current, now / 1000);
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
+    // 先同步绘制当前帧，确保首帧挂载即可见且不闪黑
+    if (animRef.current) {
+      hitRectsRef.current = renderSanctuaryFrame(ctx, animRef.current, sceneInputRef.current, performance.now() / 1000);
+    }
+    rafId = requestAnimationFrame(tick);
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else if (!rafId) {
+        lastTs = performance.now();
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+    const onResize = () => {
+      syncDpr();
+      if (animRef.current) {
+        hitRectsRef.current = renderSanctuaryFrame(ctx, animRef.current, sceneInputRef.current, performance.now() / 1000);
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('resize', onResize);
+
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [isVisible, hasSlots]);
+
+  // 减少动画或静帧模式下，数据/焦点/主题变更立即重绘最新静帧
+  useEffect(() => {
+    if (slots.length === 0) return;
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (isVisible && !reducedMotion) return;
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) return;
+    if (!animRef.current) {
+      animRef.current = createSanctuaryAnimState(sceneInput);
+    } else {
+      stepSanctuaryAnim(animRef.current, sceneInput, 0.016, true);
+    }
+    hitRectsRef.current = renderSanctuaryFrame(ctx, animRef.current, sceneInput, 0);
+  }, [sceneInput, isVisible, slots.length]);
+
+  // 画布内仅响应原地轻点月台（不拦截横向滑屏，确保五分区左右滑屏丝滑无阻）
+  const canvasDownRef = useRef<{ x: number; y: number } | null>(null);
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    canvasDownRef.current = { x: e.clientX, y: e.clientY };
+  };
+  const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const start = canvasDownRef.current;
+    canvasDownRef.current = null;
+    if (!start) return;
+    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) return;
+
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const sx = ((e.clientX - rect.left) / Math.max(1, rect.width)) * SCENE_W;
+    const sy = ((e.clientY - rect.top) / Math.max(1, rect.height)) * SCENE_H;
+
+    const rects = hitRectsRef.current;
+    for (let i = rects.length - 1; i >= 0; i -= 1) {
+      const b = rects[i];
+      if (sx >= b.x && sx <= b.x + b.w && sy >= b.y && sy <= b.y + b.h) {
+        selectIndex(b.recordIndex);
+        return;
+      }
+    }
   };
 
-  // 起卧哑铃图
-  const sleepRows = last7Records.map((record) => {
-    const start = toRangeMinutes(record.bedtime);
-    let end = toRangeMinutes(record.wakeTime);
-    if (end <= start) end += 24 * 60;
-    return { record, start, end };
-  });
-  const avgStart = sleepRows.length
-    ? Math.round(sleepRows.reduce((sum, row) => sum + row.start, 0) / sleepRows.length)
-    : null;
-  const avgEnd = sleepRows.length
-    ? Math.round(sleepRows.reduce((sum, row) => sum + row.end, 0) / sleepRows.length)
-    : null;
-  const targetStart = targetBedtime ? toRangeMinutes(targetBedtime) : avgStart;
-  let targetEnd = targetWakeTime ? toRangeMinutes(targetWakeTime) : avgEnd;
-  if (targetStart !== null && targetEnd !== null && targetEnd <= targetStart) targetEnd += 24 * 60;
-  const targetLabel = targetBedtime && targetWakeTime ? `目标 ${targetBedtime}–${targetWakeTime}` : '近 7 晚均值窗口';
-  const activeSleep = sleepRows.find((row) => row.record.id === activeRecord?.id) ?? sleepRows[sleepRows.length - 1] ?? null;
-  const isOffTarget = (start: number): boolean => targetStart !== null && Math.abs(start - targetStart) >= DEV_THRESHOLD;
-  const offTargetCount = sleepRows.filter((row) => isOffTarget(row.start)).length;
-  const avgBedDev =
-    targetStart !== null && sleepRows.length
-      ? Math.round(sleepRows.reduce((sum, row) => sum + Math.abs(row.start - targetStart), 0) / sleepRows.length)
-      : null;
+  // 底部 7 晚步进微轨：支持点击任意格与连续横向拖拽（data-no-swipe 防触发分区滑屏）
+  const railScrubRef = useRef(false);
+  const pickRailAt = (clientX: number, el: HTMLElement) => {
+    if (slots.length === 0) return;
+    const rect = el.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(0.9999, (clientX - rect.left) / Math.max(1, rect.width)));
+    const idx = Math.floor(ratio * slots.length);
+    selectIndex(idx);
+  };
 
-  return (
-    <div className={`${theme.cardBg} rounded-3xl p-4 border ${theme.cardBorder} surface-specular space-y-3`}>
-      <div className={`flex items-center justify-between gap-2 pb-2.5 border-b ${innerBorder}`}>
-        <span className="text-[13px] font-semibold text-white shrink-0">趋势与结构</span>
-
-        <div className={`flex ${innerBg} p-0.5 rounded-full border ${innerBorder} text-[11px]`}>
-          <button
-            type="button"
-            onClick={() => setViewMode('quality')}
-            className={`px-2.5 py-1 rounded-full font-medium whitespace-nowrap transition-transform transition-colors cursor-pointer ${
-              viewMode === 'quality' ? `${accentBg} ${accentFg}` : `${textMuted} hover:text-white`
-            }`}
-          >
-            得分曲线
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('circadian')}
-            className={`px-2.5 py-1 rounded-full font-medium whitespace-nowrap transition-transform transition-colors cursor-pointer ${
-              viewMode === 'circadian' ? `${accentBg} ${accentFg}` : `${textMuted} hover:text-white`
-            }`}
-          >
-            起卧时段
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('stages')}
-            aria-label="睡眠分期比例（模型估算，非测量）"
-            className={`px-2.5 py-1 rounded-full font-medium whitespace-nowrap transition-transform transition-colors cursor-pointer ${
-              viewMode === 'stages' ? `${accentBg} ${accentFg}` : `${textMuted} hover:text-white`
-            }`}
-          >
-            分期估算
-          </button>
-        </div>
-      </div>
-
-      {nights.length === 0 ? (
+  if (nights.length === 0 || !activeSlot) {
+    return (
+      <div
+        data-testid="monument-sanctuary-card"
+        className={`${theme.cardBg} rounded-3xl p-4 border ${theme.cardBorder} surface-specular`}
+      >
         <EmptyState
           theme={theme}
           illustration="no-data"
           title="暂无睡眠数据"
-          hint="记录第一晚后这里就会出现曲线"
+          hint="记录第一晚后这里就会出现月晷水宫"
           className="animate-tab-fade-in"
         />
-      ) : (
-        <>
-          {viewMode === 'quality' && (
-            <div className="space-y-2 animate-tab-fade-in">
-              <div data-no-swipe className={`relative ${theme.cardInnerBg} rounded-2xl p-3 border ${theme.cardInnerBorder} space-y-2`}>
-                <div className="flex items-center justify-between gap-3 text-[10px] font-mono shrink-0 leading-none">
-                  <span data-testid="score-detail" className="text-slate-400 truncate">
-                    {activeRecord ? (
-                      <>
-                        <span className="text-slate-300">{activeRecord.date.slice(5)}</span>
-                        <span className="mx-1 text-slate-600">·</span>
-                        <span className="text-white font-bold tabular-nums">{activeRecord.sleepScore} 分</span>
-                        <span className="mx-1 text-slate-600">·</span>
-                        {formatDurationChinese(activeRecord.durationMinutes)}
-                      </>
-                    ) : null}
-                  </span>
-                  {avgScore !== null && (
-                    <span className="text-slate-400 shrink-0">
-                      均值 <span className="text-white font-bold tabular-nums">{avgScore}</span>
-                    </span>
-                  )}
-                </div>
+      </div>
+    );
+  }
 
-                <div
-                  data-testid="score-chart"
-                  role="group"
-                  aria-label="近 7 晚睡眠评分趋势图，可点按或拖动查看每一晚"
-                  className="w-full"
-                  style={{ height: 150, touchAction: 'pan-y' }}
-                  onPointerDown={(e) => {
-                    scoreScrubRef.current = true;
-                    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+  const activeRec = activeSlot.record;
+  const dateLabel = formatShortDateWithWeekday(activeRec.date);
+  const durationLabel = formatShortDuration(activeRec.durationMinutes);
+  const canvasAriaLabel = `近 ${slots.length} 晚月晷水宫：当前 ${dateLabel}，评分 ${activeRec.sleepScore} 分，${activeRec.bedtime} 至 ${activeRec.wakeTime}，共睡 ${durationLabel}${activeSlot.offTarget ? '，入睡偏晚' : ''}`;
+
+  return (
+    <div
+      data-testid="monument-sanctuary-card"
+      className="rounded-3xl overflow-hidden surface-specular select-none"
+      style={{
+        background: palette.footerBg,
+        border: `1px solid ${palette.borderColor}`,
+      }}
+    >
+      {/* 高精 Retina 实时物理画布 */}
+      <div className="relative w-full" style={{ aspectRatio: `${SCENE_W} / ${SCENE_H}` }}>
+        <canvas
+          ref={canvasRef}
+          data-testid="monument-canvas"
+          role="img"
+          aria-label={canvasAriaLabel}
+          className="w-full h-full block cursor-pointer"
+          style={{ touchAction: 'pan-y' }}
+          onPointerDown={handleCanvasPointerDown}
+          onPointerUp={handleCanvasPointerUp}
+          onPointerCancel={() => {
+            canvasDownRef.current = null;
+          }}
+        />
+
+        {/* 顶部静谧角标（日期与评分） */}
+        <div className="pointer-events-none absolute inset-x-0 top-0 px-5 pt-4 flex items-baseline justify-between">
+          <span
+            data-testid="sanctuary-date"
+            className="text-[11px] font-medium tracking-[0.06em] tabular-nums opacity-85"
+            style={{ color: palette.textMute }}
+          >
+            {dateLabel}
+          </span>
+          <span
+            data-testid="sanctuary-score"
+            className="text-[15px] font-normal tracking-tight tabular-nums opacity-95"
+            style={{ color: palette.textMain }}
+          >
+            {activeRec.sleepScore}
+          </span>
+        </div>
+      </div>
+
+      {/* 极简底部读数 + 7 晚步进微轨 */}
+      <div
+        data-no-swipe
+        className="px-5 pt-3.5 pb-4 space-y-2.5"
+        style={{
+          background: palette.footerBg,
+          borderTop: `1px solid ${palette.borderColor}`,
+        }}
+      >
+        <div className="flex items-baseline justify-between gap-2">
+          <div
+            data-testid="sanctuary-time"
+            className="text-[19px] font-medium tracking-[-0.02em] leading-none tabular-nums"
+            style={{ color: palette.textMain }}
+          >
+            {activeRec.bedtime}{' '}
+            <span style={{ color: palette.textMute, opacity: 0.65, fontWeight: 300 }}>–</span>{' '}
+            {activeRec.wakeTime}
+          </div>
+          <div
+            data-testid="sanctuary-dur"
+            className="flex items-center gap-1.5 text-[11.5px] tracking-wide tabular-nums"
+            style={{ color: palette.textMute }}
+          >
+            {activeSlot.offTarget && (
+              <span
+                className="inline-block w-1.5 h-1.5 rounded-full shrink-0"
+                style={{ background: palette.lateAccent }}
+                aria-hidden="true"
+              />
+            )}
+            <span>{durationLabel}</span>
+          </div>
+        </div>
+
+        {/* 1~7 晚交互步进滑轨：支持连续横向拖选与轻点任意晚 */}
+        <div
+          data-testid="sanctuary-rail"
+          data-no-swipe
+          role="group"
+          aria-label={`近 ${slots.length} 晚作息切换轨，可轻点或左右拖动查看每一晚`}
+          className="relative h-8 flex items-center justify-between gap-2 touch-none cursor-ew-resize"
+          onPointerDown={(e) => {
+            railScrubRef.current = true;
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              /* ignore */
+            }
+            pickRailAt(e.clientX, e.currentTarget);
+          }}
+          onPointerMove={(e) => {
+            if (railScrubRef.current) {
+              pickRailAt(e.clientX, e.currentTarget);
+            }
+          }}
+          onPointerUp={(e) => {
+            if (railScrubRef.current) {
+              pickRailAt(e.clientX, e.currentTarget);
+            }
+            railScrubRef.current = false;
+            try {
+              e.currentTarget.releasePointerCapture(e.pointerId);
+            } catch {
+              /* ignore */
+            }
+          }}
+          onPointerCancel={() => {
+            railScrubRef.current = false;
+          }}
+        >
+          {slots.map((slot, idx) => {
+            const isAct = idx === activeIndex;
+            const col = isAct
+              ? slot.offTarget
+                ? palette.lateAccent
+                : palette.moonLit
+              : slot.offTarget
+                ? palette.lateAccent
+                : palette.clockRing;
+            return (
+              <button
+                key={slot.record.id}
+                type="button"
+                aria-label={`${slot.record.date} ${slot.record.bedtime} 至 ${slot.record.wakeTime}，评分 ${slot.record.sleepScore} 分`}
+                aria-pressed={isAct}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  selectIndex(idx);
+                }}
+                className="flex-1 h-full flex items-center justify-center cursor-pointer bg-transparent border-0 p-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/40 rounded-full"
+              >
+                <span
+                  className="block rounded-full transition-[width,background-color,opacity] duration-300"
+                  style={{
+                    width: isAct ? 26 : 11,
+                    height: isAct ? 4.5 : 3,
+                    background: col,
+                    opacity: isAct ? 0.96 : slot.offTarget ? 0.56 : 0.3,
                   }}
-                  onPointerMove={(e) => {
-                    if (e.pointerType === 'mouse' || scoreScrubRef.current) {
-                      pickScoreAt(e.clientX, e.currentTarget);
-                    }
-                  }}
-                  onPointerUp={(e) => {
-                    pickScoreAt(e.clientX, e.currentTarget);
-                    scoreScrubRef.current = false;
-                    try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
-                  }}
-                  onPointerCancel={() => { scoreScrubRef.current = false; }}
-                >
-                  <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart
-                      data={scoreData}
-                      margin={{ top: 8, right: 6, left: 0, bottom: 0 }}
-                      onMouseMove={onScoreHover}
-                      onClick={onScoreHover}
-                    >
-                      <defs>
-                        <linearGradient id="scoreGrad" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor={theme.accentHex} stopOpacity={0.24} />
-                          <stop offset="100%" stopColor={theme.accentHex} stopOpacity={0} />
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid stroke="rgba(255,255,255,0.06)" vertical={false} />
-                      <ReferenceArea y1={75} y2={100} fill={theme.accentHex} fillOpacity={0.05} />
-                      <XAxis
-                        dataKey="label"
-                        axisLine={false}
-                        tickLine={false}
-                        tickMargin={7}
-                        minTickGap={12}
-                        interval="preserveStartEnd"
-                        tick={{ fill: 'rgba(148,163,184,0.9)', fontSize: 9 }}
-                      />
-                      <YAxis
-                        domain={[50, 100]}
-                        ticks={[50, 75, 90, 100]}
-                        width={30}
-                        axisLine={false}
-                        tickLine={false}
-                        tickMargin={4}
-                        allowDecimals={false}
-                        tick={{ fill: 'rgba(148,163,184,0.9)', fontSize: 10 }}
-                      />
-                      <ReferenceLine y={90} stroke="#5ee9b5" strokeDasharray="5 3" strokeWidth={1} />
-                      <ReferenceLine y={75} stroke="#ffa1ad" strokeDasharray="2 3" strokeWidth={1} />
-                      <Tooltip
-                        content={<ScoreTooltip />}
-                        cursor={{ stroke: 'rgba(255,255,255,0.28)', strokeDasharray: '3 3' }}
-                      />
-                      <Area
-                        type="monotone"
-                        dataKey="score"
-                        stroke={theme.accentHex}
-                        strokeWidth={2.5}
-                        fill="url(#scoreGrad)"
-                        connectNulls={false}
-                        isAnimationActive={false}
-                        dot={{ r: 2.2, fill: theme.accentHex, stroke: 'none' }}
-                        activeDot={{ r: 4, fill: '#ffffff', stroke: theme.accentHex, strokeWidth: 2, style: { transition: 'cx 130ms ease-out, cy 130ms ease-out' } }}
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                </div>
-
-                <div className={`flex items-center justify-between text-[9px] ${textMuted} leading-none`}>
-                  <span className="flex items-center gap-2">
-                    <span className="inline-flex items-center gap-1">
-                      <span className="w-4 h-[2px] rounded-full bg-emerald-300" />90 达标
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <span className="w-4 h-[2px] rounded-full bg-rose-300" />75 警戒
-                    </span>
-                  </span>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {viewMode === 'stages' && (
-            <div className="space-y-2 animate-tab-fade-in">
-              <div className={`${theme.cardInnerBg} rounded-2xl p-3 border ${theme.cardInnerBorder} space-y-2.5`}>
-                <div className="flex items-start justify-between gap-2 text-[10px]">
-                  <span className="text-slate-300 font-mono min-w-0 leading-tight">
-                    {activeStage ? (
-                      <>
-                        <span className="text-slate-400">{activeStage.record.date.slice(5)}</span>
-                        <span className="block text-[9px] text-slate-400 tabular-nums">
-                          深 {activeStage.record.deepSleepMinutes}m · 浅 {activeStage.record.lightSleepMinutes}m
-                        </span>
-                        <span className="block text-[9px] text-slate-400 tabular-nums">
-                          REM {activeStage.record.remSleepMinutes}m · 醒 {activeStage.record.awakeMinutes}m
-                        </span>
-                      </>
-                    ) : '点按任一晚查看明细'}
-                  </span>
-                </div>
-
-                <div
-                  data-testid="stage-chart"
-                  role="group"
-                  aria-label="近 7 晚睡眠分期比例图，可点按或拖动查看每一晚"
-                  className="w-full"
-                  style={{ height: 196, touchAction: 'pan-y' }}
-                  onPointerDown={(e) => {
-                    stageScrubRef.current = true;
-                    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
-                  }}
-                  onPointerMove={(e) => {
-                    if (e.pointerType === 'mouse' || stageScrubRef.current) {
-                      pickStageAt(e.clientY, e.currentTarget);
-                    }
-                  }}
-                  onPointerUp={(e) => {
-                    pickStageAt(e.clientY, e.currentTarget);
-                    stageScrubRef.current = false;
-                    try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
-                  }}
-                  onPointerCancel={() => { stageScrubRef.current = false; }}
-                >
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={stageData} layout="vertical" margin={{ top: 4, right: 6, left: 0, bottom: 0 }} barCategoryGap="32%">
-                      <CartesianGrid horizontal={false} stroke="rgba(255,255,255,0.06)" />
-                      <XAxis
-                        type="number"
-                        domain={[0, 100]}
-                        ticks={[0, 25, 50, 75, 100]}
-                        tickFormatter={(v: number) => `${v}%`}
-                        axisLine={false}
-                        tickLine={false}
-                        tickMargin={6}
-                        tick={{ fill: 'rgba(148,163,184,0.9)', fontSize: 9 }}
-                      />
-                      <YAxis
-                        type="category"
-                        dataKey="label"
-                        width={34}
-                        interval={0}
-                        axisLine={false}
-                        tickLine={false}
-                        tickMargin={4}
-                        tick={{ fill: 'rgba(148,163,184,0.9)', fontSize: 10 }}
-                      />
-                      <Tooltip content={<StageTooltip />} cursor={{ fill: 'rgba(255,255,255,0.05)' }} />
-                      <Bar dataKey="deep" stackId="stage" fill={STAGE_COLORS.deep} isAnimationActive={false} />
-                      <Bar dataKey="light" stackId="stage" fill={STAGE_COLORS.light} isAnimationActive={false} />
-                      <Bar dataKey="rem" stackId="stage" fill={STAGE_COLORS.rem} isAnimationActive={false} />
-                      <Bar dataKey="awake" stackId="stage" fill={STAGE_COLORS.awake} isAnimationActive={false} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-
-                <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 pt-2 border-t ${innerBorder} text-[9px] ${textMuted}`}>
-                  {stageAvg && ([
-                    ['deep', '深睡'],
-                    ['light', '浅睡'],
-                    ['rem', 'REM'],
-                    ['awake', '清醒'],
-                  ] as const).map(([key, label]) => (
-                    <span key={key} className="flex items-center gap-1 tabular-nums">
-                      <span className="w-2 h-2 rounded-sm" style={{ background: STAGE_COLORS[key] }} />
-                      {label} {stageAvg[key]}%
-                    </span>
-                  ))}
-                  <span className="ml-auto text-slate-400">近 7 晚平均</span>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {viewMode === 'circadian' && (
-            <div className="space-y-2 animate-tab-fade-in">
-              <div className={`${theme.cardInnerBg} rounded-2xl p-3 border ${theme.cardInnerBorder} space-y-2`}>
-                <div className="flex items-center justify-between gap-2 text-[9px]">
-                  <span className="flex items-center gap-1.5 text-slate-400 min-w-0 truncate">
-                    <span
-                      className="w-4 h-2 rounded-full border shrink-0"
-                      style={{ background: `${theme.accentHex}16`, borderColor: `${theme.accentHex}55` }}
-                    />
-                    {targetLabel}
-                  </span>
-                  <span className="text-slate-400 shrink-0 font-mono tabular-nums">
-                    {activeSleep
-                      ? `${activeSleep.record.date.slice(5)} ${activeSleep.record.bedtime}→${activeSleep.record.wakeTime}`
-                      : '点按任一行查看'}
-                  </span>
-                </div>
-
-                <div className="relative">
-                  <div className="absolute inset-y-0 z-0 pointer-events-none" style={{ left: 44, right: 82 }}>
-                    {[0, 3, 6, 9].map((hour) => (
-                      <div
-                        key={`grid-${hour}`}
-                        className="absolute inset-y-0 w-px"
-                        style={{ left: `${rangePct((hour + 24) * 60)}%`, background: 'rgba(255,255,255,0.05)' }}
-                      />
-                    ))}
-                    {targetStart !== null && targetEnd !== null && (
-                      <div
-                        className="absolute inset-y-0 rounded-xl"
-                        style={{
-                          left: `${rangePct(targetStart)}%`,
-                          width: `${Math.max(0, rangePct(targetEnd) - rangePct(targetStart))}%`,
-                          background: `${theme.accentHex}14`,
-                        }}
-                      />
-                    )}
-                  </div>
-
-                  <div className="relative z-10 space-y-1">
-                    {sleepRows.map(({ record, start, end }) => {
-                      const isHovered = activeRecord?.id === record.id;
-                      const offTarget = isOffTarget(start);
-                      const left = rangePct(start);
-                      const right = rangePct(end);
-                      const dotLeft = Math.min(99, Math.max(1, left));
-                      const dotRight = Math.min(99, Math.max(1, right));
-                      const bedDev = targetStart !== null ? start - targetStart : null;
-                      const wakeDev = targetEnd !== null ? end - targetEnd : null;
-                      const bedColor = offTarget ? '#fbbf24' : theme.accentHex;
-                      return (
-                        <button
-                          key={record.id}
-                          type="button"
-                          onClick={() => { hapticStep(); onFocusDate(record.date); }}
-                          aria-label={`${record.date} 就寝 ${record.bedtime}，醒来 ${record.wakeTime}${offTarget ? '，偏离目标' : ''}`}
-                          title={`就寝 ${record.bedtime}${bedDev !== null ? `（比目标${bedDev >= 0 ? '晚' : '早'} ${Math.abs(Math.round(bedDev / 5) * 5)} 分）` : ''}，醒来 ${record.wakeTime}${wakeDev !== null ? `（比目标${wakeDev >= 0 ? '晚' : '早'} ${Math.abs(Math.round(wakeDev / 5) * 5)} 分）` : ''}`}
-                          className="w-full flex items-center gap-2 text-left cursor-pointer group min-h-8"
-                        >
-                          <span className={`w-9 text-[10px] font-mono shrink-0 tabular-nums ${isHovered ? `${accentText} font-bold` : textMuted}`}>
-                            {record.date.slice(5)}
-                          </span>
-
-                          <span className="flex-1 h-6 relative">
-                            <span
-                              className="absolute h-[2px] rounded-full pointer-events-none"
-                              style={{
-                                top: 'calc(50% - 1px)',
-                                left: `${left}%`,
-                                width: `${Math.max(0, right - left)}%`,
-                                background: offTarget
-                                  ? `rgba(251,191,36,${isHovered ? '0.95' : '0.7'})`
-                                  : `${theme.accentHex}${isHovered ? 'cc' : '80'}`,
-                              }}
-                            />
-                            <span
-                              className="absolute w-2 h-2 rounded-full pointer-events-none"
-                              style={{
-                                top: 'calc(50% - 4px)',
-                                left: `calc(${dotLeft}% - 4px)`,
-                                background: bedColor,
-                                boxShadow: isHovered ? `0 0 0 3px ${bedColor}33` : '0 0 0 2px rgba(2,6,23,0.9)',
-                              }}
-                            />
-                            <span
-                              className="absolute w-2 h-2 rounded-full pointer-events-none"
-                              style={{
-                                top: 'calc(50% - 4px)',
-                                left: `calc(${dotRight}% - 4px)`,
-                                background: '#f1f5f9',
-                                boxShadow: isHovered ? '0 0 0 3px rgba(241,245,249,0.25)' : '0 0 0 2px rgba(2,6,23,0.9)',
-                              }}
-                            />
-                          </span>
-
-                          <span className={`w-[74px] text-right text-[9px] font-mono shrink-0 tabular-nums ${isHovered ? `${accentText} font-bold` : textMuted}`}>
-                            {record.bedtime}→{record.wakeTime}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 pt-2 border-t ${innerBorder} text-[9px] ${textMuted}`}>
-                  <span className="flex items-center gap-1">
-                    <span className="w-2 h-2 rounded-full" style={{ background: theme.accentHex }} />
-                    入睡
-                  </span>
-                  <span className="flex items-center gap-1">
-                    <span className="w-2 h-2 rounded-full bg-slate-100" />
-                    醒来
-                  </span>
-                  {offTargetCount > 0 && (
-                    <span className="flex items-center gap-1">
-                      <span className="w-2 h-2 rounded-full bg-amber-400" />
-                      偏离目标≥45分 ×{offTargetCount}
-                    </span>
-                  )}
-                  <span className="ml-auto font-mono tabular-nums">
-                    {avgStart !== null && avgEnd !== null && `均值 ${fmtClock(avgStart)}→${fmtClock(avgEnd)}`}
-                    {avgBedDev !== null && ` · 目标偏差±${avgBedDev}分`}
-                  </span>
-                </div>
-              </div>
-            </div>
-          )}
-        </>
-      )}
+                />
+              </button>
+            );
+          })}
+        </div>
+      </div>
     </div>
   );
 });

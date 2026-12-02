@@ -145,7 +145,8 @@ test('趋势页：统计卡与历史记录渲染', async ({ page }) => {
   await open(page);
 
   await navTo(page, '趋势');
-  await expect(page.getByText('趋势与结构')).toBeVisible();
+  await expect(page.getByTestId('monument-sanctuary-card')).toBeVisible();
+  await expect(page.getByTestId('monument-canvas')).toBeVisible();
   await expect(page.getByText('近期睡眠小结')).toBeVisible();
   await expect(page.getByText('平均评分')).toBeVisible();
   await expect(page.getByText('日均时长')).toBeVisible();

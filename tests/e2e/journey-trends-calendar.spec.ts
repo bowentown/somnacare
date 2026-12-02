@@ -64,20 +64,18 @@ test('旅程24 趋势图可读性：坐标刻度、分期横带、起卧目标�
   await page.waitForTimeout(4200);
 
   await navTo(page, '趋势');
-  // Phase 1 数据诚实重构：默认视图 = 起卧时段（真实测量），分期降为估算 tab
-  const trendCard = page.getByText('趋势与结构').locator('xpath=ancestor::div[contains(@class,"rounded-3xl")][1]');
-  await expect(trendCard.getByText('目标 23:30–07:30')).toBeVisible();
-  await expect(trendCard.getByText(/\d{2}:\d{2}→\d{2}:\d{2}/).first()).toBeVisible();
+  // 纪念碑谷「月晷水宫」单卡替代原三张图表：展示起卧时段、评分、日期与 7 晚切换轨
+  const card = page.getByTestId('monument-sanctuary-card');
+  await expect(card).toBeVisible();
+  await expect(page.getByTestId('monument-canvas')).toBeVisible();
+  await expect(page.getByTestId('sanctuary-time')).toContainText('23:10');
+  await expect(page.getByTestId('sanctuary-score')).toHaveText(/^\d{2,3}$/);
 
-  await page.getByRole('button', { name: '得分曲线' }).click();
-  const chart = page.getByTestId('score-chart');
-  await expect(chart).toBeVisible();
-  const axisText = await chart.locator('text').allTextContents();
-  expect(axisText).toEqual(expect.arrayContaining(['100', '90', '75', '50']));
-  await expect(page.getByText(/均值 \d+/)).toBeVisible();
-
-  await page.getByRole('button', { name: '睡眠分期比例（模型估算，非测量）' }).click();
-  await expect(page.getByText('近 7 晚平均')).toBeVisible();
+  const railBtns = page.getByTestId('sanctuary-rail').locator('button');
+  await expect(railBtns).toHaveCount(7);
+  await railBtns.nth(3).click();
+  await expect(page.getByTestId('sanctuary-time')).toContainText('00:55');
+  await expect(page.getByTestId('sanctuary-date')).toContainText(dstr(-4, fixed).slice(5).replace('-', '/'));
   expect(errors).toEqual([]);
 });
 

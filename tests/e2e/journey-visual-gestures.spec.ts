@@ -109,18 +109,17 @@ test('旅程19 晚间折叠：评分卡收为小卡 → 可展开；趋势图可
   await expect(page.getByText('总睡眠时长')).toBeVisible();
 
   await navTo(page, '趋势');
-  // Phase 1：默认视图已是起卧时段，拖拽测试先切到得分曲线
-  await page.getByRole('button', { name: '得分曲线' }).click();
-  const chart = page.getByTestId('score-chart');
-  await expect(chart).toBeVisible();
+  const rail = page.getByTestId('sanctuary-rail');
+  await expect(rail).toBeVisible();
   await page.waitForTimeout(500);   // 等分区滑动落位后再取坐标
-  const box = await chart.boundingBox();
+  const box = await rail.boundingBox();
   expect(box).toBeTruthy();
   await page.mouse.move(box!.x + box!.width * 0.9, box!.y + box!.height / 2);
   await page.mouse.down();
   await page.mouse.move(box!.x + box!.width * 0.1, box!.y + box!.height / 2, { steps: 6 });
   await page.mouse.up();
-  await expect(page.getByTestId('score-detail')).toContainText(dstr(-2, fixed).slice(5));
+  await expect(page.getByTestId('sanctuary-date')).toContainText(dstr(-2, fixed).slice(5).replace('-', '/'));
+  await expect(page.getByTestId('sanctuary-time')).toContainText('23:10');
 
   // 第 110 轮恶性交互回归锁：小结卡曾整卡可点 → 图表每次点按/拖拽都冒泡
   // 把上方历史记录卡展开。拖拽 scrub 后历史卡必须保持收起。
@@ -313,7 +312,7 @@ test('旅程38 分区跟手滑动：横向拖拽翻页，纵向滚动不劫持',
   expect(await page.evaluate(() => document.documentElement.classList.contains('gesture-live'))).toBe(false);
   await expect(navBtn('趋势')).toHaveAttribute('aria-current', 'page', { timeout: 5000 });
   // 趋势分区内容真挂载（懒 chunk 加载窗口给足）
-  await expect(page.getByText('趋势与结构')).toBeVisible({ timeout: 8000 });
+  await expect(page.getByTestId('monument-sanctuary-card')).toBeVisible({ timeout: 8000 });
 
   // ③ 反向拖拽：trends → today，翻页可逆
   const p2 = await safePoint('right');

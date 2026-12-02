@@ -4,8 +4,8 @@ import { expect, test } from '@playwright/test';
  * 运行时冒烟（第 36 轮）：三条最低限度的"真渲染"用例，锁住静态护栏
  * 挡不住的缺陷类别：
  *  1. 五分区同时渲染（滑动轨道常驻，缺一个就是结构性回归）
- *  2. 得分曲线几何自洽（100 分点必须在 90 分绿线上方——第 25 轮修过的
- *     视觉 bug 的回归锁）
+ *  2. 月晷水宫画布真渲染且支持切晚同步（验证趋势主卡 Canvas 非空白，且
+ *     切到不同夜晚后日期与得分即时联动）
  *  3. 生成评估产出结果（云端无 key 时走本地兜底，链路必须活着）
  */
 
@@ -55,37 +55,31 @@ test('分区懒渲染：首帧只渲染当前分区，访问后挂载且常驻',
   await visit('睡眠', '梦境漫游');
 });
 
-test('得分曲线几何自洽：100 分点在 90 分绿线上方', async ({ page }) => {
+test('趋势月晷水宫真渲染且切晚读数自洽', async ({ page }) => {
   await seed(page);
   await page.getByRole('navigation', { name: '主标签栏' }).getByRole('button', { name: '趋势' }).click();
-  // 吸附动画落定（AGENTS.md：指数缓出前 100ms 走完 80%，两帧稳定判定会
-  // 在尾段放行 → 紧跟的点击落到隔壁分区静默失效）
   await page.waitForTimeout(380);
-  // Phase 1：默认视图是起卧时段，切到得分曲线。
-  // 等待而非盲等（第 105 轮）：裸 click + 固定 wait 会与"吸附动画 + 懒
-  // chunk 就绪"竞态——点击落在隔壁控件或按钮未挂载而静默失效（AGENTS.md
-  // 的落定模式；此前 ~1/3 概率整页停在睡眠分区）
-  const curveBtn = page.getByRole('button', { name: '得分曲线' });
-  await curveBtn.waitFor({ state: 'visible', timeout: 10000 });
-  await curveBtn.click();
-  await page.waitForTimeout(600);
-  const geo = await page.evaluate(() => {
-    // 90 分参考线（emerald stroke）与 100 分数据点（cy 最小的 circle）。
-    // cy 缺失的圆点必须过滤——Number(null)===0 曾让断言对着一堆
-    // 无坐标圆点假绿（复审 45 轮 D5）
-    const line = document.querySelector('svg line[stroke="#5ee9b5"]') as SVGLineElement | null;
-    const circles = [...document.querySelectorAll('svg circle')]
-      .map((c) => c.getAttribute('cy'))
-      .filter((v): v is string => v !== null)
-      .map(Number);
-    const topPoint = circles.length ? Math.min(...circles) : null;
-    return { lineY: line ? Number(line.getAttribute('y1')) : null, topPoint, circleCount: circles.length };
+  const canvas = page.getByTestId('monument-canvas');
+  await canvas.waitFor({ state: 'visible', timeout: 10000 });
+  await expect(page.getByTestId('sanctuary-score')).toHaveText(/^\d{2,3}$/);
+  await expect(page.getByTestId('sanctuary-time')).toContainText('23:10');
+
+  // 确认 Retina Canvas 已真实绘制非透明像素（防止渲染异常白屏/黑屏）
+  const painted = await page.evaluate(() => {
+    const c = document.querySelector('[data-testid="monument-canvas"]') as HTMLCanvasElement | null;
+    if (!c || c.width === 0 || c.height === 0) return false;
+    const ctx = c.getContext('2d');
+    if (!ctx) return false;
+    const px = ctx.getImageData(Math.floor(c.width / 2), Math.floor(c.height / 3), 1, 1).data;
+    return px[3] > 200 && (px[0] + px[1] + px[2]) > 20;
   });
-  expect(geo.lineY).not.toBeNull();
-  expect(geo.circleCount).toBeGreaterThan(0);   // 至少存在带坐标的数据点
-  expect(geo.topPoint).not.toBeNull();
-  // 回归锁：最高分点（100 分 → y=10）必须在 90 线（y=22）之上
-  expect(geo.topPoint).toBeLessThan(geo.lineY as number);
+  expect(painted).toBe(true);
+
+  // 点击第一晚按钮，起卧时段与日期即时切到最早一晚（00:10）
+  const latestDate = await page.getByTestId('sanctuary-date').textContent();
+  await page.getByTestId('sanctuary-rail').locator('button').first().click();
+  await expect(page.getByTestId('sanctuary-time')).toContainText('00:10');
+  await expect(page.getByTestId('sanctuary-date')).not.toHaveText(latestDate || '');
 });
 
 test('生成评估产出结果（本地兜底链路存活）', async ({ page }) => {
