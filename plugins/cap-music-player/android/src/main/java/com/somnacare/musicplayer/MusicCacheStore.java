@@ -1,0 +1,175 @@
+package com.somnacare.musicplayer;
+
+import android.content.Context;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 收藏音乐离线本地缓存存储（应用私有 files/music_cache 目录，原子 .part 落盘）。
+ */
+public final class MusicCacheStore {
+    private static final String CACHE_DIR_NAME = "music_cache";
+    private static final long MAX_TRACK_BYTES = 80L * 1024L * 1024L; // 单首上限 80 MB
+    private static final int MAX_REDIRECTS = 5;
+
+    public static final class CachedItem {
+        public final String trackId;
+        public final String path;
+        public final long sizeBytes;
+
+        public CachedItem(String trackId, String path, long sizeBytes) {
+            this.trackId = trackId;
+            this.path = path;
+            this.sizeBytes = sizeBytes;
+        }
+    }
+
+    private final File cacheDir;
+
+    public MusicCacheStore(Context context) {
+        this.cacheDir = new File(context.getFilesDir(), CACHE_DIR_NAME);
+        if (!this.cacheDir.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            this.cacheDir.mkdirs();
+        }
+    }
+
+    public File findCachedFile(String trackId) {
+        String key = MusicPlayerLogic.sanitizeCacheKey(trackId);
+        File[] files = cacheDir.listFiles();
+        if (files == null) return null;
+        String prefix = key + ".";
+        for (File f : files) {
+            if (f.isFile() && f.getName().startsWith(prefix) && !f.getName().endsWith(".part") && f.length() > 0) {
+                return f;
+            }
+        }
+        return null;
+    }
+
+    public CachedItem downloadToCache(String trackId, String rawUrl, Map<String, String> rawHeaders, String ext) throws IOException {
+        String currentUrl = MusicPlayerLogic.normalizeHttpsUrl(rawUrl);
+        if (currentUrl == null) {
+            throw new IOException("仅允许缓存合法 HTTPS 音频链接");
+        }
+        String key = MusicPlayerLogic.sanitizeCacheKey(trackId);
+        String safeExt = MusicPlayerLogic.sanitizeExt(ext);
+        File target = new File(cacheDir, key + "." + safeExt);
+        File part = new File(cacheDir, key + "." + safeExt + ".part");
+        Map<String, String> headers = MusicPlayerLogic.sanitizeHeaders(rawHeaders);
+
+        // 先清除同曲目旧格式缓存
+        remove(trackId);
+
+        for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+            HttpURLConnection conn = null;
+            try {
+                URL urlObj = new URL(currentUrl);
+                conn = (HttpURLConnection) urlObj.openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(30000);
+                conn.setRequestProperty("User-Agent", "SomnaCare-Music/1.0 (Android)");
+                for (Map.Entry<String, String> entry : headers.entrySet()) {
+                    conn.setRequestProperty(entry.getKey(), entry.getValue());
+                }
+                int code = conn.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    if (loc == null || loc.isEmpty()) throw new IOException("重定向缺少 Location");
+                    String nextSafe = MusicPlayerLogic.normalizeHttpsUrl(new URL(urlObj, loc).toString());
+                    if (nextSafe == null) throw new IOException("重定向目标非安全 HTTPS");
+                    currentUrl = nextSafe;
+                    continue;
+                }
+                if (code < 200 || code >= 300) {
+                    throw new IOException("音频下载失败（HTTP " + code + "）");
+                }
+                long total = 0;
+                try (InputStream is = conn.getInputStream(); FileOutputStream fos = new FileOutputStream(part)) {
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = is.read(buf)) != -1) {
+                        total += n;
+                        if (total > MAX_TRACK_BYTES) {
+                            throw new IOException("单首音频超过 80MB 上限");
+                        }
+                        fos.write(buf, 0, n);
+                    }
+                    fos.flush();
+                }
+                if (total <= 0) {
+                    //noinspection ResultOfMethodCallIgnored
+                    part.delete();
+                    throw new IOException("下载的音频内容为空");
+                }
+                if (target.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    target.delete();
+                }
+                if (!part.renameTo(target)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    part.delete();
+                    throw new IOException("缓存文件原子提交失败");
+                }
+                return new CachedItem(key, target.getAbsolutePath(), total);
+            } catch (IOException e) {
+                if (part.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    part.delete();
+                }
+                throw e;
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+        throw new IOException("重定向次数过多");
+    }
+
+    public boolean remove(String trackId) {
+        String key = MusicPlayerLogic.sanitizeCacheKey(trackId);
+        File[] files = cacheDir.listFiles();
+        if (files == null) return false;
+        boolean removed = false;
+        String prefix = key + ".";
+        for (File f : files) {
+            if (f.isFile() && f.getName().startsWith(prefix)) {
+                if (f.delete()) removed = true;
+            }
+        }
+        return removed;
+    }
+
+    public List<CachedItem> listAll() {
+        List<CachedItem> list = new ArrayList<>();
+        File[] files = cacheDir.listFiles();
+        if (files == null) return list;
+        for (File f : files) {
+            if (!f.isFile() || f.getName().endsWith(".part") || f.length() <= 0) continue;
+            String name = f.getName();
+            int dot = name.lastIndexOf('.');
+            String key = dot > 0 ? name.substring(0, dot) : name;
+            list.add(new CachedItem(key, f.getAbsolutePath(), f.length()));
+        }
+        return list;
+    }
+
+    public void clearAll() {
+        File[] files = cacheDir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            if (f.isFile()) {
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            }
+        }
+    }
+}

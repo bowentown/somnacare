@@ -1,0 +1,93 @@
+export type MusicQuality = '128k' | '320k' | 'flac';
+
+export type LxPlatformCode = 'kw' | 'wy' | 'tx' | 'kg' | 'mg' | 'custom';
+
+export type MusicSourceKind = 'lx_script' | 'subsonic' | 'custom_http';
+
+export type LoopMode = 'list' | 'single' | 'shuffle';
+
+export type PlaybackStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'error';
+
+export interface LxDeclaredSource {
+  name: string;
+  qualitys: MusicQuality[];
+  actions?: string[];
+}
+
+export interface MusicSourceConfig {
+  id: string;
+  kind: MusicSourceKind;
+  name: string;
+  description?: string;
+  version?: string;
+  author?: string;
+  enabled: boolean;
+  addedAt: number;
+  /** LX 自定义源：完整 .js 脚本源码 */
+  scriptCode?: string;
+  /** LX 自定义源：远程脚本 HTTPS 地址（可选，便于刷新） */
+  scriptUrl?: string;
+  /** LX 自定义源：初始化握手后声明的平台与支持音质 */
+  lxSources?: Record<string, LxDeclaredSource>;
+  /** 可选自定义搜索接口 URL 模板（支持 {query} 与 {platform} 占位） */
+  customSearchUrl?: string;
+  /** Subsonic / Navidrome 私有曲库配置 */
+  serverUrl?: string;
+  username?: string;
+  password?: string;
+  /** 通用 HTTP REST 自定义源模板（{query} / {id} / {quality}） */
+  searchUrlTemplate?: string;
+  playUrlTemplate?: string;
+  lyricUrlTemplate?: string;
+  authHeader?: string;
+}
+
+export interface MusicTrack {
+  /** 全局稳定主键：`<sourceId>:<platform>:<rawId>` */
+  id: string;
+  rawId: string;
+  sourceId: string;
+  platform: LxPlatformCode;
+  title: string;
+  artist: string;
+  album?: string;
+  durationSec?: number;
+  coverUrl?: string;
+  /** 直链播放地址（custom_http/subsonic 可直接携带，lx_script 播放时动态解析） */
+  directUrl?: string;
+  /** 透传给洛雪脚本 musicInfo 的原始字段（songmid / hash / copyrightId 等） */
+  extra?: Record<string, unknown>;
+  addedAt?: number;
+}
+
+export interface LyricLine {
+  timeSec: number;
+  text: string;
+}
+
+export interface CachedTrackInfo {
+  trackId: string;
+  sizeBytes: number;
+}
+
+export interface MusicStoreState {
+  sources: MusicSourceConfig[];
+  activeSourceId: string | null;
+  favorites: MusicTrack[];
+  queue: MusicTrack[];
+  currentTrack: MusicTrack | null;
+  status: PlaybackStatus;
+  positionMs: number;
+  durationMs: number;
+  quality: MusicQuality;
+  loopMode: LoopMode;
+  sleepTimerEndAt: number | null;
+  sleepTimerMinutes: number | null;
+  lyrics: LyricLine[];
+  lyricsLoading: boolean;
+  errorMessage: string | null;
+  cachedMap: Record<string, number>;
+  cachingIds: Record<string, boolean>;
+  playerSheetOpen: boolean;
+  miniDismissed: boolean;
+}

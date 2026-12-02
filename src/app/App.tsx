@@ -17,6 +17,7 @@ import { PaneErrorBoundary } from '../shared/ui/PaneErrorBoundary';
 import { hasRecoverableActiveSleepSession } from '../features/sleep/utils/activeSleepSession';
 import { SubpageHost } from './SubpageHost';
 import { AppOverlays } from './AppOverlays';
+import { MiniMusicBar } from '../features/extensions/music/MiniMusicBar';
 import { TAB_ORDER, useTabSwipe } from './hooks/useTabSwipe';
 import {
   useAdSkipSystemGuardToast,
@@ -314,8 +315,9 @@ export const App: React.FC = () => {
         )}
       </div>
 
-      {/* 二级子页栈（z-[60] 覆盖在主舞台上方）+ 全局弹窗与状态条 */}
+      {/* 二级子页栈（z-[60] 覆盖在主舞台上方）+ 全局迷你音乐胶囊 + 全局弹窗与状态条 */}
       <SubpageHost />
+      <MiniMusicBar theme={currentTheme} hidden={chatTyping || activeSleepOpen} />
       <AppOverlays />
     </div>
   );

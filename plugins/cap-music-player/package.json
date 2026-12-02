@@ -1,0 +1,14 @@
+{
+  "name": "cap-music-player",
+  "version": "1.0.0",
+  "description": "Custom-source music background playback, MediaSession lock-screen controls, CORS-free HTTPS proxy, sleep-timer fadeout, and offline audio cache for SomnaCare",
+  "main": "index.js",
+  "capacitor": {
+    "android": {
+      "src": "android"
+    }
+  },
+  "peerDependencies": {
+    "@capacitor/core": ">=5.0.0"
+  }
+}

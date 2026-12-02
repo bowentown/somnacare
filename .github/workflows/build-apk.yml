@@ -127,14 +127,15 @@ jobs:
           # Capacitor 出新版本后模板漂移会让下面所有 sed 静默失配
           # （A10：^8 收成精确版本，升级一律走显式提交而非 CI 静默漂移）
           npm install --legacy-peer-deps --save-dev @capacitor/cli@8.5.2 @capacitor/core@8.5.2 @capacitor/android@8.5.2
-          # 6 个领域化本地原生插件（按领域解耦，各自独立管理 Manifest 与 Gradle 依赖）
+          # 7 个领域化本地原生插件（按领域解耦，各自独立管理 Manifest 与 Gradle 依赖）
           npm install --legacy-peer-deps --save-dev \
             ./plugins/cap-sleep-core \
             ./plugins/cap-sleep-widgets \
             ./plugins/cap-eye-care \
             ./plugins/cap-pet-overlay \
             ./plugins/cap-ad-skip \
-            ./plugins/cap-usage-signal
+            ./plugins/cap-usage-signal \
+            ./plugins/cap-music-player
 
       - name: Configure Capacitor for 100% Local Offline App
         run: |
@@ -182,6 +183,7 @@ jobs:
           grep -q 'com.somnacare.gemmallm.AdSkipService' plugins/cap-ad-skip/android/src/main/AndroidManifest.xml
           grep -q 'rikka.shizuku.ShizukuProvider' plugins/cap-ad-skip/android/src/main/AndroidManifest.xml
           grep -q 'QUERY_ALL_PACKAGES' plugins/cap-usage-signal/android/src/main/AndroidManifest.xml
+          grep -q 'com.somnacare.musicplayer.MusicPlaybackService' plugins/cap-music-player/android/src/main/AndroidManifest.xml
           # 开屏规则表必须随 cap-ad-skip assets 打进 APK；缺失时服务会静默退回通用规则
           test -s plugins/cap-ad-skip/android/src/main/assets/ad_skip_rules.json
           grep -q 'GKD_subscription' plugins/cap-ad-skip/android/src/main/assets/ad_skip_rules.json
@@ -227,7 +229,7 @@ jobs:
           # 主入口 LAUNCHER 意图移至 4 个 activity-alias（主题换图标机制）
           python3 tools/inject-aliases.py android/app/src/main/AndroidManifest.xml
 
-      - name: Pre-compile All 6 Native Plugin Modules & Run JVM Unit Tests (Fast Fail)
+      - name: Pre-compile All 7 Native Plugin Modules & Run JVM Unit Tests (Fast Fail)
         run: |
           cd android
           chmod +x gradlew
@@ -238,11 +240,13 @@ jobs:
             :cap-pet-overlay:compileDebugJavaWithJavac \
             :cap-ad-skip:compileDebugJavaWithJavac \
             :cap-usage-signal:compileDebugJavaWithJavac \
+            :cap-music-player:compileDebugJavaWithJavac \
             :cap-ad-skip:testDebugUnitTest \
             :cap-eye-care:testDebugUnitTest \
             :cap-sleep-core:testDebugUnitTest \
             :cap-sleep-widgets:testDebugUnitTest \
             :cap-usage-signal:testDebugUnitTest \
+            :cap-music-player:testDebugUnitTest \
             --no-daemon
 
       - name: Apply Fixed Signing Config (from GitHub Secrets)

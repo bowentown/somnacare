@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Volume2, Play, Pause, Timer, Music2, Wind } from 'lucide-react';
 import { sleepAudio } from './utils/audioSynth';
+import { onAudioFocusClaimed } from '../../shared/utils/audioFocusBus';
 import { SoundscapeTrack } from '../../shared/types/sleep';
 import { ThemeConfig } from '../../shared/theme/themeStyles';
 import { BreathingExercise } from './BreathingExercise';
@@ -137,7 +138,15 @@ const SoundscapePlayerInner: React.FC<{ theme: ThemeConfig; onClose: () => void 
   // 一起消失且重开后永不恢复。把截止时刻提到引擎层（模块单例），组件卸载
   // 时先停掉全部音层，重开面板时从引擎读回剩余时间恢复倒计时
   useEffect(() => {
+    const unsub = onAudioFocusClaimed((channel) => {
+      if (channel === 'music') {
+        setActive({});
+        setTimerDeadline(null);
+        setTimerRemainingSeconds(null);
+      }
+    });
     return () => {
+      unsub();
       sleepAudio.stopAllLayers(true);
     };
   }, []);

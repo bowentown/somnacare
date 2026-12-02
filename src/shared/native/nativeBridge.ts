@@ -38,6 +38,7 @@ export type NativePluginName =
   | 'PetOverlay'
   | 'AdSkip'
   | 'UsageSignal'
+  | 'MusicPlayer'
   | 'LocalNotifications'
   | 'Filesystem'
   | 'Share'

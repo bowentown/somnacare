@@ -10,6 +10,7 @@ export type SubpageId =
   | 'settings/widgets'
   | 'settings/data'
   | 'settings/extensions'
+  | 'settings/music'
   | 'intervention/wind-down'
   | 'trends/history'
   | 'trends/calendar'

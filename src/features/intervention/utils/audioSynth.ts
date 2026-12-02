@@ -3,6 +3,8 @@
  * Supports Rain, Ocean Surf, Night Forest/Crickets, Deep Pink Noise, and Tibetan Singing Bowl
  */
 
+import { claimAudioFocus, onAudioFocusClaimed } from '../../../shared/utils/audioFocusBus';
+
 type LayerKey = 'rain' | 'ocean' | 'forest' | 'whitenoise' | 'bowl' | 'thunder' | 'campfire' | 'wind' | 'brown';
 type TimerHandle = number | ReturnType<typeof setInterval>;
 
@@ -161,6 +163,8 @@ class SleepAudioSynthesizer {
     if (this.currentType === 'alarm') {
       this.stop();
     }
+    // 抢占助眠音频焦点：自动暂停正在播放的自定义音乐（与白噪音严格互斥）
+    claimAudioFocus('soundscape');
     // 新会话推进纪元：同 playAlarm，作废 stop() 的 150ms 延迟回调——
     // 否则 150ms 内快速开播的层会被回调判死，随机事件层全部静默
     this.sessionEpoch++;
@@ -779,3 +783,10 @@ class SleepAudioSynthesizer {
 }
 
 export const sleepAudio = new SleepAudioSynthesizer();
+
+// 自定义音乐起播时自动停止全部白噪音层，避免双声源重叠
+onAudioFocusClaimed((channel) => {
+  if (channel === 'music') {
+    sleepAudio.stopAllLayers(true);
+  }
+});

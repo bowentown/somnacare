@@ -23,11 +23,11 @@ describe('统一 Storage 注册表与 Backup v3 向下兼容迁移', () => {
     unregisterBackupSlice('testCustomSlice');
   });
 
-  it('STORAGE_CATALOG 完整登记全部 43 个 somnacare_* 键且无重名', () => {
+  it('STORAGE_CATALOG 完整登记全部 44 个 somnacare_* 键且无重名', () => {
     expect(BACKUP_SCHEMA).toBe(3);
-    expect(STORAGE_CATALOG.length).toBe(43);
+    expect(STORAGE_CATALOG.length).toBe(44);
     const keys = STORAGE_CATALOG.map((e) => e.key);
-    expect(new Set(keys).size).toBe(43);
+    expect(new Set(keys).size).toBe(44);
     expect(keys.every((k) => k.startsWith('somnacare_'))).toBe(true);
 
     // 敏感密钥必须标记为 secret，绝不能进入 backup 策略

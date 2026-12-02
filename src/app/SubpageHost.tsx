@@ -17,6 +17,7 @@ const SUBPAGE_LOADERS = {
   'settings/pet': () => import('../settings/subpages/PetSubpage'),
   'settings/data': () => import('../settings/subpages/DataSubpage'),
   'settings/extensions': () => import('../features/extensions/ad-skip/AdSkipSubpage'),
+  'settings/music': () => import('../features/extensions/music/MusicSubpage'),
   'settings/widgets': () => import('../settings/subpages/WidgetsSubpage'),
   'intervention/wind-down': () => import('../features/intervention/WindDownSubpage'),
   'trends/history': () => import('../features/trends/subpages/TrendsHistorySubpage'),
@@ -35,6 +36,7 @@ const TAB_SUBPAGES: Partial<Record<NavTab, readonly SubpageId[]>> = {
     'settings/schedule',
     'settings/pet',
     'settings/extensions',
+    'settings/music',
     'settings/widgets',
     'settings/data',
   ],
@@ -68,6 +70,9 @@ const DataSubpage = lazy(() =>
 );
 const AdSkipSubpage = lazy(() =>
   SUBPAGE_LOADERS['settings/extensions']().then((m) => ({ default: m.AdSkipSubpage })),
+);
+const MusicSubpage = lazy(() =>
+  SUBPAGE_LOADERS['settings/music']().then((m) => ({ default: m.MusicSubpage })),
 );
 const WidgetsSubpage = lazy(() =>
   SUBPAGE_LOADERS['settings/widgets']().then((m) => ({ default: m.WidgetsSubpage })),
@@ -495,6 +500,7 @@ export const SubpageHost: React.FC = () => {
               />
             )}
             {displayEntry.id === 'settings/extensions' && <AdSkipSubpage />}
+            {displayEntry.id === 'settings/music' && <MusicSubpage />}
             {displayEntry.id === 'intervention/wind-down' && <WindDownSubpage />}
             {displayEntry.id === 'trends/history' && <TrendsHistorySubpage />}
             {displayEntry.id === 'trends/calendar' && <TrendsCalendarSubpage />}

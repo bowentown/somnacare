@@ -5,6 +5,7 @@ import {
   LayoutGrid,
   Moon,
   MousePointerClick,
+  Music2,
   Palette,
   ShieldCheck,
   Sliders,
@@ -18,6 +19,7 @@ import { CustomAISettingsModal } from '../features/coach/CustomAISettingsModal';
 import { isPetEnabled, isPetNative, syncPetEnabledFromNative } from '../features/pet/utils/petOverlay';
 import { isNativePlatform } from '../features/sleep/utils/nativeAlarmScheduler';
 import { getAdSkipStatus, type AdSkipStatus } from '../features/extensions/ad-skip/adSkip';
+import { useMusicStore } from '../features/extensions/music/musicStore';
 import { subscribeAppResume } from '../shared/utils/appResume';
 import { tapTick } from '../shared/utils/haptics';
 import { GroupedList, GroupedRow, PageHeader } from '../shared/ui';
@@ -39,6 +41,10 @@ function readLastBackupAt(): number {
 const SettingsTabInner: React.FC = () => {
   const userProfile = useProfileStore((s) => s.profile);
   const recordCount = useSleepStore((s) => s.records.length);
+  const musicSourcesCount = useMusicStore((s) => s.sources.length);
+  const musicFavCount = useMusicStore((s) => s.favorites.length);
+  const musicTrackTitle = useMusicStore((s) => s.currentTrack?.title ?? null);
+  const musicPlaying = useMusicStore((s) => s.status === 'playing');
   const activeTab = useUIStore((s) => s.activeTab);
   const subpageDepth = useUIStore((s) => s.subpageStack.length);
   const theme = getCurrentTheme(userProfile);
@@ -106,6 +112,13 @@ const SettingsTabInner: React.FC = () => {
           ? `已跳过 ${adSkip.hits} 次`
           : '待授权'
         : '已关闭';
+
+  const musicSummary =
+    musicPlaying && musicTrackTitle
+      ? `播放中 · ${musicTrackTitle}`
+      : musicSourcesCount > 0 || musicFavCount > 0
+        ? `${musicSourcesCount} 音源 · ${musicFavCount} 收藏`
+        : '自定义音源';
 
   const aiModelLabel =
     userProfile.aiConfig?.provider === 'deepseek'
@@ -185,6 +198,13 @@ const SettingsTabInner: React.FC = () => {
           title="摇一摇广告跳过"
           value={adSkipSummary}
           onClick={() => openPage('settings/extensions')}
+        />
+        <GroupedRow
+          theme={theme}
+          icon={<Music2 className="w-4 h-4" />}
+          title="自由音乐"
+          value={musicSummary}
+          onClick={() => openPage('settings/music')}
         />
       </GroupedList>
 
