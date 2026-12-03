@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.zip.GZIPInputStream;
 
 /**
  * 原生无 CORS HTTP 代理（专供自定义音源脚本 lx.request 与私有曲库使用）。
@@ -17,7 +18,8 @@ import java.util.Map;
 public final class MusicHttpClient {
     private static final int MAX_REDIRECTS = 5;
     private static final int MAX_BODY_BYTES = 4 * 1024 * 1024; // 4 MB 文本上限防 OOM
-    private static final String DEFAULT_UA = "SomnaCare-Music/1.0 (Android)";
+    private static final String DEFAULT_UA =
+            "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
 
     public static final class HttpResult {
         public final int statusCode;
@@ -98,6 +100,9 @@ public final class MusicHttpClient {
                 }
 
                 InputStream stream = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                if (stream != null && "gzip".equalsIgnoreCase(conn.getContentEncoding())) {
+                    stream = new GZIPInputStream(stream);
+                }
                 String respBody = readLimited(stream);
                 Map<String, String> respHeaders = new HashMap<>();
                 Map<String, List<String>> rawRespHeaders = conn.getHeaderFields();

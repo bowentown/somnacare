@@ -396,7 +396,46 @@ export function playConfirmChord(bypassSwitch = false): void {
 export const playPathConnectChord = playConfirmChord;
 
 /**
- * 7) 睡前呼吸引导颂钵长音（吸气柔和微升 / 屏息空灵悬停 / 呼气缓沉释放 / 空息静谧基音）
+ * 7) 趋势页「月晷水宫」机关月台 / 月蚀日晷交互石磬音：
+ *    - 1~7 晚沿 D 大调五声音阶由左至右立体声像排布，滑动微轨如拨动空谷石琴；
+ *    - 命中 90+ 金色浮空晶碑夜或点击天穹月晷时，叠一颗空灵五度/三度清磬和弦余韵。
+ */
+export function playSanctuaryChime(
+  stepIndex = 0,
+  goldenSpire = false,
+  direction: 1 | -1 = 1,
+): void {
+  if (!canPlayAudio(false)) return;
+
+  const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  if (nowMs - lastDetentAt < 36) return;
+  lastDetentAt = nowMs;
+
+  const bus = ensureAcousticBus();
+  if (!bus) return;
+  const idx = ((Math.round(stepIndex) % 7) + 7) % 7;
+  const freq = PENTATONIC_HZ[idx];
+  const pan = -0.34 + (idx / 6) * 0.68;
+  const t = bus.ctx.currentTime;
+  const isDown = direction === -1;
+
+  strikeStone(bus, freq, t, 0.62, isDown ? 0.068 : 0.078, {
+    pan,
+    overtoneMix: goldenSpire ? 0.24 : 0.18,
+    mallet: true,
+  });
+
+  if (goldenSpire) {
+    const chordHz = PENTATONIC_HZ[Math.min(PENTATONIC_HZ.length - 1, idx + 2)];
+    strikeStone(bus, chordHz, t + 0.048, 0.78, 0.056, {
+      pan: Math.max(-0.5, Math.min(0.5, pan + 0.14)),
+      overtoneMix: 0.26,
+    });
+  }
+}
+
+/**
+ * 8) 睡前呼吸引导颂钵长音（吸气柔和微升 / 屏息空灵悬停 / 呼气缓沉释放 / 空息静谧基音）
  */
 export function playBreathingCue(phase: 'inhale' | 'hold' | 'exhale' | 'rest'): void {
   if (!canPlayAudio(false)) return;

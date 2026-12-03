@@ -297,3 +297,19 @@ export async function clearAllOfflineMusicCache(): Promise<void> {
   musicStore.setState({ cachedMap: {} });
   showToast('已清空离线音乐缓存');
 }
+
+export async function retryFetchLyrics(): Promise<void> {
+  ensureControllerInitialized();
+  const st = musicStore.getState();
+  const track = st.currentTrack;
+  if (!track || st.lyricsLoading) return;
+  const seq = playSeq;
+  const source = st.sources.find((s) => s.id === track.sourceId) ?? st.sources.find((s) => s.id === st.activeSourceId);
+  musicStore.setState({ lyricsLoading: true });
+  const rawLrc = await fetchTrackLyric(source, track);
+  if (seq !== playSeq) return;
+  musicStore.setState({
+    lyrics: parseLrc(rawLrc),
+    lyricsLoading: false,
+  });
+}

@@ -282,18 +282,119 @@ async function searchPublicMetadataForPlatform(
     }).filter((t) => t.rawId && t.title);
   }
 
-  // tx / mg 及兜底：优先查 iTunes / 公开搜索接口返回通用元数据
-  const url = `https://c.y.qq.com/soso/fcgi-bin/client_search_cp?w=${encodeURIComponent(query)}&p=1&n=20&format=json`;
+  if (platform === 'mg') {
+    const time = String(Date.now());
+    const deviceId = '963B7AA0D21511ED807EE5846EC87D20';
+    const sign = md5Hex(`${query}6cdc72a439cef99a3418d2a78aa28c73yyapp2d16148780a1dcc7408e06336b98cfd50${deviceId}${time}`);
+    const url = `https://jadeite.migu.cn/music_search/v3/search/searchAll?isCorrect=0&isCopyright=1&searchSwitch=%7B%22song%22%3A1%7D&pageSize=20&text=${encodeURIComponent(query)}&pageNo=1&sort=0&sid=USS`;
+    const res = await musicHttpRequest({
+      url,
+      headers: {
+        uiVersion: 'A_music_3.6.1',
+        deviceId,
+        timestamp: time,
+        sign,
+        channel: '0146921',
+      },
+    });
+    const json = JSON.parse(res.body);
+    const rawNested: any[] = json?.songResultData?.resultList || [];
+    const list: any[] = [];
+    for (const group of rawNested) {
+      if (Array.isArray(group)) {
+        for (const item of group) list.push(item);
+      } else if (group && typeof group === 'object') {
+        list.push(group);
+      }
+    }
+    const seen = new Set<string>();
+    const tracks: MusicTrack[] = [];
+    for (const s of list) {
+      const copyrightId = String(s.copyrightId || s.songId || s.id || '');
+      const songId = String(s.songId || s.id || copyrightId);
+      const title = String(s.name || '').trim();
+      if (!copyrightId || !title || seen.has(copyrightId)) continue;
+      seen.add(copyrightId);
+      const artist = Array.isArray(s.singerList)
+        ? s.singerList.map((a: any) => a.name).filter(Boolean).join(' / ')
+        : Array.isArray(s.singers)
+          ? s.singers.map((a: any) => a.name).filter(Boolean).join(' / ')
+          : '未知艺人';
+      const coverRaw = s.img3 || s.img2 || s.img1 || s.imgItems?.[0]?.img || '';
+      const coverUrl = coverRaw
+        ? String(coverRaw).startsWith('http')
+          ? String(coverRaw).replace(/^http:/i, 'https:')
+          : `https://d.musicapp.migu.cn${coverRaw}`
+        : undefined;
+      tracks.push({
+        id: `${sourceId}:mg:${copyrightId}`,
+        rawId: copyrightId,
+        sourceId,
+        platform: 'mg',
+        title,
+        artist: artist || '未知艺人',
+        album: s.album ? String(s.album) : s.albums?.[0]?.name ? String(s.albums[0].name) : undefined,
+        durationSec: s.duration ? Number(s.duration) : undefined,
+        coverUrl,
+        extra: {
+          copyrightId,
+          songmid: songId,
+          id: songId,
+          name: title,
+          singer: artist || '未知艺人',
+          albumName: s.album ? String(s.album) : '',
+          lrcUrl: s.lyricUrl ? String(s.lyricUrl).replace(/^http:/i, 'https:') : undefined,
+        },
+      });
+    }
+    return tracks;
+  }
+
+  // tx (QQ 音乐) 及兜底：走音乐网关签名搜索
+  const payload = {
+    comm: {
+      _channelid: '0',
+      ct: '19',
+      cv: '2151',
+      guid: '1F70E520B2EAA7D25E11760783C53CA9',
+      patch: '118',
+      tmeAppID: 'qqmusic',
+      tmeLoginType: 0,
+      uin: '0',
+    },
+    'music.search.SearchCgiService': {
+      module: 'music.search.SearchCgiService',
+      method: 'DoSearchForQQMusicDesktop',
+      param: {
+        grp: 1,
+        num_per_page: 20,
+        page_num: 1,
+        query,
+        remoteplace: 'txt.newclient.top',
+        search_type: 0,
+        searchid: makeTxSearchId(),
+      },
+    },
+  };
+  const bodyStr = JSON.stringify(payload);
+  const sign = await computeTxSign(bodyStr);
   const res = await musicHttpRequest({
-    url,
-    headers: { Referer: 'https://y.qq.com/' },
+    url: `https://u.y.qq.com/cgi-bin/musics.fcg?sign=${sign}`,
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Referer: 'https://y.qq.com/',
+      'User-Agent': 'QQMusic 14090508(android 12)',
+    },
+    body: bodyStr,
   });
   const json = JSON.parse(res.body);
-  const list: any[] = json?.data?.song?.list || [];
+  const list: any[] = json?.['music.search.SearchCgiService']?.data?.body?.song?.list || [];
   return list.map((s) => {
-    const mid = String(s.songmid || s.songid || '');
-    const title = String(s.songname || '').trim();
+    const mid = String(s.mid || s.songmid || s.id || '');
+    const title = String(s.name || s.title || s.songname || '').trim();
     const artist = Array.isArray(s.singer) ? s.singer.map((a: any) => a.name).join(' / ') : '未知艺人';
+    const albumMid = String(s.album?.mid || '');
     return {
       id: `${sourceId}:${platform}:${mid}`,
       rawId: mid,
@@ -301,18 +402,119 @@ async function searchPublicMetadataForPlatform(
       platform,
       title,
       artist,
-      album: s.albumname ? String(s.albumname) : undefined,
+      album: s.album?.name ? String(s.album.name) : s.albumname ? String(s.albumname) : undefined,
       durationSec: s.interval ? Number(s.interval) : undefined,
+      coverUrl: albumMid ? `https://y.gtimg.cn/music/photo_new/T002R300x300M000${albumMid}.jpg` : undefined,
       extra: {
         songmid: mid,
-        strMediaMid: s.strMediaMid || mid,
-        id: String(s.songid || mid),
+        strMediaMid: s.file?.media_mid || s.strMediaMid || mid,
+        id: String(s.id || s.songid || mid),
         name: title,
         singer: artist,
-        albumName: s.albumname ? String(s.albumname) : '',
+        albumName: s.album?.name ? String(s.album.name) : '',
       },
     };
   }).filter((t) => t.rawId && t.title);
+}
+
+function makeTxSearchId(): string {
+  let guid = '';
+  for (let i = 0; i < 32; i += 1) guid += Math.floor(Math.random() * 16).toString(16);
+  return guid.toUpperCase() + String(Math.floor(Math.random() * 100000)).padStart(5, '0');
+}
+
+function sha1BytesFallback(input: Uint8Array): Uint8Array {
+  const len = input.length;
+  const bitLenHi = Math.floor((len * 8) / 0x100000000);
+  const bitLenLo = (len * 8) >>> 0;
+  const paddedLen = (((len + 9 + 63) >>> 6) << 6);
+  const msg = new Uint8Array(paddedLen);
+  msg.set(input);
+  msg[len] = 0x80;
+  const dv = new DataView(msg.buffer);
+  dv.setUint32(paddedLen - 8, bitLenHi, false);
+  dv.setUint32(paddedLen - 4, bitLenLo, false);
+
+  let h0 = 0x67452301;
+  let h1 = 0xefcdab89;
+  let h2 = 0x98badcfe;
+  let h3 = 0x10325476;
+  let h4 = 0xc3d2e1f0;
+  const w = new Uint32Array(80);
+  const rotl = (n: number, s: number) => ((n << s) | (n >>> (32 - s))) >>> 0;
+
+  for (let off = 0; off < paddedLen; off += 64) {
+    for (let i = 0; i < 16; i += 1) w[i] = dv.getUint32(off + i * 4, false);
+    for (let i = 16; i < 80; i += 1) w[i] = rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    for (let i = 0; i < 80; i += 1) {
+      let f: number;
+      let k: number;
+      if (i < 20) {
+        f = (b & c) | (~b & d);
+        k = 0x5a827999;
+      } else if (i < 40) {
+        f = b ^ c ^ d;
+        k = 0x6ed9eba1;
+      } else if (i < 60) {
+        f = (b & c) | (b & d) | (c & d);
+        k = 0x8f1bbcdc;
+      } else {
+        f = b ^ c ^ d;
+        k = 0xca62c1d6;
+      }
+      const temp = (rotl(a, 5) + f + e + k + w[i]) >>> 0;
+      e = d;
+      d = c;
+      c = rotl(b, 30);
+      b = a;
+      a = temp;
+    }
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+  }
+
+  const out = new Uint8Array(20);
+  const outDv = new DataView(out.buffer);
+  outDv.setUint32(0, h0, false);
+  outDv.setUint32(4, h1, false);
+  outDv.setUint32(8, h2, false);
+  outDv.setUint32(12, h3, false);
+  outDv.setUint32(16, h4, false);
+  return out;
+}
+
+async function computeTxSign(text: string): Promise<string> {
+  const bytes = new TextEncoder().encode(text);
+  let hashBytes: Uint8Array;
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const digest = await crypto.subtle.digest('SHA-1', bytes);
+    hashBytes = new Uint8Array(digest);
+  } else {
+    hashBytes = sha1BytesFallback(bytes);
+  }
+  let hash = '';
+  for (let i = 0; i < hashBytes.length; i += 1) {
+    hash += (hashBytes[i] < 16 ? '0' : '') + hashBytes[i].toString(16);
+  }
+  const p1Idx = [23, 14, 6, 36, 16, 40, 7, 19];
+  const p2Idx = [16, 1, 32, 12, 19, 27, 8, 5];
+  const scramble = [89, 39, 179, 150, 218, 82, 58, 252, 177, 52, 186, 123, 120, 64, 242, 133, 143, 161, 121, 179];
+  const part1 = p1Idx.map((i) => hash[i] ?? '').join('');
+  const part2 = p2Idx.map((i) => hash[i] ?? '').join('');
+  let bin = '';
+  for (let i = 0; i < scramble.length; i += 1) {
+    bin += String.fromCharCode(scramble[i] ^ hashBytes[i]);
+  }
+  const b64 = btoa(bin).replace(/[\\/+=]/g, '');
+  return `zzc${part1}${b64}${part2}`.toLowerCase();
 }
 
 /** 统一曲目搜索入口 */
@@ -534,23 +736,194 @@ export async function resolveTrackStream(
   throw new Error(lastErr);
 }
 
-/** 静默获取 LRC 歌词（找不到时返回空串，优雅留白不报错） */
-export async function fetchTrackLyric(source: MusicSourceConfig | undefined, track: MusicTrack): Promise<string> {
-  if (!source) return '';
+/** 将 Base64 字符串安全解码为 UTF-8 文本（支持中文 LRC，避免 atob 乱码） */
+export function decodeBase64Utf8(b64: string): string {
+  const clean = b64.replace(/\s+/g, '');
+  if (!clean) return '';
   try {
-    if (source.kind === 'subsonic') {
-      const base = normalizeMusicHttpsUrl(source.serverUrl || '');
-      if (!base) return '';
-      const cleanBase = base.replace(/\/+$/, '');
-      const params = buildSubsonicAuthParams(source);
-      params.set('artist', track.artist);
-      params.set('title', track.title);
-      const res = await musicHttpRequest({ url: `${cleanBase}/rest/getLyrics.view?${params.toString()}` });
-      const json = JSON.parse(res.body);
-      return String(json?.['subsonic-response']?.lyrics?.value || '');
+    const bin = atob(clean);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
     }
+    return new TextDecoder('utf-8').decode(bytes);
+  } catch {
+    return '';
+  }
+}
 
-    if (source.kind === 'custom_http' && source.lyricUrlTemplate) {
+/** 解码 QQ 音乐等接口返回的常见 HTML 字符实体 */
+export function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&#(\d+);/g, (_, num: string) => String.fromCharCode(Number(num)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+/** 将酷我 lrclist（[{ time: "12.34", lineLyric: "..." }]）转换为标准 LRC 文本 */
+export function formatKuwoLrclistToLrc(
+  lrclist: Array<{ time?: string | number; lineLyric?: string }> | null | undefined,
+): string {
+  if (!Array.isArray(lrclist) || lrclist.length === 0) return '';
+  const lines: string[] = [];
+  for (const item of lrclist) {
+    if (!item || typeof item !== 'object') continue;
+    const text = String(item.lineLyric ?? '').trim();
+    if (!text) continue;
+    const secNum = Number(item.time);
+    if (!Number.isFinite(secNum) || secNum < 0) continue;
+    const mins = Math.floor(secNum / 60);
+    const secs = secNum - mins * 60;
+    const wholeSec = Math.floor(secs);
+    const centis = Math.round((secs - wholeSec) * 100);
+    const mm = String(mins).padStart(2, '0');
+    const ss = String(wholeSec).padStart(2, '0');
+    const cc = String(Math.min(99, centis)).padStart(2, '0');
+    lines.push(`[${mm}:${ss}.${cc}]${text}`);
+  }
+  return lines.join('\n');
+}
+
+async function fetchKuwoLyric(rawId: string): Promise<string> {
+  const cleanId = rawId.replace(/^MUSIC_/i, '').trim();
+  if (!cleanId) return '';
+  const endpoints = [
+    `https://kuwo.cn/openapi/v1/www/lyric/getlyric?musicId=${encodeURIComponent(cleanId)}`,
+    `https://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=${encodeURIComponent(cleanId)}&httpsStatus=1`,
+  ];
+  for (const url of endpoints) {
+    try {
+      const res = await musicHttpRequest({
+        url,
+        headers: { Referer: 'https://www.kuwo.cn/' },
+        timeoutMs: 8000,
+      });
+      if (res.statusCode < 200 || res.statusCode >= 300 || !res.body) continue;
+      const json = JSON.parse(res.body.trim());
+      const lrc = formatKuwoLrclistToLrc(json?.data?.lrclist);
+      if (lrc) return lrc;
+    } catch {
+      // try next endpoint
+    }
+  }
+  return '';
+}
+
+async function fetchNeteaseLyric(rawId: string): Promise<string> {
+  if (!rawId) return '';
+  try {
+    const res = await musicHttpRequest({
+      url: `https://music.163.com/api/song/lyric?os=pc&id=${encodeURIComponent(rawId)}&lv=-1&kv=-1&tv=-1`,
+      headers: { Referer: 'https://music.163.com/' },
+      timeoutMs: 8000,
+    });
+    if (res.statusCode < 200 || res.statusCode >= 300 || !res.body) return '';
+    const json = JSON.parse(res.body);
+    return String(json?.lrc?.lyric || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+async function fetchKugouLyric(opts: { hash?: string; keyword?: string; durationMs?: number }): Promise<string> {
+  try {
+    const params = new URLSearchParams({
+      ver: '1',
+      man: 'yes',
+      client: 'mobi',
+      keyword: opts.keyword || '',
+      duration: opts.durationMs && opts.durationMs > 0 ? String(opts.durationMs) : '',
+    });
+    if (opts.hash) params.set('hash', opts.hash);
+    const searchRes = await musicHttpRequest({
+      url: `https://krcs.kugou.com/search?${params.toString()}`,
+      timeoutMs: 8000,
+    });
+    if (searchRes.statusCode < 200 || searchRes.statusCode >= 300 || !searchRes.body) return '';
+    const searchJson = JSON.parse(searchRes.body);
+    const candidates: any[] = Array.isArray(searchJson?.candidates) ? searchJson.candidates : [];
+    const best = candidates[0];
+    if (!best?.id || !best?.accesskey) return '';
+
+    const dlRes = await musicHttpRequest({
+      url: `https://lyrics.kugou.com/download?ver=1&client=pc&id=${encodeURIComponent(String(best.id))}&accesskey=${encodeURIComponent(String(best.accesskey))}&fmt=lrc&charset=utf8`,
+      timeoutMs: 8000,
+    });
+    if (dlRes.statusCode < 200 || dlRes.statusCode >= 300 || !dlRes.body) return '';
+    const dlJson = JSON.parse(dlRes.body);
+    const content = String(dlJson?.content || '');
+    if (!content) return '';
+    return decodeBase64Utf8(content).trim();
+  } catch {
+    return '';
+  }
+}
+
+async function fetchQqLyric(songmid: string): Promise<string> {
+  if (!songmid) return '';
+  try {
+    const res = await musicHttpRequest({
+      url: `https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=${encodeURIComponent(songmid)}&format=json&nobase64=1`,
+      headers: { Referer: 'https://y.qq.com/' },
+      timeoutMs: 8000,
+    });
+    if (res.statusCode < 200 || res.statusCode >= 300 || !res.body) return '';
+    const json = JSON.parse(res.body);
+    const raw = String(json?.lyric || '').trim();
+    if (!raw) return '';
+    // nobase64=1 通常返回带 HTML 实体的明文 LRC；若无时间标签且为 Base64 则自动解码
+    if (raw.includes('[')) return decodeHtmlEntities(raw).trim();
+    const decoded = decodeBase64Utf8(raw);
+    return decodeHtmlEntities(decoded || raw).trim();
+  } catch {
+    return '';
+  }
+}
+
+async function fetchLrclibFallback(title: string, artist: string): Promise<string> {
+  if (!title.trim()) return '';
+  try {
+    const params = new URLSearchParams({ track_name: title.trim() });
+    if (artist.trim() && artist.trim() !== '未知艺人') {
+      params.set('artist_name', artist.trim());
+    }
+    const res = await musicHttpRequest({
+      url: `https://lrclib.net/api/search?${params.toString()}`,
+      timeoutMs: 8000,
+    });
+    if (res.statusCode < 200 || res.statusCode >= 300 || !res.body) return '';
+    const list = JSON.parse(res.body);
+    if (!Array.isArray(list) || list.length === 0) return '';
+    const withSynced = list.find((item: any) => typeof item?.syncedLyrics === 'string' && item.syncedLyrics.trim());
+    if (withSynced) return String(withSynced.syncedLyrics).trim();
+    const withPlain = list.find((item: any) => typeof item?.plainLyrics === 'string' && item.plainLyrics.trim());
+    return withPlain ? String(withPlain.plainLyrics).trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+/** 静默获取 LRC 歌词（优先音源自带 → 平台原生公开歌词 → 跨平台关键词/LRCLIB 兜底） */
+export async function fetchTrackLyric(source: MusicSourceConfig | undefined, track: MusicTrack): Promise<string> {
+  try {
+    // 1) 音源自带歌词通道（Subsonic / custom_http / 声明了 lyric 动作的洛雪脚本）
+    if (source?.kind === 'subsonic') {
+      const base = normalizeMusicHttpsUrl(source.serverUrl || '');
+      if (base) {
+        const cleanBase = base.replace(/\/+$/, '');
+        const params = buildSubsonicAuthParams(source);
+        params.set('artist', track.artist);
+        params.set('title', track.title);
+        const res = await musicHttpRequest({ url: `${cleanBase}/rest/getLyrics.view?${params.toString()}` });
+        const json = JSON.parse(res.body);
+        const subLrc = String(json?.['subsonic-response']?.lyrics?.value || '').trim();
+        if (subLrc) return subLrc;
+      }
+    } else if (source?.kind === 'custom_http' && source.lyricUrlTemplate) {
       const url = fillUrlTemplate(source.lyricUrlTemplate, {
         id: track.rawId,
         query: `${track.title} ${track.artist}`,
@@ -558,36 +931,70 @@ export async function fetchTrackLyric(source: MusicSourceConfig | undefined, tra
       const headers: Record<string, string> = {};
       if (source.authHeader) headers.Authorization = source.authHeader;
       const res = await musicHttpRequest({ url, headers });
+      let customLrc = '';
       try {
         const json = JSON.parse(res.body);
-        return String(json?.lyric ?? json?.lrc ?? json?.data?.lyric ?? '');
+        customLrc = String(json?.lyric ?? json?.lrc ?? json?.data?.lyric ?? '').trim();
       } catch {
-        return res.body;
+        customLrc = res.body.trim();
+      }
+      if (customLrc) return customLrc;
+    } else if (source?.kind === 'lx_script' && source.scriptCode) {
+      const declared = source.lxSources?.[track.platform];
+      if (declared?.actions?.includes('lyric')) {
+        try {
+          const sandbox = await getOrBootLxSandbox(source.id, source.scriptCode);
+          const raw = await sandbox.invokeRequest<any>({
+            source: track.platform,
+            action: 'lyric',
+            info: { musicInfo: { ...(track.extra || {}), id: track.rawId, name: track.title, singer: track.artist } },
+          });
+          if (typeof raw === 'string' && raw.trim()) return raw.trim();
+          if (raw && typeof raw.lyric === 'string' && raw.lyric.trim()) return raw.lyric.trim();
+        } catch {
+          // 脚本歌词失败后继续走标准平台兜底
+        }
       }
     }
 
-    if (source.kind === 'lx_script' && source.scriptCode) {
-      const declared = source.lxSources?.[track.platform];
-      if (declared?.actions?.includes('lyric')) {
-        const sandbox = await getOrBootLxSandbox(source.id, source.scriptCode);
-        const raw = await sandbox.invokeRequest<any>({
-          source: track.platform,
-          action: 'lyric',
-          info: { musicInfo: { ...(track.extra || {}), id: track.rawId, name: track.title, singer: track.artist } },
-        });
-        if (typeof raw === 'string') return raw;
-        if (raw && typeof raw.lyric === 'string') return raw.lyric;
-      }
-      // 标准平台公开 LRC 歌词轻量回退
-      if (track.platform === 'wy') {
-        const res = await musicHttpRequest({
-          url: `https://music.163.com/api/song/lyric?id=${encodeURIComponent(track.rawId)}&lv=1&tv=-1`,
-          headers: { Referer: 'https://music.163.com/' },
-        });
-        const json = JSON.parse(res.body);
-        return String(json?.lrc?.lyric || '');
+    // 2) 全平台标准公开 LRC 歌词接口（适配 fish_music 等仅提供 musicUrl 的洛雪自定义源）
+    const durationMs = track.durationSec ? Math.round(track.durationSec * 1000) : 0;
+    const kwKeyword = `${track.artist && track.artist !== '未知艺人' ? `${track.artist} - ` : ''}${track.title}`.trim();
+
+    if (track.platform === 'kw') {
+      const lrc = await fetchKuwoLyric(track.rawId);
+      if (lrc) return lrc;
+    } else if (track.platform === 'wy') {
+      const lrc = await fetchNeteaseLyric(track.rawId);
+      if (lrc) return lrc;
+    } else if (track.platform === 'kg') {
+      const hash = String(track.extra?.hash || track.rawId || '');
+      const lrc = await fetchKugouLyric({ hash, keyword: kwKeyword, durationMs });
+      if (lrc) return lrc;
+    } else if (track.platform === 'tx') {
+      const songmid = String(track.extra?.songmid || track.rawId || '');
+      const lrc = await fetchQqLyric(songmid);
+      if (lrc) return lrc;
+    } else if (track.platform === 'mg') {
+      const lrcUrl = typeof track.extra?.lrcUrl === 'string' ? normalizeMusicHttpsUrl(track.extra.lrcUrl) : null;
+      if (lrcUrl) {
+        try {
+          const res = await musicHttpRequest({ url: lrcUrl, timeoutMs: 8000 });
+          if (res.statusCode >= 200 && res.statusCode < 300 && res.body.trim()) {
+            return res.body.trim();
+          }
+        } catch {
+          // fall through to universal fallback
+        }
       }
     }
+
+    // 3) 跨平台统一兜底（覆盖 mg 咪咕、主平台无词或未内嵌歌词的私有曲库）
+    const kgFallback = await fetchKugouLyric({ keyword: kwKeyword, durationMs });
+    if (kgFallback) return kgFallback;
+
+    const lrcLibFallback = await fetchLrclibFallback(track.title, track.artist);
+    if (lrcLibFallback) return lrcLibFallback;
   } catch {
     // 歌词获取失败安静留白
   }

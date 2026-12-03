@@ -23,6 +23,7 @@ import {
   playConfirmChord,
   playFoldTransition,
   playGentleTap,
+  playSanctuaryChime,
   playSwitchTone,
   playTabStep,
   playWheelDetent,
@@ -196,11 +197,15 @@ describe('v1.46.1 纪念碑谷空谷音效、主题和谐环境光、四档触�
     playSwitchTone(true);
     playBreathingCue('inhale');
     playBreathingCue('exhale');
+    __resetMonumentAudioForTest();
+    playSanctuaryChime(4, true, 1);
 
-    expect(fakeCtx.createDelay).toHaveBeenCalledTimes(2); // L/R 立体声空谷微混响
+    expect(fakeCtx.createDelay).toHaveBeenCalled(); // L/R 立体声空谷微混响
     expect(fakeCtx.createStereoPanner).toHaveBeenCalled();
     expect(fakeCtx.createOscillator).toHaveBeenCalled();
     expect(freqs).toContain(369.99); // F#4
+    expect(freqs).toContain(493.88); // B4 水宫月台主音
+    expect(freqs).toContain(659.25); // E5 金碑双音泛音和弦
     expect(freqs).toContain(739.99); // F#5 和弦九度泛音
 
     fakeCtx.createOscillator.mockClear();
@@ -212,6 +217,7 @@ describe('v1.46.1 纪念碑谷空谷音效、主题和谐环境光、四档触�
     playFoldTransition('out');
     playSwitchTone(false);
     playBreathingCue('hold');
+    playSanctuaryChime(2, true, -1);
     expect(fakeCtx.createOscillator).not.toHaveBeenCalled();
   });
 

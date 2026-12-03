@@ -10,7 +10,10 @@ import {
 import { normalizeMusicHttpsUrl } from '../../src/features/extensions/music/nativeMusicBridge';
 import {
   buildQualityFallbackOrder,
+  decodeBase64Utf8,
+  decodeHtmlEntities,
   fillUrlTemplate,
+  formatKuwoLrclistToLrc,
   md5Hex,
 } from '../../src/features/extensions/music/sourceAdapters';
 import { listBackupSlices } from '../../src/shared/storage/registry';
@@ -62,6 +65,27 @@ describe('music extension core', () => {
     expect(plain).toHaveLength(2);
     expect(plain[0].timeSec).toBe(-1);
     expect(findActiveLyricIndex(plain, 5)).toBe(-1);
+  });
+
+  it('全平台歌词格式转换（酷我 lrclist / 酷狗 UTF-8 Base64 / QQ HTML 实体）无乱码', () => {
+    const kwLrc = formatKuwoLrclistToLrc([
+      { time: '0.0', lineLyric: '晴天 - 周杰伦' },
+      { time: '65.25', lineLyric: '故事的小黄花' },
+    ]);
+    expect(kwLrc).toBe('[00:00.00]晴天 - 周杰伦\n[01:05.25]故事的小黄花');
+    expect(parseLrc(kwLrc)).toEqual([
+      { timeSec: 0, text: '晴天 - 周杰伦' },
+      { timeSec: 65.25, text: '故事的小黄花' },
+    ]);
+
+    const utf8Bytes = new TextEncoder().encode('[00:02.50]故事的小黄花');
+    let bin = '';
+    utf8Bytes.forEach((b) => {
+      bin += String.fromCharCode(b);
+    });
+    expect(decodeBase64Utf8(btoa(bin))).toBe('[00:02.50]故事的小黄花');
+
+    expect(decodeHtmlEntities('[00&#58;01.00]It&apos;s &amp; &quot;OK&quot;')).toBe('[00:01.00]It\'s & "OK"');
   });
 
   it('normalizeMusicHttpsUrl 自动升级 http→https 并拦截本地 SSRF 地址', () => {

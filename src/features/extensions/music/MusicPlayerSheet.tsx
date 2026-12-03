@@ -26,6 +26,7 @@ import {
   playPrevTrack,
   playTrack,
   removeTrackOfflineCache,
+  retryFetchLyrics,
   seekMusic,
   setMusicSleepTimer,
   stopAndDismissMusic,
@@ -479,9 +480,19 @@ export const MusicPlayerSheet: React.FC<MusicPlayerSheetProps> = ({ theme }) => 
               <span className="text-[12px]">正在获取歌词…</span>
             </div>
           ) : lyrics.length === 0 ? (
-            <div className={`h-[220px] flex flex-col items-center justify-center gap-1.5 ${theme.textMuted}`}>
+            <div className={`h-[220px] flex flex-col items-center justify-center gap-2 ${theme.textMuted}`}>
               <span className="text-[13px]">暂无歌词</span>
               <span className="text-[11px] opacity-70">闭上眼睛，静静聆听旋律</span>
+              <button
+                type="button"
+                onClick={() => {
+                  tapTick();
+                  void retryFetchLyrics();
+                }}
+                className={`mt-1 px-3 py-1 rounded-full text-[11px] font-medium border ${theme.cardBorder} bg-white/[0.04] ${theme.textSecondary} cursor-pointer`}
+              >
+                重新获取歌词
+              </button>
             </div>
           ) : (
             <div className="space-y-3 py-12 text-center">

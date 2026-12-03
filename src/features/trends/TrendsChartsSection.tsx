@@ -4,6 +4,7 @@ import type { ThemeConfig } from '../../shared/theme/themeStyles';
 import { useUIStore } from '../../shared/store/uiStore';
 import { nightsOnly } from '../sleep/utils/recordFilter';
 import { hapticStep } from '../../shared/utils/haptics';
+import { playSanctuaryChime } from '../../shared/utils/monumentAudio';
 import { EmptyState } from '../../shared/ui';
 import {
   buildSanctuarySlots,
@@ -86,15 +87,25 @@ export const TrendsChartsSection: React.FC<TrendsChartsSectionProps> = React.mem
   sceneInputRef.current = sceneInput;
 
   const lastHapticIdRef = useRef<string | null>(null);
+  const lastSelectedIdxRef = useRef<number>(-1);
+  const lastChimeAtRef = useRef<number>(0);
+
   const selectIndex = useCallback(
-    (nextIdx: number) => {
+    (nextIdx: number, forceChime = false) => {
       if (slots.length === 0) return;
       const clamped = Math.max(0, Math.min(slots.length - 1, nextIdx));
       const target = slots[clamped]?.record;
       if (!target) return;
-      if (lastHapticIdRef.current !== target.id) {
+      const changed = lastHapticIdRef.current !== target.id;
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (changed || (forceChime && now - lastChimeAtRef.current > 220)) {
+        const direction: 1 | -1 =
+          lastSelectedIdxRef.current >= 0 && clamped < lastSelectedIdxRef.current ? -1 : 1;
         lastHapticIdRef.current = target.id;
+        lastSelectedIdxRef.current = clamped;
+        lastChimeAtRef.current = now;
         hapticStep();
+        playSanctuaryChime(clamped, target.sleepScore >= 90, direction);
       }
       onFocusDate(target.date);
     },
@@ -237,9 +248,15 @@ export const TrendsChartsSection: React.FC<TrendsChartsSectionProps> = React.mem
     for (let i = rects.length - 1; i >= 0; i -= 1) {
       const b = rects[i];
       if (sx >= b.x && sx <= b.x + b.w && sy >= b.y && sy <= b.y + b.h) {
-        selectIndex(b.recordIndex);
+        selectIndex(b.recordIndex, true);
         return;
       }
+    }
+
+    // 轻点天穹月蚀日晷表盘也回应一声空灵石磬共鸣
+    if (Math.hypot(sx - SCENE_W * 0.5, sy - 108) <= 78 && slots.length > 0) {
+      hapticStep();
+      playSanctuaryChime(Math.max(0, activeIndex), true, 1);
     }
   };
 
@@ -407,7 +424,7 @@ export const TrendsChartsSection: React.FC<TrendsChartsSectionProps> = React.mem
                 aria-pressed={isAct}
                 onClick={(e) => {
                   e.stopPropagation();
-                  selectIndex(idx);
+                  selectIndex(idx, true);
                 }}
                 className="flex-1 h-full flex items-center justify-center cursor-pointer bg-transparent border-0 p-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/40 rounded-full"
               >
