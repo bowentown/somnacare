@@ -5,6 +5,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -142,5 +143,100 @@ public final class MusicPlayerLogic {
         if (remainingMs >= SLEEP_FADE_WINDOW_MS) return 1f;
         float ratio = (float) remainingMs / (float) SLEEP_FADE_WINDOW_MS;
         return Math.max(0f, Math.min(1f, ratio * ratio));
+    }
+
+    /** 结构化歌词行（供原生桌面歌词 250ms 实时二分同步） */
+    public static final class LyricEntry {
+        public final long timeMs;
+        public final String text;
+        public final String translation;
+
+        public LyricEntry(long timeMs, String text, String translation) {
+            this.timeMs = timeMs;
+            this.text = text != null ? text : "";
+            this.translation = translation != null ? translation : "";
+        }
+    }
+
+    /** 桌面歌词双行渲染快照 */
+    public static final class DesktopLyricDisplay {
+        public final String primary;
+        public final String secondary;
+
+        public DesktopLyricDisplay(String primary, String secondary) {
+            this.primary = primary != null ? primary : "";
+            this.secondary = secondary != null ? secondary : "";
+        }
+    }
+
+    /** 二分查找当前播放位置 + 偏移量对应的歌词行下标；无时间轴返回 -1 */
+    public static int findLyricIndexAtMs(List<LyricEntry> lines, long positionMs, long offsetMs) {
+        if (lines == null || lines.isEmpty()) return -1;
+        if (lines.get(0).timeMs < 0L) return -1;
+        long effectiveMs = positionMs + offsetMs;
+        if (effectiveMs < lines.get(0).timeMs) return 0;
+
+        int lo = 0;
+        int hi = lines.size() - 1;
+        int ans = 0;
+        while (lo <= hi) {
+            int mid = (lo + hi) >>> 1;
+            if (lines.get(mid).timeMs <= effectiveMs) {
+                ans = mid;
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        return ans;
+    }
+
+    /**
+     * 拼装桌面歌词主/副行文本：
+     * - 无歌词时回落展示「歌名 · 艺人」；
+     * - 双行模式下优先展示当前行双语译文（若开启且存在），否则平滑预告下一句歌词。
+     */
+    public static DesktopLyricDisplay buildDesktopLyricDisplay(
+            List<LyricEntry> lines,
+            long positionMs,
+            long offsetMs,
+            boolean twoLines,
+            boolean showTranslation,
+            String fallbackTitle,
+            String fallbackArtist
+    ) {
+        int idx = findLyricIndexAtMs(lines, positionMs, offsetMs);
+        if (idx < 0 || idx >= lines.size()) {
+            String title = fallbackTitle != null ? fallbackTitle.trim() : "";
+            String artist = fallbackArtist != null ? fallbackArtist.trim() : "";
+            if (!twoLines) {
+                return new DesktopLyricDisplay(artist.isEmpty() ? title : (title + " - " + artist), "");
+            }
+            return new DesktopLyricDisplay(title, artist);
+        }
+        LyricEntry cur = lines.get(idx);
+        if (!twoLines) {
+            return new DesktopLyricDisplay(cur.text, "");
+        }
+        String secondary = "";
+        if (showTranslation && !cur.translation.isEmpty()) {
+            secondary = cur.translation;
+        } else if (idx + 1 < lines.size()) {
+            secondary = lines.get(idx + 1).text;
+        }
+        return new DesktopLyricDisplay(cur.text, secondary);
+    }
+
+    public static int clampDesktopLyricFontSp(int sp) {
+        return Math.max(14, Math.min(22, sp));
+    }
+
+    public static float clampDesktopLyricYRatio(float ratio) {
+        if (Float.isNaN(ratio) || Float.isInfinite(ratio)) return 0.14f;
+        return Math.max(0.05f, Math.min(0.84f, ratio));
+    }
+
+    public static String normalizeDesktopLyricStyle(String style) {
+        return "capsule".equalsIgnoreCase(style) ? "capsule" : "stroke";
     }
 }

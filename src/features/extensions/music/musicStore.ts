@@ -1,6 +1,7 @@
 import { createStore } from '../../../shared/store/createStore';
 import { registerBackupSlice } from '../../../shared/storage/registry';
 import type {
+  DesktopLyricConfig,
   LoopMode,
   MusicQuality,
   MusicSourceConfig,
@@ -10,21 +11,49 @@ import type {
 
 export const MUSIC_STORAGE_KEY = 'somnacare_music_state_v1';
 
+export const DEFAULT_DESKTOP_LYRIC_CONFIG: DesktopLyricConfig = {
+  enabled: false,
+  locked: false,
+  twoLines: true,
+  style: 'stroke',
+  fontSp: 17,
+};
+
 interface PersistedMusicData {
   sources: MusicSourceConfig[];
   activeSourceId: string | null;
   favorites: MusicTrack[];
   quality: MusicQuality;
   loopMode: LoopMode;
+  showTranslation?: boolean;
+  desktopLyric?: DesktopLyricConfig;
 }
 
-function loadPersisted(): PersistedMusicData {
-  const empty: PersistedMusicData = {
+export function sanitizeDesktopLyricConfig(raw: unknown): DesktopLyricConfig {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_DESKTOP_LYRIC_CONFIG };
+  const o = raw as Partial<DesktopLyricConfig>;
+  const fontSp =
+    typeof o.fontSp === 'number' && Number.isFinite(o.fontSp)
+      ? Math.max(14, Math.min(22, Math.round(o.fontSp)))
+      : DEFAULT_DESKTOP_LYRIC_CONFIG.fontSp;
+  return {
+    enabled: Boolean(o.enabled),
+    locked: Boolean(o.locked),
+    twoLines: o.twoLines === undefined ? true : Boolean(o.twoLines),
+    style: o.style === 'capsule' ? 'capsule' : 'stroke',
+    fontSp,
+  };
+}
+
+function loadPersisted(): Required<PersistedMusicData> {
+  const empty: Required<PersistedMusicData> = {
     sources: [],
     activeSourceId: null,
     favorites: [],
     quality: '320k',
     loopMode: 'list',
+    showTranslation: true,
+    desktopLyric: { ...DEFAULT_DESKTOP_LYRIC_CONFIG },
   };
   try {
     if (typeof localStorage === 'undefined') return empty;
@@ -45,7 +74,9 @@ function loadPersisted(): PersistedMusicData {
       parsed.loopMode === 'list' || parsed.loopMode === 'single' || parsed.loopMode === 'shuffle'
         ? parsed.loopMode
         : 'list';
-    return { sources, activeSourceId, favorites, quality, loopMode };
+    const showTranslation = parsed.showTranslation === undefined ? true : Boolean(parsed.showTranslation);
+    const desktopLyric = sanitizeDesktopLyricConfig(parsed.desktopLyric);
+    return { sources, activeSourceId, favorites, quality, loopMode, showTranslation, desktopLyric };
   } catch {
     return empty;
   }
@@ -82,6 +113,8 @@ function persistMusicState(state: MusicStoreState): void {
       favorites: state.favorites,
       quality: state.quality,
       loopMode: state.loopMode,
+      showTranslation: state.showTranslation,
+      desktopLyric: state.desktopLyric,
     };
     localStorage.setItem(MUSIC_STORAGE_KEY, JSON.stringify(payload));
   } catch {
@@ -106,10 +139,15 @@ const initialMusicState: MusicStoreState = {
   sleepTimerMinutes: null,
   lyrics: [],
   lyricsLoading: false,
+  lyricOffsetMs: 0,
+  showTranslation: persisted.showTranslation,
+  desktopLyric: persisted.desktopLyric,
   errorMessage: null,
   cachedMap: {},
   cachingIds: {},
   playerSheetOpen: false,
+  queueSheetOpen: false,
+  desktopLyricSheetOpen: false,
   miniDismissed: false,
 };
 
@@ -239,13 +277,76 @@ export function setPlayerSheetOpen(open: boolean): void {
   musicStore.setState({ playerSheetOpen: open });
 }
 
+export function setQueueSheetOpen(open: boolean): void {
+  musicStore.setState({ queueSheetOpen: open });
+}
+
+export function setDesktopLyricSheetOpen(open: boolean): void {
+  musicStore.setState({ desktopLyricSheetOpen: open });
+}
+
+/** 插队到「下一首播放」：插在当前播放曲目紧邻之后（去重） */
+export function enqueuePlayNext(track: MusicTrack): void {
+  musicStore.setState((prev) => {
+    if (prev.currentTrack && prev.currentTrack.id === track.id) return prev;
+    const cleaned = prev.queue.filter((t) => t.id !== track.id);
+    if (!prev.currentTrack) {
+      return { ...prev, queue: [track, ...cleaned] };
+    }
+    const curIdx = cleaned.findIndex((t) => t.id === prev.currentTrack?.id);
+    if (curIdx < 0) {
+      return { ...prev, queue: [prev.currentTrack, track, ...cleaned] };
+    }
+    const nextQueue = [...cleaned.slice(0, curIdx + 1), track, ...cleaned.slice(curIdx + 1)];
+    return { ...prev, queue: nextQueue };
+  });
+}
+
+/** 从待播队列移除单首曲目 */
+export function removeFromQueue(trackId: string): void {
+  musicStore.setState((prev) => ({
+    ...prev,
+    queue: prev.queue.filter((t) => t.id !== trackId),
+  }));
+}
+
+/** 清空待播队列（若当前有正在播放曲目则仅保留当前曲目） */
+export function clearUpcomingQueue(): void {
+  musicStore.setState((prev) => ({
+    ...prev,
+    queue: prev.currentTrack ? [prev.currentTrack] : [],
+  }));
+}
+
+export function setLyricOffsetMs(offsetMs: number): void {
+  const clamped = Math.max(-10000, Math.min(10000, Math.round(offsetMs)));
+  musicStore.setState({ lyricOffsetMs: clamped });
+}
+
+export function setShowTranslation(show: boolean): void {
+  musicStore.setState((prev) => {
+    const next: MusicStoreState = { ...prev, showTranslation: show };
+    persistMusicState(next);
+    return next;
+  });
+}
+
+export function patchDesktopLyric(patch: Partial<DesktopLyricConfig>): void {
+  musicStore.setState((prev) => {
+    const merged = sanitizeDesktopLyricConfig({ ...prev.desktopLyric, ...patch });
+    const next: MusicStoreState = { ...prev, desktopLyric: merged };
+    persistMusicState(next);
+    return next;
+  });
+}
+
 // 注册到全量 JSON 备份切片：导出收藏列表与音源配置（剔除私服密码与鉴权头，安全红线与 AI Key 一致！）
 registerBackupSlice({
   id: 'music_extension',
   storageKeys: [MUSIC_STORAGE_KEY],
   exportSlice: () => {
     const st = musicStore.getState();
-    if (st.sources.length === 0 && st.favorites.length === 0) return undefined;
+    if (st.sources.length === 0 && st.favorites.length === 0 && !st.desktopLyric.enabled) return undefined;
     const safeSources = st.sources.map((s) => {
       const copy: MusicSourceConfig = { ...s };
       delete copy.password;
@@ -258,6 +359,8 @@ registerBackupSlice({
       favorites: st.favorites.map(sanitizeTrackForBackup),
       quality: st.quality,
       loopMode: st.loopMode,
+      showTranslation: st.showTranslation,
+      desktopLyric: st.desktopLyric,
     };
   },
   importSlice: (raw) => {
@@ -296,6 +399,12 @@ registerBackupSlice({
         obj.loopMode === 'list' || obj.loopMode === 'single' || obj.loopMode === 'shuffle'
           ? obj.loopMode
           : current.loopMode,
+      showTranslation:
+        obj.showTranslation === undefined ? current.showTranslation : Boolean(obj.showTranslation),
+      desktopLyric:
+        obj.desktopLyric !== undefined
+          ? sanitizeDesktopLyricConfig(obj.desktopLyric)
+          : current.desktopLyric,
     };
     musicStore.setState(next);
     persistMusicState(next);

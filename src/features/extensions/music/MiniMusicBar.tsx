@@ -5,9 +5,15 @@ import { useUIStore } from '../../../shared/store/uiStore';
 import { tapTick } from '../../../shared/utils/haptics';
 import { setPlayerSheetOpen, useMusicStore } from './musicStore';
 
-// 仅在展开播放抽屉时按需加载（保持主包极轻，零首屏负担）
+// 仅在展开对应抽屉时按需加载（保持主包极轻，零首屏负担）
 const MusicPlayerSheet = lazy(() =>
   import('./MusicPlayerSheet').then((m) => ({ default: m.MusicPlayerSheet })),
+);
+const MusicQueueSheet = lazy(() =>
+  import('./MusicQueueSheet').then((m) => ({ default: m.MusicQueueSheet })),
+);
+const DesktopLyricConfigSheet = lazy(() =>
+  import('./DesktopLyricConfigSheet').then((m) => ({ default: m.DesktopLyricConfigSheet })),
 );
 
 const loadController = () => import('./musicController');
@@ -21,7 +27,8 @@ export interface MiniMusicBarProps {
  * 全局 Mini 音乐播放胶囊条：
  * - 仅在加载了曲目且未手动关闭时展示，不打扰未使用音乐功能的用户；
  * - 主 Tab 界面浮于底栏 Dock 上方；二级子页（含自由音乐页）时贴底安全区轻盈停靠；
- * - 零 backdrop-filter，严格无嵌套交互元素，动态导入控制引擎以守住主包体预算。
+ * - 播放时左封面浮现三柱纯 GPU 声波律动；零 backdrop-filter，严格无嵌套交互元素；
+ * - 动态按需挂载播放面板、待播队列与桌面歌词配置抽屉，守住主包体预算。
  */
 export const MiniMusicBar: React.FC<MiniMusicBarProps> = React.memo(function MiniMusicBar({
   theme,
@@ -33,19 +40,25 @@ export const MiniMusicBar: React.FC<MiniMusicBarProps> = React.memo(function Min
   const durationMs = useMusicStore((s) => s.durationMs);
   const miniDismissed = useMusicStore((s) => s.miniDismissed);
   const playerSheetOpen = useMusicStore((s) => s.playerSheetOpen);
+  const queueSheetOpen = useMusicStore((s) => s.queueSheetOpen);
+  const desktopLyricSheetOpen = useMusicStore((s) => s.desktopLyricSheetOpen);
   const hasSubpage = useUIStore((s) => s.subpageStack.length > 0);
 
-  if (!currentTrack) return null;
+  if (!currentTrack && !playerSheetOpen && !queueSheetOpen && !desktopLyricSheetOpen) {
+    return null;
+  }
 
   const isPlaying = status === 'playing';
   const isLoading = status === 'loading';
-  const effectiveDuration = Math.max(durationMs, (currentTrack.durationSec ?? 0) * 1000, 1);
+  const effectiveDuration = currentTrack
+    ? Math.max(durationMs, (currentTrack.durationSec ?? 0) * 1000, 1)
+    : 1;
   const progressPct = Math.max(0, Math.min(100, (positionMs / effectiveDuration) * 100));
-  const showBar = !miniDismissed && !hidden;
+  const showBar = Boolean(currentTrack) && !miniDismissed && !hidden;
 
   return (
     <>
-      {showBar && (
+      {showBar && currentTrack && (
         <div
           role="region"
           aria-label="迷你音乐播放条"
@@ -73,7 +86,7 @@ export const MiniMusicBar: React.FC<MiniMusicBarProps> = React.memo(function Min
               className="flex items-center gap-2.5 min-w-0 flex-1 text-left py-0.5 cursor-pointer focus:outline-none"
             >
               <div
-                className={`w-8 h-8 rounded-xl border ${theme.cardBorder} flex items-center justify-center shrink-0 overflow-hidden`}
+                className={`relative w-8 h-8 rounded-xl border ${theme.cardBorder} flex items-center justify-center shrink-0 overflow-hidden`}
                 style={{
                   backgroundImage: `radial-gradient(circle at 35% 30%, ${theme.accentHex}38, rgba(15,23,42,0.85))`,
                 }}
@@ -86,6 +99,26 @@ export const MiniMusicBar: React.FC<MiniMusicBarProps> = React.memo(function Min
                   />
                 ) : (
                   <Music2 className={`w-4 h-4 ${theme.accentText}`} />
+                )}
+                {isPlaying && (
+                  <span
+                    aria-hidden="true"
+                    data-testid="mini-music-eq"
+                    className="absolute inset-0 bg-[#050812]/52 flex items-end justify-center gap-[2px] pb-1.5"
+                  >
+                    <span
+                      className="w-[2.5px] h-2.5 rounded-full origin-bottom animate-music-eq-1"
+                      style={{ backgroundColor: theme.accentHex }}
+                    />
+                    <span
+                      className="w-[2.5px] h-3.5 rounded-full origin-bottom animate-music-eq-2"
+                      style={{ backgroundColor: theme.accentHex }}
+                    />
+                    <span
+                      className="w-[2.5px] h-2 rounded-full origin-bottom animate-music-eq-3"
+                      style={{ backgroundColor: theme.accentHex }}
+                    />
+                  </span>
                 )}
               </div>
               <div className="min-w-0 flex-1">
@@ -160,9 +193,21 @@ export const MiniMusicBar: React.FC<MiniMusicBarProps> = React.memo(function Min
         </div>
       )}
 
-      {playerSheetOpen && (
+      {playerSheetOpen && currentTrack && (
         <Suspense fallback={null}>
           <MusicPlayerSheet theme={theme} />
+        </Suspense>
+      )}
+
+      {queueSheetOpen && (
+        <Suspense fallback={null}>
+          <MusicQueueSheet theme={theme} />
+        </Suspense>
+      )}
+
+      {desktopLyricSheetOpen && (
+        <Suspense fallback={null}>
+          <DesktopLyricConfigSheet theme={theme} />
         </Suspense>
       )}
     </>

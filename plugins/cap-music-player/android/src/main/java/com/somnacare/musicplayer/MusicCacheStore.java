@@ -2,22 +2,26 @@ package com.somnacare.musicplayer;
 
 import android.content.Context;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 /**
- * 收藏音乐离线本地缓存存储（应用私有 files/music_cache 目录，原子 .part 落盘）。
+ * 收藏音乐离线本地缓存存储（应用私有 files/music_cache 目录，音频与 LRC 歌词原子落盘）。
  */
 public final class MusicCacheStore {
     private static final String CACHE_DIR_NAME = "music_cache";
     private static final long MAX_TRACK_BYTES = 80L * 1024L * 1024L; // 单首上限 80 MB
+    private static final int MAX_LYRIC_BYTES = 256 * 1024; // 单首歌词 256 KB 上限
     private static final int MAX_REDIRECTS = 5;
 
     public static final class CachedItem {
@@ -33,12 +37,18 @@ public final class MusicCacheStore {
     }
 
     private final File cacheDir;
+    private final File lyricsDir;
 
     public MusicCacheStore(Context context) {
         this.cacheDir = new File(context.getFilesDir(), CACHE_DIR_NAME);
         if (!this.cacheDir.exists()) {
             //noinspection ResultOfMethodCallIgnored
             this.cacheDir.mkdirs();
+        }
+        this.lyricsDir = new File(this.cacheDir, "lyrics");
+        if (!this.lyricsDir.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            this.lyricsDir.mkdirs();
         }
     }
 
@@ -143,15 +153,65 @@ public final class MusicCacheStore {
     public boolean remove(String trackId) {
         String key = MusicPlayerLogic.sanitizeCacheKey(trackId);
         File[] files = cacheDir.listFiles();
-        if (files == null) return false;
         boolean removed = false;
         String prefix = key + ".";
-        for (File f : files) {
-            if (f.isFile() && f.getName().startsWith(prefix)) {
-                if (f.delete()) removed = true;
+        if (files != null) {
+            for (File f : files) {
+                if (f.isFile() && f.getName().startsWith(prefix)) {
+                    if (f.delete()) removed = true;
+                }
             }
         }
+        File lrcFile = new File(lyricsDir, key + ".lrc.json");
+        if (lrcFile.isFile()) {
+            //noinspection ResultOfMethodCallIgnored
+            lrcFile.delete();
+        }
         return removed;
+    }
+
+    /** 原子落盘离线歌词包（JSON 格式存储主歌词与译文，真断网播缓存曲目 0ms 读回） */
+    public boolean saveCachedLyric(String trackId, String payload) {
+        if (payload == null || payload.trim().isEmpty()) return false;
+        byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > MAX_LYRIC_BYTES) return false;
+        String key = MusicPlayerLogic.sanitizeCacheKey(trackId);
+        File target = new File(lyricsDir, key + ".lrc.json");
+        File part = new File(lyricsDir, key + ".lrc.json.part");
+        try {
+            try (FileOutputStream fos = new FileOutputStream(part)) {
+                fos.write(bytes);
+                fos.flush();
+            }
+            if (target.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                target.delete();
+            }
+            return part.renameTo(target);
+        } catch (IOException e) {
+            if (part.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                part.delete();
+            }
+            return false;
+        }
+    }
+
+    /** 读取本地离线缓存歌词（不存在时返回 null） */
+    public String readCachedLyric(String trackId) {
+        String key = MusicPlayerLogic.sanitizeCacheKey(trackId);
+        File target = new File(lyricsDir, key + ".lrc.json");
+        if (!target.isFile() || target.length() <= 0 || target.length() > MAX_LYRIC_BYTES) return null;
+        try (FileInputStream fis = new FileInputStream(target); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = fis.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+            return out.toString(StandardCharsets.UTF_8.name());
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     public List<CachedItem> listAll() {
@@ -170,11 +230,21 @@ public final class MusicCacheStore {
 
     public void clearAll() {
         File[] files = cacheDir.listFiles();
-        if (files == null) return;
-        for (File f : files) {
-            if (f.isFile()) {
-                //noinspection ResultOfMethodCallIgnored
-                f.delete();
+        if (files != null) {
+            for (File f : files) {
+                if (f.isFile()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
+            }
+        }
+        File[] lrcFiles = lyricsDir.listFiles();
+        if (lrcFiles != null) {
+            for (File f : lrcFiles) {
+                if (f.isFile()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
             }
         }
     }

@@ -46,17 +46,46 @@ export function parseLrc(raw: string): LyricLine[] {
   return plain;
 }
 
-/** 二分查找当前播放秒数对应的歌词行下标；纯文本歌词返回 -1 */
-export function findActiveLyricIndex(lines: LyricLine[], currentSec: number): number {
+/**
+ * 合并主歌词与双语翻译歌词（±0.35s 时间窗就近对齐；若译文与原文完全相同则自动跳过避免重复展示）。
+ */
+export function mergeBilingualLrc(mainRaw: string, transRaw?: string): LyricLine[] {
+  const mainLines = parseLrc(mainRaw);
+  if (!transRaw || !transRaw.trim() || mainLines.length === 0 || mainLines[0].timeSec < 0) {
+    return mainLines;
+  }
+  const transLines = parseLrc(transRaw).filter((l) => l.timeSec >= 0 && l.text.trim());
+  if (transLines.length === 0) return mainLines;
+
+  let tIdx = 0;
+  return mainLines.map((line) => {
+    while (tIdx + 1 < transLines.length && transLines[tIdx + 1].timeSec <= line.timeSec + 0.35) {
+      if (Math.abs(transLines[tIdx + 1].timeSec - line.timeSec) <= Math.abs(transLines[tIdx].timeSec - line.timeSec)) {
+        tIdx += 1;
+      } else {
+        break;
+      }
+    }
+    const cand = transLines[tIdx];
+    if (cand && Math.abs(cand.timeSec - line.timeSec) <= 0.35 && cand.text !== line.text) {
+      return { ...line, translation: cand.text };
+    }
+    return line;
+  });
+}
+
+/** 二分查找当前播放秒数（叠加偏移秒数 offsetSec）对应的歌词行下标；纯文本歌词返回 -1 */
+export function findActiveLyricIndex(lines: LyricLine[], currentSec: number, offsetSec = 0): number {
   if (lines.length === 0 || lines[0].timeSec < 0) return -1;
-  if (currentSec < lines[0].timeSec) return 0;
+  const effectiveSec = currentSec + offsetSec;
+  if (effectiveSec < lines[0].timeSec) return 0;
 
   let lo = 0;
   let hi = lines.length - 1;
   let ans = 0;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
-    if (lines[mid].timeSec <= currentSec) {
+    if (lines[mid].timeSec <= effectiveSec) {
       ans = mid;
       lo = mid + 1;
     } else {

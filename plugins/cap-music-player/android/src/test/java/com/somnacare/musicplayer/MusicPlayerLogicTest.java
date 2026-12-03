@@ -77,4 +77,46 @@ public class MusicPlayerLogicTest {
         assertEquals("https://music.example.com/", stripped.get("Referer"));
         assertEquals("Mozilla/5.0", stripped.get("User-Agent"));
     }
+
+    @Test
+    public void desktopLyricLookupRespectsOffsetAndBilingualDisplay() {
+        java.util.List<MusicPlayerLogic.LyricEntry> lines = java.util.Arrays.asList(
+                new MusicPlayerLogic.LyricEntry(2_000L, "Hello moon", "你好月亮"),
+                new MusicPlayerLogic.LyricEntry(8_000L, "Sleep tight", "")
+        );
+        // 常规位置查找
+        assertEquals(0, MusicPlayerLogic.findLyricIndexAtMs(lines, 3_000L, 0L));
+        assertEquals(1, MusicPlayerLogic.findLyricIndexAtMs(lines, 8_200L, 0L));
+        // 正向 +1000ms 偏移提前命中下一行
+        assertEquals(1, MusicPlayerLogic.findLyricIndexAtMs(lines, 7_200L, 1_000L));
+        // 负向 -1000ms 偏移留在上一行
+        assertEquals(0, MusicPlayerLogic.findLyricIndexAtMs(lines, 8_200L, -1_000L));
+
+        // 双行开启译文：副行优先展示译文
+        MusicPlayerLogic.DesktopLyricDisplay d1 = MusicPlayerLogic.buildDesktopLyricDisplay(
+                lines, 3_000L, 0L, true, true, "Title", "Artist"
+        );
+        assertEquals("Hello moon", d1.primary);
+        assertEquals("你好月亮", d1.secondary);
+
+        // 关闭译文：副行平滑预告下一句
+        MusicPlayerLogic.DesktopLyricDisplay d2 = MusicPlayerLogic.buildDesktopLyricDisplay(
+                lines, 3_000L, 0L, true, false, "Title", "Artist"
+        );
+        assertEquals("Hello moon", d2.primary);
+        assertEquals("Sleep tight", d2.secondary);
+
+        // 单行模式副行为空
+        MusicPlayerLogic.DesktopLyricDisplay d3 = MusicPlayerLogic.buildDesktopLyricDisplay(
+                lines, 3_000L, 0L, false, true, "Title", "Artist"
+        );
+        assertEquals("Hello moon", d3.primary);
+        assertEquals("", d3.secondary);
+
+        // 字号与位置钳制
+        assertEquals(14, MusicPlayerLogic.clampDesktopLyricFontSp(9));
+        assertEquals(22, MusicPlayerLogic.clampDesktopLyricFontSp(36));
+        assertEquals("capsule", MusicPlayerLogic.normalizeDesktopLyricStyle("CAPSULE"));
+        assertEquals("stroke", MusicPlayerLogic.normalizeDesktopLyricStyle("other"));
+    }
 }

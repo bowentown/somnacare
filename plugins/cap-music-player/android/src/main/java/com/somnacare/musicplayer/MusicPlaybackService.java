@@ -8,6 +8,8 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
@@ -22,12 +24,27 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
- * 原生 Android 息屏后台音乐播放前台服务（mediaPlayback + MediaSession 锁屏控制 + 进程级助眠渐弱定时）。
+ * 原生 Android 息屏后台音乐播放前台服务：
+ * - mediaPlayback 前台服务 + MediaSession 锁屏控播与专辑封面；
+ * - 进程级墙钟 8 秒渐弱助眠定时；
+ * - 组合 DesktopLyricOverlay 驱动原生悬浮桌面歌词（亮屏 250ms 滚词、息屏停刷省电、通知栏一键解锁）。
  */
 public final class MusicPlaybackService extends Service {
     public static final String ACTION_PLAY = "com.somnacare.musicplayer.PLAY";
@@ -40,13 +57,20 @@ public final class MusicPlaybackService extends Service {
     public static final String ACTION_SEEK = "com.somnacare.musicplayer.SEEK";
     public static final String ACTION_SET_VOLUME = "com.somnacare.musicplayer.SET_VOLUME";
     public static final String ACTION_SET_TIMER = "com.somnacare.musicplayer.SET_TIMER";
+    public static final String ACTION_SET_LYRICS = "com.somnacare.musicplayer.SET_LYRICS";
+    public static final String ACTION_SET_LYRIC_OFFSET = "com.somnacare.musicplayer.SET_LYRIC_OFFSET";
+    public static final String ACTION_SET_DESKTOP_LYRIC_CONFIG = "com.somnacare.musicplayer.SET_DESKTOP_LYRIC_CONFIG";
+    public static final String ACTION_TOGGLE_LYRIC_LOCK = "com.somnacare.musicplayer.TOGGLE_LYRIC_LOCK";
+    public static final String ACTION_APP_VISIBILITY = "com.somnacare.musicplayer.APP_VISIBILITY";
 
     private static final String CHANNEL_ID = "somnacare_music_playback";
     private static final int NOTIF_ID = 41088;
+    private static final int MAX_COVER_BYTES = 1024 * 1024; // 封面图片 1 MB 上限
 
     public interface Callback {
         void onStateChanged(String status, String trackId, int posMs, int durMs, long timerEndAt, String error);
         void onRemoteAction(String action);
+        void onDesktopLyricChanged(boolean enabled, boolean locked, boolean twoLines, String style, int fontSp, boolean showTrans);
     }
 
     private static volatile Callback sCallback;
@@ -61,14 +85,20 @@ public final class MusicPlaybackService extends Service {
     }
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService artPool = Executors.newSingleThreadExecutor();
     private MediaPlayer player;
     private MediaSession mediaSession;
     private AudioManager audioManager;
     private AudioFocusRequest focusRequest;
+    private PowerManager powerManager;
+    private DesktopLyricOverlay desktopLyric;
 
     private String currentTrackId = "";
     private String currentTitle = "极光睡眠 · 自由音乐";
     private String currentArtist = "";
+    private String currentCoverUrl = "";
+    private Bitmap currentAlbumArt = null;
+    private long coverLoadSeq = 0L;
     private String status = "idle"; // idle | loading | playing | paused | error
     private int durationMs = 0;
     private float baseVolume = 0.85f;
@@ -76,6 +106,7 @@ public final class MusicPlaybackService extends Service {
     private boolean isForeground = false;
     private long activePlaySeq = 0L;
     private boolean desiredPlaying = false;
+    private int tickCounter = 0;
 
     private final Runnable ticker = new Runnable() {
         @Override
@@ -92,9 +123,19 @@ public final class MusicPlaybackService extends Service {
                     float fade = MusicPlayerLogic.computeFadeFactor(rem);
                     applyPlayerVolume(baseVolume * fade);
                 }
-                emitState(null);
-                updateMediaSessionState();
-                handler.postDelayed(this, 500);
+                int posMs = getCurrentPositionMs();
+                boolean interactive = powerManager == null || powerManager.isInteractive();
+                boolean lyricActive = desktopLyric != null && desktopLyric.isAttached() && interactive;
+                if (lyricActive) {
+                    desktopLyric.updatePosition(posMs);
+                }
+                tickCounter++;
+                // 桌面歌词 250ms 细腻刷新，通知与 JS 进度每 500ms 同步一次
+                if (!lyricActive || (tickCounter % 2 == 0)) {
+                    emitState(null);
+                    updateMediaSessionState();
+                }
+                handler.postDelayed(this, lyricActive ? 250L : 500L);
             }
         }
     };
@@ -107,7 +148,7 @@ public final class MusicPlaybackService extends Service {
         } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
             applyPlayerVolume(baseVolume * 0.25f);
         } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
-            applyPlayerVolume(baseVolume);
+            if (desiredPlaying) applyPlayerVolume(baseVolume);
         }
     };
 
@@ -116,6 +157,27 @@ public final class MusicPlaybackService extends Service {
         super.onCreate();
         sInstance = this;
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        powerManager = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        desktopLyric = new DesktopLyricOverlay(this, new DesktopLyricOverlay.Listener() {
+            @Override
+            public void onControlAction(String action) {
+                if ("toggle".equals(action)) {
+                    if ("playing".equals(status) || ("loading".equals(status) && desiredPlaying)) pauseInternal();
+                    else resumeInternal();
+                } else if ("next".equals(action) || "prev".equals(action)) {
+                    emitAction(action);
+                }
+            }
+
+            @Override
+            public void onConfigChanged(boolean enabled, boolean locked, boolean twoLines, String style, int fontSp, boolean showTrans) {
+                if (isForeground) promoteForeground();
+                Callback cb = sCallback;
+                if (cb != null) {
+                    cb.onDesktopLyricChanged(enabled, locked, twoLines, style, fontSp, showTrans);
+                }
+            }
+        });
         ensureChannel();
         initMediaSession();
     }
@@ -123,6 +185,11 @@ public final class MusicPlaybackService extends Service {
     @Override
     public void onDestroy() {
         handler.removeCallbacks(ticker);
+        artPool.shutdownNow();
+        if (desktopLyric != null) {
+            desktopLyric.destroy();
+            desktopLyric = null;
+        }
         releasePlayer();
         abandonFocus();
         if (mediaSession != null) {
@@ -156,10 +223,11 @@ public final class MusicPlaybackService extends Service {
                 String title = intent.getStringExtra("title");
                 String artist = intent.getStringExtra("artist");
                 String url = intent.getStringExtra("url");
+                String coverUrl = intent.getStringExtra("coverUrl");
                 String cachedPath = intent.getStringExtra("cachedPath");
                 @SuppressWarnings("unchecked")
                 HashMap<String, String> headers = (HashMap<String, String>) intent.getSerializableExtra("headers");
-                startPlayback(trackId, title, artist, url, cachedPath, headers);
+                startPlayback(trackId, title, artist, url, coverUrl, cachedPath, headers);
                 break;
             }
             case ACTION_TOGGLE:
@@ -186,6 +254,54 @@ public final class MusicPlaybackService extends Service {
                 emitState(null);
                 break;
             }
+            case ACTION_SET_LYRICS: {
+                String trackId = intent.getStringExtra("trackId");
+                String lyricsJson = intent.getStringExtra("lyricsJson");
+                long offsetMs = intent.getLongExtra("offsetMs", 0L);
+                if (desktopLyric != null && (trackId == null || trackId.isEmpty() || trackId.equals(currentTrackId))) {
+                    desktopLyric.setLyrics(parseLyricsJson(lyricsJson), offsetMs);
+                    desktopLyric.updatePosition(getCurrentPositionMs());
+                }
+                break;
+            }
+            case ACTION_SET_LYRIC_OFFSET: {
+                long offsetMs = intent.getLongExtra("offsetMs", 0L);
+                if (desktopLyric != null) {
+                    desktopLyric.setLyricOffsetMs(offsetMs);
+                    desktopLyric.updatePosition(getCurrentPositionMs());
+                }
+                break;
+            }
+            case ACTION_SET_DESKTOP_LYRIC_CONFIG: {
+                if (desktopLyric != null) {
+                    Boolean en = intent.hasExtra("enabled") ? intent.getBooleanExtra("enabled", false) : null;
+                    Boolean lk = intent.hasExtra("locked") ? intent.getBooleanExtra("locked", false) : null;
+                    Boolean tl = intent.hasExtra("twoLines") ? intent.getBooleanExtra("twoLines", true) : null;
+                    String st = intent.getStringExtra("style");
+                    Integer fs = intent.hasExtra("fontSp") ? intent.getIntExtra("fontSp", 17) : null;
+                    Boolean tr = intent.hasExtra("showTranslation") ? intent.getBooleanExtra("showTranslation", true) : null;
+                    String ac = intent.getStringExtra("accentHex");
+                    desktopLyric.updateConfig(en, lk, tl, st, fs, tr, ac);
+                    desktopLyric.updatePosition(getCurrentPositionMs());
+                }
+                break;
+            }
+            case ACTION_TOGGLE_LYRIC_LOCK: {
+                if (desktopLyric != null) {
+                    desktopLyric.toggleLocked();
+                }
+                break;
+            }
+            case ACTION_APP_VISIBILITY: {
+                boolean visible = intent.getBooleanExtra("appVisible", true);
+                if (desktopLyric != null) {
+                    desktopLyric.setAppInForeground(visible);
+                    if (!visible && "playing".equals(status)) {
+                        desktopLyric.updatePosition(getCurrentPositionMs());
+                    }
+                }
+                break;
+            }
             case ACTION_NEXT:
                 emitAction("next");
                 break;
@@ -209,42 +325,48 @@ public final class MusicPlaybackService extends Service {
         }
     }
 
-    public int getDurationMs() {
-        return durationMs;
-    }
-
-    public String getStatus() {
-        return status;
-    }
-
-    public String getCurrentTrackId() {
-        return currentTrackId;
-    }
-
-    public long getSleepTimerEndAt() {
-        return sleepTimerEndAt;
-    }
+    public int getDurationMs() { return durationMs; }
+    public String getStatus() { return status; }
+    public String getCurrentTrackId() { return currentTrackId; }
+    public long getSleepTimerEndAt() { return sleepTimerEndAt; }
+    public DesktopLyricOverlay getDesktopLyric() { return desktopLyric; }
 
     private void startPlayback(
             String trackId,
             String title,
             String artist,
             String rawUrl,
+            String coverUrl,
             String cachedPath,
             Map<String, String> rawHeaders
     ) {
         handler.removeCallbacks(ticker);
         releasePlayer();
 
-        currentTrackId = trackId != null ? trackId : "";
+        String nextTrackId = trackId != null ? trackId : "";
+        boolean trackChanged = !nextTrackId.equals(currentTrackId);
+        currentTrackId = nextTrackId;
         currentTitle = (title != null && !title.isEmpty()) ? title : "自由音乐";
         currentArtist = artist != null ? artist : "";
         durationMs = 0;
         desiredPlaying = true;
         status = "loading";
+
+        if (trackChanged) {
+            currentAlbumArt = null;
+            currentCoverUrl = "";
+            if (desktopLyric != null) {
+                desktopLyric.setLyrics(Collections.emptyList(), 0L);
+            }
+        }
+        if (desktopLyric != null) {
+            desktopLyric.setPlayingState(false, currentTitle, currentArtist);
+        }
+
         updateMetadata();
         promoteForeground();
         emitState(null);
+        loadAlbumArtAsync(coverUrl);
 
         if (!requestFocus()) {
             desiredPlaying = false;
@@ -282,9 +404,9 @@ public final class MusicPlaybackService extends Service {
                 if (player != prepared) return;
                 durationMs = Math.max(0, prepared.getDuration());
                 applyPlayerVolume(baseVolume);
-                // 准备期间若用户已暂停、失去焦点或触发白噪音互斥，严格遵守期望态不自动起播
                 if (!desiredPlaying) {
                     status = "paused";
+                    if (desktopLyric != null) desktopLyric.setPlayingState(false, currentTitle, currentArtist);
                     updateMetadata();
                     updateMediaSessionState();
                     promoteForeground();
@@ -293,18 +415,23 @@ public final class MusicPlaybackService extends Service {
                 }
                 prepared.start();
                 status = "playing";
+                if (desktopLyric != null) {
+                    desktopLyric.setPlayingState(true, currentTitle, currentArtist);
+                    desktopLyric.updatePosition(getCurrentPositionMs());
+                }
                 updateMetadata();
                 updateMediaSessionState();
                 promoteForeground();
                 emitState(null);
                 handler.removeCallbacks(ticker);
-                handler.postDelayed(ticker, 500);
+                handler.postDelayed(ticker, 250L);
             });
 
             mp.setOnCompletionListener(completed -> {
                 if (player != completed) return;
                 handler.removeCallbacks(ticker);
                 status = "paused";
+                if (desktopLyric != null) desktopLyric.setPlayingState(false, currentTitle, currentArtist);
                 updateMediaSessionState();
                 emitState(null);
                 emitAction("ended");
@@ -314,6 +441,7 @@ public final class MusicPlaybackService extends Service {
                 if (player != ep) return true;
                 handler.removeCallbacks(ticker);
                 status = "error";
+                if (desktopLyric != null) desktopLyric.setPlayingState(false, currentTitle, currentArtist);
                 updateMediaSessionState();
                 emitState("音频流解码或加载失败 (" + what + "/" + extra + ")");
                 return true;
@@ -328,6 +456,98 @@ public final class MusicPlaybackService extends Service {
         }
     }
 
+    private void loadAlbumArtAsync(String rawCoverUrl) {
+        String safeUrl = MusicPlayerLogic.normalizeHttpsUrl(rawCoverUrl);
+        if (safeUrl == null || safeUrl.equals(currentCoverUrl)) return;
+        currentCoverUrl = safeUrl;
+        final long seq = ++coverLoadSeq;
+        artPool.execute(() -> {
+            Bitmap bmp = fetchSafeAlbumArt(safeUrl);
+            if (bmp == null) return;
+            handler.post(() -> {
+                if (seq != coverLoadSeq) return;
+                currentAlbumArt = bmp;
+                updateMetadata();
+                if (isForeground) promoteForeground();
+            });
+        });
+    }
+
+    private Bitmap fetchSafeAlbumArt(String startUrl) {
+        String url = startUrl;
+        for (int hop = 0; hop <= 3; hop++) {
+            HttpURLConnection conn = null;
+            try {
+                URL u = new URL(url);
+                conn = (HttpURLConnection) u.openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(6000);
+                conn.setReadTimeout(8000);
+                conn.setRequestProperty(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                );
+                int code = conn.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    if (loc == null || loc.isEmpty()) return null;
+                    String next = MusicPlayerLogic.normalizeHttpsUrl(new URL(u, loc).toString());
+                    if (next == null) return null;
+                    url = next;
+                    continue;
+                }
+                if (code < 200 || code >= 300) return null;
+                byte[] bytes;
+                try (InputStream is = conn.getInputStream(); ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+                    byte[] buf = new byte[8192];
+                    int total = 0;
+                    int n;
+                    while ((n = is.read(buf)) != -1) {
+                        total += n;
+                        if (total > MAX_COVER_BYTES) return null;
+                        bos.write(buf, 0, n);
+                    }
+                    bytes = bos.toByteArray();
+                }
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+                int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
+                int sample = 1;
+                while (maxDim / sample > 256) sample *= 2;
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inSampleSize = sample;
+                return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+            } catch (Exception ignored) {
+                return null;
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+        return null;
+    }
+
+    private List<MusicPlayerLogic.LyricEntry> parseLyricsJson(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return Collections.emptyList();
+        try {
+            JSONArray arr = new JSONArray(raw);
+            List<MusicPlayerLogic.LyricEntry> out = new ArrayList<>(arr.length());
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                long timeMs = o.optLong("t", -1L);
+                String text = o.optString("x", "");
+                String trans = o.optString("tr", "");
+                if (!text.isEmpty()) {
+                    out.add(new MusicPlayerLogic.LyricEntry(timeMs, text, trans));
+                }
+            }
+            return out;
+        } catch (Exception ignored) {
+            return Collections.emptyList();
+        }
+    }
+
     private void pauseInternal() {
         desiredPlaying = false;
         handler.removeCallbacks(ticker);
@@ -335,6 +555,9 @@ public final class MusicPlaybackService extends Service {
             try {
                 if (player.isPlaying()) player.pause();
             } catch (Exception ignored) {}
+        }
+        if (desktopLyric != null) {
+            desktopLyric.setPlayingState(false, currentTitle, currentArtist);
         }
         if ("playing".equals(status) || "loading".equals(status)) {
             status = "paused";
@@ -352,11 +575,15 @@ public final class MusicPlaybackService extends Service {
             applyPlayerVolume(baseVolume);
             player.start();
             status = "playing";
+            if (desktopLyric != null) {
+                desktopLyric.setPlayingState(true, currentTitle, currentArtist);
+                desktopLyric.updatePosition(getCurrentPositionMs());
+            }
             updateMediaSessionState();
             promoteForeground();
             emitState(null);
             handler.removeCallbacks(ticker);
-            handler.postDelayed(ticker, 500);
+            handler.postDelayed(ticker, 250L);
         } catch (Exception e) {
             desiredPlaying = false;
             status = "error";
@@ -369,6 +596,7 @@ public final class MusicPlaybackService extends Service {
         try {
             int clamped = Math.max(0, durationMs > 0 ? Math.min(durationMs, posMs) : posMs);
             player.seekTo(clamped);
+            if (desktopLyric != null) desktopLyric.updatePosition(clamped);
             updateMediaSessionState();
             emitState(null);
         } catch (Exception ignored) {}
@@ -379,6 +607,9 @@ public final class MusicPlaybackService extends Service {
         activePlaySeq++;
         handler.removeCallbacks(ticker);
         sleepTimerEndAt = 0L;
+        if (desktopLyric != null) {
+            desktopLyric.setPlayingState(false, currentTitle, currentArtist);
+        }
         releasePlayer();
         abandonFocus();
         status = "idle";
@@ -396,20 +627,19 @@ public final class MusicPlaybackService extends Service {
         if (player != null) {
             try {
                 player.reset();
-            } catch (Exception ignored) {}
-            try {
                 player.release();
             } catch (Exception ignored) {}
             player = null;
         }
     }
 
-    private void applyPlayerVolume(float vol) {
-        if (player == null) return;
-        float clamped = Math.max(0f, Math.min(1f, vol));
-        try {
-            player.setVolume(clamped, clamped);
-        } catch (Exception ignored) {}
+    private void applyPlayerVolume(float v) {
+        float clamped = Math.max(0f, Math.min(1f, v));
+        if (player != null) {
+            try {
+                player.setVolume(clamped, clamped);
+            } catch (Exception ignored) {}
+        }
     }
 
     private boolean requestFocus() {
@@ -446,18 +676,12 @@ public final class MusicPlaybackService extends Service {
     private void initMediaSession() {
         mediaSession = new MediaSession(this, "SomnaCareMusicSession");
         mediaSession.setCallback(new MediaSession.Callback() {
-            @Override
-            public void onPlay() { resumeInternal(); }
-            @Override
-            public void onPause() { pauseInternal(); }
-            @Override
-            public void onSkipToNext() { emitAction("next"); }
-            @Override
-            public void onSkipToPrevious() { emitAction("prev"); }
-            @Override
-            public void onSeekTo(long pos) { seekInternal((int) pos); }
-            @Override
-            public void onStop() { stopInternal(); }
+            @Override public void onPlay() { resumeInternal(); }
+            @Override public void onPause() { pauseInternal(); }
+            @Override public void onSkipToNext() { emitAction("next"); }
+            @Override public void onSkipToPrevious() { emitAction("prev"); }
+            @Override public void onSeekTo(long pos) { seekInternal((int) pos); }
+            @Override public void onStop() { stopInternal(); }
         });
         mediaSession.setActive(true);
     }
@@ -469,6 +693,9 @@ public final class MusicPlaybackService extends Service {
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, currentArtist);
         if (durationMs > 0) {
             b.putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs);
+        }
+        if (currentAlbumArt != null) {
+            b.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, currentAlbumArt);
         }
         mediaSession.setMetadata(b.build());
     }
@@ -505,7 +732,7 @@ public final class MusicPlaybackService extends Service {
                         "自由音乐后台播放",
                         NotificationManager.IMPORTANCE_LOW
                 );
-                ch.setDescription("息屏继续播放与锁屏切歌控制");
+                ch.setDescription("息屏继续播放、锁屏切歌与桌面歌词解锁");
                 ch.setShowBadge(false);
                 nm.createNotificationChannel(ch);
             }
@@ -524,7 +751,7 @@ public final class MusicPlaybackService extends Service {
     }
 
     private void promoteForeground() {
-        boolean playing = "playing".equals(status) || "loading".equals(status);
+        boolean playingNow = "playing".equals(status) || "loading".equals(status);
         int iconRes = getApplicationInfo().icon;
 
         Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
@@ -539,20 +766,30 @@ public final class MusicPlaybackService extends Service {
         nb.setSmallIcon(iconRes)
                 .setContentTitle(currentTitle)
                 .setContentText(currentArtist.isEmpty() ? "极光睡眠 · 自由音乐" : currentArtist)
-                .setOngoing(playing)
+                .setOngoing(playingNow)
                 .setOnlyAlertOnce(true)
                 .setVisibility(Notification.VISIBILITY_PUBLIC);
 
+        if (currentAlbumArt != null) nb.setLargeIcon(currentAlbumArt);
         if (contentPi != null) nb.setContentIntent(contentPi);
 
         nb.addAction(new Notification.Action.Builder(
                 android.R.drawable.ic_media_previous, "上一首", actionIntent(ACTION_PREV, 101)).build());
         nb.addAction(new Notification.Action.Builder(
-                playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
-                playing ? "暂停" : "播放",
+                playingNow ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
+                playingNow ? "暂停" : "播放",
                 actionIntent(ACTION_TOGGLE, 102)).build());
         nb.addAction(new Notification.Action.Builder(
                 android.R.drawable.ic_media_next, "下一首", actionIntent(ACTION_NEXT, 103)).build());
+
+        // 开启桌面歌词时在通知栏附带一键「解锁歌词 / 锁词」快捷入口
+        if (desktopLyric != null && desktopLyric.isEnabled()) {
+            String lockLabel = desktopLyric.isLocked() ? "解锁词" : "锁词";
+            nb.addAction(new Notification.Action.Builder(
+                    android.R.drawable.ic_lock_idle_lock,
+                    lockLabel,
+                    actionIntent(ACTION_TOGGLE_LYRIC_LOCK, 104)).build());
+        }
 
         if (mediaSession != null) {
             nb.setStyle(new Notification.MediaStyle()
@@ -583,6 +820,8 @@ public final class MusicPlaybackService extends Service {
 
     private void emitAction(String action) {
         Callback cb = sCallback;
-        if (cb != null) cb.onRemoteAction(action);
+        if (cb != null) {
+            cb.onRemoteAction(action);
+        }
     }
 }

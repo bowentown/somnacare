@@ -41,7 +41,10 @@ on(EVENT_NAMES.request, async ({ action, info }) => {
     return 'https://mock.music.example/' + info.musicInfo.id + '.wav';
   }
   if (action === 'lyric') {
-    return '[00:00.00]月光洒落在水宫台阶\\n[00:06.50]呼吸随潮汐缓缓沉降\\n[00:14.00]今夜好眠';
+    return {
+      lyric: '[00:00.00]月光洒落在水宫台阶\\n[00:06.50]呼吸随潮汐缓缓沉降\\n[00:14.00]今夜好眠',
+      tlyric: '[00:00.00]Moonlight rests upon the sanctuary steps\\n[00:06.50]Breath settles softly with the tide',
+    };
   }
   return null;
 });
@@ -92,21 +95,30 @@ test('自由音乐全链路：导入洛雪音源 → 搜索 → 收藏 → 播�
   // 导入成功后自动进入搜索栏并显示音源名称
   await expect(page.getByRole('button', { name: '极光测试音源' })).toBeVisible({ timeout: 8000 });
 
-  // 3. 搜索曲目并收藏第一首
+  // 3. 搜索曲目、收藏两首并在收藏页即时筛选
   await page.getByLabel('搜索歌曲或歌手').fill('月光');
   await page.getByRole('button', { name: '搜索', exact: true }).click();
   await expect(page.getByText('月光水宫')).toBeVisible({ timeout: 8000 });
   await expect(page.getByText('星尘摇篮曲')).toBeVisible();
 
   await page.getByRole('button', { name: '收藏「月光水宫」' }).click();
-  await page.getByRole('tab', { name: /收藏 \(1\)/ }).click();
+  await page.getByRole('button', { name: '收藏「星尘摇篮曲」' }).click();
+  await page.getByRole('tab', { name: /收藏 \(2\)/ }).click();
   await expect(page.getByText('月光水宫', { exact: true })).toBeVisible();
 
-  // 4. 点击播放 → 全局 Mini 胶囊条浮出
+  const favFilter = page.getByLabel('筛选收藏曲目');
+  await favFilter.fill('水宫');
+  await expect(page.getByText('月光水宫', { exact: true })).toBeVisible();
+  await expect(page.getByText('星尘摇篮曲', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: '清空收藏筛选' }).click();
+  await expect(page.getByText('星尘摇篮曲', { exact: true })).toBeVisible();
+
+  // 4. 点击播放 → 全局 Mini 胶囊条浮出，并将第二首插队到下一首播放
   await page.getByRole('button', { name: /月光水宫/ }).first().click();
   const miniBar = page.getByTestId('mini-music-bar');
   await expect(miniBar).toBeVisible({ timeout: 8000 });
   await expect(miniBar).toContainText('月光水宫');
+  await page.getByRole('button', { name: '下一首播放「星尘摇篮曲」' }).click();
 
   // 5. 返回并切至「趋势」主 Tab → Mini 胶囊条跨页常驻
   await page.getByRole('button', { name: '返回' }).click();
@@ -114,16 +126,40 @@ test('自由音乐全链路：导入洛雪音源 → 搜索 → 收藏 → 播�
   await page.getByRole('navigation', { name: '主标签栏' }).getByRole('button', { name: '趋势', exact: true }).click();
   await expect(miniBar).toBeVisible();
 
-  // 6. 展开底部播放面板 → 设定 30 分钟助眠淡出 + 查看滚动歌词
+  // 6. 展开极光黑胶播放面板 → 验证唱片舞台、定时淡出、待播队列抽屉
   await page.getByRole('button', { name: '展开播放器：月光水宫' }).click();
   await expect(page.getByRole('dialog', { name: '音乐播放控制面板' })).toBeVisible({ timeout: 5000 });
-  await page.getByRole('button', { name: '30分' }).click();
-  await expect(page.getByText(/剩余 \d{2}:\d{2}/)).toBeVisible();
+  await expect(page.getByTestId('aurora-vinyl-disc')).toBeVisible();
 
+  await page.getByRole('button', { name: '设置助眠定时淡出' }).click();
+  await page.getByRole('button', { name: '30分' }).click();
+  await expect(page.getByText(/剩余 \d{2}:\d{2}/).first()).toBeVisible();
+
+  // 打开待播队列面板核验曲目并关闭
+  await page.getByRole('button', { name: /打开待播队列/ }).click();
+  const queueDialog = page.getByRole('dialog', { name: '待播队列面板' });
+  await expect(queueDialog).toBeVisible({ timeout: 4000 });
+  await expect(queueDialog).toContainText('星尘摇篮曲');
+  await queueDialog.getByRole('button', { name: /关闭/ }).click();
+
+  // 7. 切到无框双语影院歌词 → 验证双语译文、±0.5s 偏移校准与桌面歌词配置抽屉
   await page.getByRole('tab', { name: '歌词' }).click();
   await expect(page.getByText('月光洒落在水宫台阶')).toBeVisible({ timeout: 5000 });
+  await expect(page.getByText('Moonlight rests upon the sanctuary steps')).toBeVisible();
 
-  // 7. 停止并关闭播放器 → Mini 胶囊完全隐藏
+  await page.getByRole('button', { name: '歌词延后 0.5 秒' }).click();
+  await expect(page.getByRole('button', { name: '重置歌词时间偏移' })).toContainText('+0.5s');
+
+  await page.getByRole('button', { name: '桌面歌词设置', exact: true }).click();
+  const dlDialog = page.getByRole('dialog', { name: '桌面歌词设置面板' });
+  await expect(dlDialog).toBeVisible({ timeout: 4000 });
+  await expect(dlDialog.getByTestId('desktop-lyric-preview')).toBeVisible();
+  await dlDialog.getByRole('switch', { name: '开启桌面悬浮歌词' }).click();
+  await dlDialog.getByRole('button', { name: /极光暗胶囊/ }).click();
+  await dlDialog.getByRole('button', { name: '单行极简' }).click();
+  await dlDialog.getByRole('button', { name: /关闭/ }).click();
+
+  // 8. 停止并关闭播放器 → Mini 胶囊完全隐藏
   await page.getByRole('button', { name: '停止并关闭播放器' }).click();
   await expect(miniBar).toHaveCount(0);
 

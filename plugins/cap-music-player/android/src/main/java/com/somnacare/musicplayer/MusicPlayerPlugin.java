@@ -2,7 +2,9 @@ package com.somnacare.musicplayer;
 
 import android.content.Context;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Build;
+import android.provider.Settings;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -21,9 +23,10 @@ import java.util.concurrent.Executors;
 
 /**
  * 极光睡眠「自由音乐」原生 Capacitor 插件：
- * - 无 CORS HTTPS 代理（服务自定义音源脚本 lx.request 与 Subsonic/HTTP 曲库）；
- * - 息屏后台播放前台服务与锁屏 MediaSession 切歌控制；
- * - 收藏音频本地私有目录原子缓存。
+ * - 无 CORS HTTPS 代理（服务自定义音源脚本 lx.request 与私有曲库）；
+ * - 息屏后台播放前台服务、锁屏 MediaSession 控播与专辑封面；
+ * - 原生悬浮桌面歌词（自动前后台显隐 + 锁定穿透 + 通知栏一键解锁）；
+ * - 离线音频与 LRC 歌词私有目录原子缓存。
  */
 @CapacitorPlugin(name = "MusicPlayer")
 public class MusicPlayerPlugin extends Plugin {
@@ -54,7 +57,31 @@ public class MusicPlayerPlugin extends Plugin {
                 payload.put("action", action);
                 notifyListeners("musicAction", payload);
             }
+
+            @Override
+            public void onDesktopLyricChanged(boolean enabled, boolean locked, boolean twoLines, String style, int fontSp, boolean showTrans) {
+                JSObject payload = new JSObject();
+                payload.put("enabled", enabled);
+                payload.put("locked", locked);
+                payload.put("twoLines", twoLines);
+                payload.put("style", style);
+                payload.put("fontSp", fontSp);
+                payload.put("showTranslation", showTrans);
+                notifyListeners("desktopLyricChanged", payload);
+            }
         });
+    }
+
+    @Override
+    protected void handleOnResume() {
+        super.handleOnResume();
+        notifyAppVisibility(true);
+    }
+
+    @Override
+    protected void handleOnPause() {
+        notifyAppVisibility(false);
+        super.handleOnPause();
     }
 
     @Override
@@ -63,6 +90,16 @@ public class MusicPlayerPlugin extends Plugin {
         httpPool.shutdownNow();
         cachePool.shutdownNow();
         super.handleOnDestroy();
+    }
+
+    private void notifyAppVisibility(boolean visible) {
+        if (MusicPlaybackService.getInstance() == null) return;
+        try {
+            Intent intent = new Intent(getContext(), MusicPlaybackService.class);
+            intent.setAction(MusicPlaybackService.ACTION_APP_VISIBILITY);
+            intent.putExtra("appVisible", visible);
+            getContext().startService(intent);
+        } catch (Exception ignored) { /* ignore */ }
     }
 
     private HashMap<String, String> extractHeaders(JSObject headersObj) {
@@ -84,6 +121,10 @@ public class MusicPlayerPlugin extends Plugin {
         } else {
             ctx.startService(intent);
         }
+    }
+
+    private boolean canDrawOverlays() {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(getContext());
     }
 
     @PluginMethod
@@ -119,6 +160,7 @@ public class MusicPlayerPlugin extends Plugin {
         String title = call.getString("title", "自由音乐");
         String artist = call.getString("artist", "");
         String url = call.getString("url", "");
+        String coverUrl = call.getString("coverUrl", "");
         Long playSeq = call.getLong("playSeq", 0L);
         HashMap<String, String> headers = extractHeaders(call.getObject("headers"));
 
@@ -129,6 +171,9 @@ public class MusicPlayerPlugin extends Plugin {
         intent.putExtra("title", title);
         intent.putExtra("artist", artist);
         intent.putExtra("url", url);
+        if (coverUrl != null && !coverUrl.isEmpty()) {
+            intent.putExtra("coverUrl", coverUrl);
+        }
         if (playSeq != null && playSeq > 0L) {
             intent.putExtra("playSeq", playSeq.longValue());
         }
@@ -199,6 +244,111 @@ public class MusicPlayerPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void setLyrics(PluginCall call) {
+        String trackId = call.getString("trackId", "");
+        String lyricsJson = call.getString("lyricsJson", "[]");
+        Long offsetMs = call.getLong("offsetMs", 0L);
+        if (MusicPlaybackService.getInstance() != null) {
+            Intent intent = new Intent(getContext(), MusicPlaybackService.class);
+            intent.setAction(MusicPlaybackService.ACTION_SET_LYRICS);
+            intent.putExtra("trackId", trackId);
+            intent.putExtra("lyricsJson", lyricsJson);
+            intent.putExtra("offsetMs", offsetMs != null ? offsetMs.longValue() : 0L);
+            sendServiceIntent(intent, false);
+        }
+        call.resolve(new JSObject().put("ok", true));
+    }
+
+    @PluginMethod
+    public void setLyricOffset(PluginCall call) {
+        Long offsetMs = call.getLong("offsetMs", 0L);
+        if (MusicPlaybackService.getInstance() != null) {
+            Intent intent = new Intent(getContext(), MusicPlaybackService.class);
+            intent.setAction(MusicPlaybackService.ACTION_SET_LYRIC_OFFSET);
+            intent.putExtra("offsetMs", offsetMs != null ? offsetMs.longValue() : 0L);
+            sendServiceIntent(intent, false);
+        }
+        call.resolve(new JSObject().put("ok", true));
+    }
+
+    @PluginMethod
+    public void setDesktopLyricConfig(PluginCall call) {
+        Boolean enabled = call.getBoolean("enabled");
+        if (Boolean.TRUE.equals(enabled) && !canDrawOverlays()) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("needPermission", true);
+            ret.put("hasPermission", false);
+            call.resolve(ret);
+            return;
+        }
+        Intent intent = new Intent(getContext(), MusicPlaybackService.class);
+        intent.setAction(MusicPlaybackService.ACTION_SET_DESKTOP_LYRIC_CONFIG);
+        if (enabled != null) intent.putExtra("enabled", enabled.booleanValue());
+        Boolean locked = call.getBoolean("locked");
+        if (locked != null) intent.putExtra("locked", locked.booleanValue());
+        Boolean twoLines = call.getBoolean("twoLines");
+        if (twoLines != null) intent.putExtra("twoLines", twoLines.booleanValue());
+        String style = call.getString("style");
+        if (style != null) intent.putExtra("style", style);
+        Integer fontSp = call.getInt("fontSp");
+        if (fontSp != null) intent.putExtra("fontSp", fontSp.intValue());
+        Boolean showTrans = call.getBoolean("showTranslation");
+        if (showTrans != null) intent.putExtra("showTranslation", showTrans.booleanValue());
+        String accentHex = call.getString("accentHex");
+        if (accentHex != null) intent.putExtra("accentHex", accentHex);
+
+        if (MusicPlaybackService.getInstance() != null) {
+            sendServiceIntent(intent, false);
+        } else {
+            // 服务尚未启动时直接持久化配置，起播后立即生效
+            DesktopLyricOverlay tmp = new DesktopLyricOverlay(getContext(), null);
+            tmp.updateConfig(enabled, locked, twoLines, style, fontSp, showTrans, accentHex);
+            tmp.destroy();
+        }
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        ret.put("hasPermission", canDrawOverlays());
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void getDesktopLyricStatus(PluginCall call) {
+        MusicPlaybackService svc = MusicPlaybackService.getInstance();
+        boolean temp = svc == null || svc.getDesktopLyric() == null;
+        DesktopLyricOverlay dl = !temp ? svc.getDesktopLyric() : new DesktopLyricOverlay(getContext(), null);
+        JSObject ret = new JSObject();
+        ret.put("hasPermission", canDrawOverlays());
+        ret.put("enabled", dl.isEnabled());
+        ret.put("locked", dl.isLocked());
+        ret.put("twoLines", dl.isTwoLines());
+        ret.put("style", dl.getStyle());
+        ret.put("fontSp", dl.getFontSp());
+        ret.put("showTranslation", dl.isShowTranslation());
+        if (temp) {
+            dl.destroy();
+        }
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void openOverlaySettings(PluginCall call) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Intent intent = new Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + getContext().getPackageName())
+                );
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(intent);
+            }
+            call.resolve(new JSObject().put("ok", true));
+        } catch (Exception e) {
+            call.resolve(new JSObject().put("ok", false));
+        }
+    }
+
+    @PluginMethod
     public void getStatus(PluginCall call) {
         MusicPlaybackService svc = MusicPlaybackService.getInstance();
         JSObject ret = new JSObject();
@@ -235,6 +385,27 @@ public class MusicPlayerPlugin extends Plugin {
             } catch (Exception e) {
                 call.reject(e.getMessage() != null ? e.getMessage() : "离线缓存失败");
             }
+        });
+    }
+
+    @PluginMethod
+    public void cacheLyric(PluginCall call) {
+        String trackId = call.getString("trackId", "");
+        String payload = call.getString("payload", "");
+        cachePool.execute(() -> {
+            boolean saved = cacheStore != null && cacheStore.saveCachedLyric(trackId, payload);
+            call.resolve(new JSObject().put("ok", saved));
+        });
+    }
+
+    @PluginMethod
+    public void readCachedLyric(PluginCall call) {
+        String trackId = call.getString("trackId", "");
+        cachePool.execute(() -> {
+            String payload = cacheStore != null ? cacheStore.readCachedLyric(trackId) : null;
+            JSObject ret = new JSObject();
+            ret.put("payload", payload != null ? payload : "");
+            call.resolve(ret);
         });
     }
 

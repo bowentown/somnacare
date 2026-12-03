@@ -1,5 +1,5 @@
 import { nativePlugin } from '../../../shared/native/nativeBridge';
-import type { CachedTrackInfo, PlaybackStatus } from './types';
+import type { CachedTrackInfo, DesktopLyricConfig, PlaybackStatus } from './types';
 
 export interface MusicHttpRequestOpts {
   url: string;
@@ -21,6 +21,7 @@ export interface NativePlayOpts {
   title: string;
   artist: string;
   url: string;
+  coverUrl?: string;
   headers?: Record<string, string>;
   /** 单调递增播放代次，供原生服务丢弃乱序/过期的异步起播 Intent */
   playSeq?: number;
@@ -39,6 +40,20 @@ export interface MusicActionEvent {
   action: 'next' | 'prev' | 'ended' | 'sleepTimerEnded';
 }
 
+export interface DesktopLyricEvent extends DesktopLyricConfig {
+  showTranslation?: boolean;
+}
+
+export interface DesktopLyricStatusResult extends DesktopLyricConfig {
+  hasPermission: boolean;
+  showTranslation: boolean;
+}
+
+export interface DesktopLyricConfigPatch extends Partial<DesktopLyricConfig> {
+  showTranslation?: boolean;
+  accentHex?: string;
+}
+
 interface NativeMusicPluginApi {
   httpRequest(opts: MusicHttpRequestOpts): Promise<MusicHttpResponse>;
   play(opts: NativePlayOpts): Promise<{ ok: boolean; fromCache?: boolean }>;
@@ -48,6 +63,13 @@ interface NativeMusicPluginApi {
   seek(opts: { positionMs: number }): Promise<{ ok: boolean }>;
   setVolume(opts: { volume: number }): Promise<{ ok: boolean }>;
   setSleepTimer(opts: { durationSec: number }): Promise<{ ok: boolean }>;
+  setLyrics(opts: { trackId: string; lyricsJson: string; offsetMs: number }): Promise<{ ok: boolean }>;
+  setLyricOffset(opts: { offsetMs: number }): Promise<{ ok: boolean }>;
+  setDesktopLyricConfig(
+    opts: DesktopLyricConfigPatch,
+  ): Promise<{ ok: boolean; needPermission?: boolean; hasPermission?: boolean }>;
+  getDesktopLyricStatus(): Promise<DesktopLyricStatusResult>;
+  openOverlaySettings(): Promise<{ ok: boolean }>;
   getStatus(): Promise<MusicStateEvent>;
   cacheTrack(opts: {
     trackId: string;
@@ -55,11 +77,13 @@ interface NativeMusicPluginApi {
     headers?: Record<string, string>;
     ext?: string;
   }): Promise<CachedTrackInfo>;
+  cacheLyric(opts: { trackId: string; payload: string }): Promise<{ ok: boolean }>;
+  readCachedLyric(opts: { trackId: string }): Promise<{ payload: string }>;
   removeCachedTrack(opts: { trackId: string }): Promise<{ removed: boolean }>;
   listCachedTracks(): Promise<{ items: CachedTrackInfo[]; totalBytes: number }>;
   clearCache(): Promise<{ ok: boolean }>;
   addListener?(
-    eventName: 'musicState' | 'musicAction',
+    eventName: 'musicState' | 'musicAction' | 'desktopLyricChanged',
     listener: (data: any) => void,
   ): Promise<{ remove: () => Promise<void> }> | { remove: () => void };
 }
@@ -106,9 +130,35 @@ let webBaseVolume = 0.85;
 let webSleepEndAt = 0;
 let webTimerHandle: number | null = null;
 const webCacheBlobs = new Map<string, { url: string; sizeBytes: number }>();
+const webLyricCache = new Map<string, string>();
+let webDesktopLyricState: DesktopLyricStatusResult = {
+  enabled: false,
+  locked: false,
+  twoLines: true,
+  style: 'stroke',
+  fontSp: 17,
+  showTranslation: true,
+  hasPermission: true,
+};
 const stateListeners = new Set<(e: MusicStateEvent) => void>();
 const actionListeners = new Set<(e: MusicActionEvent) => void>();
+const desktopLyricListeners = new Set<(e: DesktopLyricEvent) => void>();
 let nativeListenersBound = false;
+
+function ensureNativeListenersBound(): void {
+  const plugin = getNativeMusic();
+  if (!plugin || nativeListenersBound || typeof plugin.addListener !== 'function') return;
+  nativeListenersBound = true;
+  void plugin.addListener('musicState', (data: MusicStateEvent) => {
+    for (const fn of stateListeners) fn(data);
+  });
+  void plugin.addListener('musicAction', (data: MusicActionEvent) => {
+    for (const fn of actionListeners) fn(data);
+  });
+  void plugin.addListener('desktopLyricChanged', (data: DesktopLyricEvent) => {
+    for (const fn of desktopLyricListeners) fn(data);
+  });
+}
 
 function emitWebState(error?: string): void {
   const posMs = webAudio ? Math.round((webAudio.currentTime || 0) * 1000) : 0;
@@ -207,21 +257,19 @@ export function subscribeMusicEvents(
 ): () => void {
   stateListeners.add(onState);
   actionListeners.add(onAction);
-
-  const plugin = getNativeMusic();
-  if (plugin && !nativeListenersBound && typeof plugin.addListener === 'function') {
-    nativeListenersBound = true;
-    void plugin.addListener('musicState', (data: MusicStateEvent) => {
-      for (const fn of stateListeners) fn(data);
-    });
-    void plugin.addListener('musicAction', (data: MusicActionEvent) => {
-      for (const fn of actionListeners) fn(data);
-    });
-  }
+  ensureNativeListenersBound();
 
   return () => {
     stateListeners.delete(onState);
     actionListeners.delete(onAction);
+  };
+}
+
+export function subscribeDesktopLyricEvents(onChange: (e: DesktopLyricEvent) => void): () => void {
+  desktopLyricListeners.add(onChange);
+  ensureNativeListenersBound();
+  return () => {
+    desktopLyricListeners.delete(onChange);
   };
 }
 
@@ -400,6 +448,7 @@ export async function musicBridgeRemoveCache(trackId: string): Promise<void> {
     URL.revokeObjectURL(prev.url);
     webCacheBlobs.delete(trackId);
   }
+  webLyricCache.delete(trackId);
 }
 
 export async function musicBridgeListCache(): Promise<{ items: CachedTrackInfo[]; totalBytes: number }> {
@@ -424,4 +473,110 @@ export async function musicBridgeClearCache(): Promise<void> {
   }
   webCacheBlobs.forEach((v) => URL.revokeObjectURL(v.url));
   webCacheBlobs.clear();
+  webLyricCache.clear();
+}
+
+export async function musicBridgeSetLyrics(opts: {
+  trackId: string;
+  lyricsJson: string;
+  offsetMs: number;
+}): Promise<void> {
+  const plugin = getNativeMusic();
+  if (plugin && typeof plugin.setLyrics === 'function') {
+    try {
+      await plugin.setLyrics(opts);
+    } catch {
+      /* ignore native bridge errors */
+    }
+  }
+}
+
+export async function musicBridgeSetLyricOffset(offsetMs: number): Promise<void> {
+  const plugin = getNativeMusic();
+  if (plugin && typeof plugin.setLyricOffset === 'function') {
+    try {
+      await plugin.setLyricOffset({ offsetMs: Math.round(offsetMs) });
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+export async function musicBridgeSetDesktopLyricConfig(
+  patch: DesktopLyricConfigPatch,
+): Promise<{ ok: boolean; needPermission?: boolean; hasPermission?: boolean }> {
+  const plugin = getNativeMusic();
+  if (plugin && typeof plugin.setDesktopLyricConfig === 'function') {
+    try {
+      return await plugin.setDesktopLyricConfig(patch);
+    } catch {
+      return { ok: false };
+    }
+  }
+  webDesktopLyricState = {
+    ...webDesktopLyricState,
+    ...(typeof patch.enabled === 'boolean' ? { enabled: patch.enabled } : {}),
+    ...(typeof patch.locked === 'boolean' ? { locked: patch.locked } : {}),
+    ...(typeof patch.twoLines === 'boolean' ? { twoLines: patch.twoLines } : {}),
+    ...(patch.style === 'stroke' || patch.style === 'capsule' ? { style: patch.style } : {}),
+    ...(typeof patch.fontSp === 'number'
+      ? { fontSp: Math.max(14, Math.min(22, Math.round(patch.fontSp))) }
+      : {}),
+    ...(typeof patch.showTranslation === 'boolean' ? { showTranslation: patch.showTranslation } : {}),
+  };
+  return { ok: true, hasPermission: true };
+}
+
+export async function musicBridgeGetDesktopLyricStatus(): Promise<DesktopLyricStatusResult> {
+  const plugin = getNativeMusic();
+  if (plugin && typeof plugin.getDesktopLyricStatus === 'function') {
+    try {
+      return await plugin.getDesktopLyricStatus();
+    } catch {
+      return { ...webDesktopLyricState, hasPermission: false };
+    }
+  }
+  return { ...webDesktopLyricState };
+}
+
+export async function musicBridgeOpenOverlaySettings(): Promise<boolean> {
+  const plugin = getNativeMusic();
+  if (plugin && typeof plugin.openOverlaySettings === 'function') {
+    try {
+      const res = await plugin.openOverlaySettings();
+      return Boolean(res?.ok);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export async function musicBridgeCacheLyric(trackId: string, payload: string): Promise<boolean> {
+  if (!trackId || !payload) return false;
+  const plugin = getNativeMusic();
+  if (plugin && typeof plugin.cacheLyric === 'function') {
+    try {
+      const res = await plugin.cacheLyric({ trackId, payload });
+      return Boolean(res?.ok);
+    } catch {
+      return false;
+    }
+  }
+  webLyricCache.set(trackId, payload);
+  return true;
+}
+
+export async function musicBridgeReadCachedLyric(trackId: string): Promise<string> {
+  if (!trackId) return '';
+  const plugin = getNativeMusic();
+  if (plugin && typeof plugin.readCachedLyric === 'function') {
+    try {
+      const res = await plugin.readCachedLyric({ trackId });
+      return typeof res?.payload === 'string' ? res.payload : '';
+    } catch {
+      return '';
+    }
+  }
+  return webLyricCache.get(trackId) ?? '';
 }

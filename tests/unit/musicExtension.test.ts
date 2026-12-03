@@ -1,13 +1,31 @@
-import { beforeEach, describe, expect, it } from 'vitest';
-import { findActiveLyricIndex, parseLrc } from '../../src/features/extensions/music/lrcParser';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  findActiveLyricIndex,
+  mergeBilingualLrc,
+  parseLrc,
+} from '../../src/features/extensions/music/lrcParser';
 import { bootLxSandbox, parseLxScriptMeta } from '../../src/features/extensions/music/lxSandboxRunner';
 import {
+  __resetMusicControllerCacheForTest,
+  playTrack,
+} from '../../src/features/extensions/music/musicController';
+import {
   addOrUpdateSource,
+  clearUpcomingQueue,
+  DEFAULT_DESKTOP_LYRIC_CONFIG,
+  enqueuePlayNext,
   musicStore,
+  patchDesktopLyric,
+  removeFromQueue,
   removeSource,
+  sanitizeDesktopLyricConfig,
   toggleFavoriteTrack,
 } from '../../src/features/extensions/music/musicStore';
-import { normalizeMusicHttpsUrl } from '../../src/features/extensions/music/nativeMusicBridge';
+import {
+  musicBridgeCacheLyric,
+  musicBridgeClearCache,
+  normalizeMusicHttpsUrl,
+} from '../../src/features/extensions/music/nativeMusicBridge';
 import {
   buildQualityFallbackOrder,
   decodeBase64Utf8,
@@ -20,7 +38,9 @@ import { listBackupSlices } from '../../src/shared/storage/registry';
 import { claimAudioFocus, onAudioFocusClaimed } from '../../src/shared/utils/audioFocusBus';
 
 describe('music extension core', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    __resetMusicControllerCacheForTest();
+    await musicBridgeClearCache();
     musicStore.setState({
       sources: [],
       activeSourceId: null,
@@ -36,10 +56,15 @@ describe('music extension core', () => {
       sleepTimerMinutes: null,
       lyrics: [],
       lyricsLoading: false,
+      lyricOffsetMs: 0,
+      showTranslation: true,
+      desktopLyric: { ...DEFAULT_DESKTOP_LYRIC_CONFIG },
       errorMessage: null,
       cachedMap: {},
       cachingIds: {},
       playerSheetOpen: false,
+      queueSheetOpen: false,
+      desktopLyricSheetOpen: false,
       miniDismissed: false,
     });
   });
@@ -214,5 +239,99 @@ describe('music extension core', () => {
 
     removeSource('sub_1');
     expect(musicStore.getState().sources).toHaveLength(0);
+  });
+
+  it('mergeBilingualLrc 精确对齐双语译文，findActiveLyricIndex 响应 ±offsetSec 偏移', () => {
+    const main = '[00:05.00]Moonlight on the steps\n[00:12.00]Breathe slowly\n[00:18.00]Sleep well';
+    const trans = '[00:05.20]台阶上的月光\n[00:12.05]Breathe slowly\n[00:17.85]今夜好眠';
+    const merged = mergeBilingualLrc(main, trans);
+    expect(merged).toHaveLength(3);
+    expect(merged[0].translation).toBe('台阶上的月光');
+    // 与主歌词完全一致的译文不重复展示
+    expect(merged[1].translation).toBeUndefined();
+    expect(merged[2].translation).toBe('今夜好眠');
+
+    expect(findActiveLyricIndex(merged, 11.5, 0)).toBe(0);
+    expect(findActiveLyricIndex(merged, 11.5, 0.8)).toBe(1);
+    expect(findActiveLyricIndex(merged, 12.2, -0.5)).toBe(0);
+  });
+
+  it('待播队列插队（下一首播放）、单曲移除与清空待播行为准确', () => {
+    const t1 = { id: 's:wy:1', rawId: '1', sourceId: 's', platform: 'wy' as const, title: '一', artist: 'A' };
+    const t2 = { id: 's:wy:2', rawId: '2', sourceId: 's', platform: 'wy' as const, title: '二', artist: 'B' };
+    const t3 = { id: 's:wy:3', rawId: '3', sourceId: 's', platform: 'wy' as const, title: '三', artist: 'C' };
+
+    musicStore.setState({ queue: [t1, t2], currentTrack: t1 });
+    enqueuePlayNext(t3);
+    expect(musicStore.getState().queue.map((t) => t.id)).toEqual(['s:wy:1', 's:wy:3', 's:wy:2']);
+
+    // 将队尾 t2 插队到 t1 之后应去重移动而非重复添加
+    enqueuePlayNext(t2);
+    expect(musicStore.getState().queue.map((t) => t.id)).toEqual(['s:wy:1', 's:wy:2', 's:wy:3']);
+
+    removeFromQueue('s:wy:2');
+    expect(musicStore.getState().queue.map((t) => t.id)).toEqual(['s:wy:1', 's:wy:3']);
+
+    clearUpcomingQueue();
+    expect(musicStore.getState().queue.map((t) => t.id)).toEqual(['s:wy:1']);
+  });
+
+  it('桌面歌词配置越界裁剪与全量备份导出/恢复闭环', () => {
+    const clamped = sanitizeDesktopLyricConfig({
+      enabled: true,
+      locked: true,
+      twoLines: false,
+      style: 'capsule',
+      fontSp: 99,
+    });
+    expect(clamped).toEqual({
+      enabled: true,
+      locked: true,
+      twoLines: false,
+      style: 'capsule',
+      fontSp: 22,
+    });
+
+    patchDesktopLyric({ enabled: true, style: 'capsule', fontSp: 19, twoLines: false });
+    const slice = listBackupSlices().find((s) => s.id === 'music_extension');
+    const exported = slice!.exportSlice() as any;
+    expect(exported.desktopLyric).toMatchObject({ enabled: true, style: 'capsule', fontSp: 19, twoLines: false });
+
+    patchDesktopLyric({ ...DEFAULT_DESKTOP_LYRIC_CONFIG });
+    slice!.importSlice(exported);
+    expect(musicStore.getState().desktopLyric).toMatchObject({
+      enabled: true,
+      style: 'capsule',
+      fontSp: 19,
+      twoLines: false,
+    });
+  });
+
+  it('离线缓存曲目优先读取本地 .lrc 双语歌词且零网络请求', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const track = {
+      id: 'offline:wy:100',
+      rawId: '100',
+      sourceId: 'offline',
+      platform: 'wy' as const,
+      title: '离线夜曲',
+      artist: '静夜',
+    };
+    await musicBridgeCacheLyric(
+      track.id,
+      JSON.stringify({
+        main: '[00:01.00]Silent night',
+        translation: '[00:01.00]静谧之夜',
+      }),
+    );
+    musicStore.setState({ cachedMap: { [track.id]: 4096 } });
+
+    await playTrack(track);
+    await new Promise((r) => setTimeout(r, 20));
+
+    const st = musicStore.getState();
+    expect(st.lyrics).toEqual([{ timeSec: 1, text: 'Silent night', translation: '静谧之夜' }]);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
   });
 });

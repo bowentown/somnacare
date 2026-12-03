@@ -8,6 +8,16 @@ export type LoopMode = 'list' | 'single' | 'shuffle';
 
 export type PlaybackStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'error';
 
+export type DesktopLyricStyle = 'stroke' | 'capsule';
+
+export interface DesktopLyricConfig {
+  enabled: boolean;
+  locked: boolean;
+  twoLines: boolean;
+  style: DesktopLyricStyle;
+  fontSp: number;
+}
+
 export interface LxDeclaredSource {
   name: string;
   qualitys: MusicQuality[];
@@ -63,6 +73,13 @@ export interface MusicTrack {
 export interface LyricLine {
   timeSec: number;
   text: string;
+  /** 可选双语译文行（网易云 tlyric / QQ trans 对齐） */
+  translation?: string;
+}
+
+export interface FetchedLyricBundle {
+  main: string;
+  translation?: string;
 }
 
 export interface CachedTrackInfo {
@@ -85,9 +102,14 @@ export interface MusicStoreState {
   sleepTimerMinutes: number | null;
   lyrics: LyricLine[];
   lyricsLoading: boolean;
+  lyricOffsetMs: number;
+  showTranslation: boolean;
+  desktopLyric: DesktopLyricConfig;
   errorMessage: string | null;
   cachedMap: Record<string, number>;
   cachingIds: Record<string, boolean>;
   playerSheetOpen: boolean;
+  queueSheetOpen: boolean;
+  desktopLyricSheetOpen: boolean;
   miniDismissed: boolean;
 }

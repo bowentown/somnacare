@@ -349,6 +349,37 @@ html {
   }
 }
 
+/* 自由音乐：黑胶唱片恒速旋转 + 迷你三柱声波律动（纯 GPU transform，零回流，支持无跳变暂停） */
+@keyframes music-vinyl-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.animate-music-vinyl {
+  animation: music-vinyl-spin 18s linear infinite;
+  will-change: transform;
+}
+@keyframes music-eq-bar-1 {
+  0%, 100% { transform: scaleY(0.32); }
+  50% { transform: scaleY(1); }
+}
+@keyframes music-eq-bar-2 {
+  0%, 100% { transform: scaleY(0.95); }
+  50% { transform: scaleY(0.28); }
+}
+@keyframes music-eq-bar-3 {
+  0%, 100% { transform: scaleY(0.45); }
+  50% { transform: scaleY(0.92); }
+}
+.animate-music-eq-1 {
+  animation: music-eq-bar-1 0.85s ease-in-out infinite;
+}
+.animate-music-eq-2 {
+  animation: music-eq-bar-2 0.72s ease-in-out infinite;
+}
+.animate-music-eq-3 {
+  animation: music-eq-bar-3 0.94s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-moon-breathe,
   .animate-star-twinkle,
@@ -360,7 +391,11 @@ html {
   .animate-subpage-out,
   .animate-modal-spring,
   .animate-sheet-spring,
-  .animate-toast-spring {
+  .animate-toast-spring,
+  .animate-music-vinyl,
+  .animate-music-eq-1,
+  .animate-music-eq-2,
+  .animate-music-eq-3 {
     animation: none;
   }
   /* 兜底：未逐一列举的 Tailwind 内置动画与 transition 一并静止
@@ -427,7 +462,11 @@ html.gesture-live .ambient-tint {
   visibility: hidden;
 }
 html.gesture-live .animate-aurora-drift,
-html.gesture-live .animate-cta-breathe::after {
+html.gesture-live .animate-cta-breathe::after,
+html.gesture-live .animate-music-vinyl,
+html.gesture-live .animate-music-eq-1,
+html.gesture-live .animate-music-eq-2,
+html.gesture-live .animate-music-eq-3 {
   animation-play-state: paused;
 }
 

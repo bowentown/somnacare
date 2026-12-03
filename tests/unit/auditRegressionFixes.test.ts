@@ -13,6 +13,7 @@ import {
 import { uiStore } from '../../src/shared/store/uiStore';
 import {
   addOrUpdateSource,
+  DEFAULT_DESKTOP_LYRIC_CONFIG,
   musicStore,
   toggleFavoriteTrack,
 } from '../../src/features/extensions/music/musicStore';
@@ -104,10 +105,15 @@ describe('审阅报告全量回归防线（R01–R04, R07–R11, R13）', () => 
       sleepTimerMinutes: null,
       lyrics: [],
       lyricsLoading: false,
+      lyricOffsetMs: 0,
+      showTranslation: true,
+      desktopLyric: { ...DEFAULT_DESKTOP_LYRIC_CONFIG },
       errorMessage: null,
       cachedMap: {},
       cachingIds: {},
       playerSheetOpen: false,
+      queueSheetOpen: false,
+      desktopLyricSheetOpen: false,
       miniDismissed: false,
     });
   });

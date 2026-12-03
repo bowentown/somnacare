@@ -1,23 +1,50 @@
 import { claimAudioFocus, onAudioFocusClaimed } from '../../../shared/utils/audioFocusBus';
 import { showToast } from '../../../shared/store/uiStore';
-import { parseLrc } from './lrcParser';
+import { mergeBilingualLrc } from './lrcParser';
 import { getOrBootLxSandbox } from './lxSandboxRunner';
 import {
+  musicBridgeCacheLyric,
   musicBridgeCacheTrack,
   musicBridgeClearCache,
+  musicBridgeGetDesktopLyricStatus,
   musicBridgeListCache,
+  musicBridgeOpenOverlaySettings,
   musicBridgePause,
   musicBridgePlay,
+  musicBridgeReadCachedLyric,
   musicBridgeRemoveCache,
   musicBridgeResume,
   musicBridgeSeek,
+  musicBridgeSetDesktopLyricConfig,
+  musicBridgeSetLyricOffset,
+  musicBridgeSetLyrics,
   musicBridgeSetSleepTimer,
   musicBridgeStop,
+  subscribeDesktopLyricEvents,
   subscribeMusicEvents,
+  type DesktopLyricConfigPatch,
+  type DesktopLyricStatusResult,
 } from './nativeMusicBridge';
-import { musicStore, setMusicQuality } from './musicStore';
-import { fetchTrackLyric, resolveTrackStream, type ResolvedAudioStream } from './sourceAdapters';
-import type { LyricLine, MusicQuality, MusicSourceConfig, MusicTrack } from './types';
+import {
+  enqueuePlayNext,
+  musicStore,
+  patchDesktopLyric,
+  setLyricOffsetMs,
+  setMusicQuality,
+  setShowTranslation,
+} from './musicStore';
+import {
+  fetchTrackLyricBundle,
+  resolveTrackStream,
+  type ResolvedAudioStream,
+} from './sourceAdapters';
+import type {
+  FetchedLyricBundle,
+  LyricLine,
+  MusicQuality,
+  MusicSourceConfig,
+  MusicTrack,
+} from './types';
 
 const STREAM_CACHE_TTL_MS = 12 * 60 * 1000; // 12 分钟有效，重听收藏与切歌 0ms 响应
 const STREAM_CACHE_MAX = 60;
@@ -71,6 +98,40 @@ function putCachedLyric(trackId: string, lines: LyricLine[]): void {
     if (oldest !== undefined) lyricCache.delete(oldest);
   }
   lyricCache.set(trackId, lines);
+}
+
+function serializeLyricsForNative(lines: LyricLine[]): string {
+  return JSON.stringify(
+    lines.map((l) => ({
+      t: Math.round(l.timeSec * 1000),
+      x: l.text,
+      tr: l.translation || '',
+    })),
+  );
+}
+
+function pushLyricsToNative(trackId: string, lines: LyricLine[], offsetMs: number): void {
+  void musicBridgeSetLyrics({
+    trackId,
+    lyricsJson: serializeLyricsForNative(lines),
+    offsetMs,
+  });
+}
+
+function parseCachedLyricPayload(payload: string): LyricLine[] {
+  const trimmed = payload.trim();
+  if (!trimmed) return [];
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Partial<FetchedLyricBundle>;
+      if (typeof parsed.main === 'string') {
+        return mergeBilingualLrc(parsed.main, parsed.translation);
+      }
+    } catch {
+      /* fall back to raw lrc */
+    }
+  }
+  return mergeBilingualLrc(trimmed);
 }
 
 function clearPrefetchTimer(): void {
@@ -208,6 +269,19 @@ function ensureControllerInitialized(): void {
       }
     },
   );
+
+  subscribeDesktopLyricEvents((ev) => {
+    patchDesktopLyric({
+      enabled: ev.enabled,
+      locked: ev.locked,
+      twoLines: ev.twoLines,
+      style: ev.style,
+      fontSp: ev.fontSp,
+    });
+    if (typeof ev.showTranslation === 'boolean') {
+      setShowTranslation(ev.showTranslation);
+    }
+  });
 }
 
 export async function refreshOfflineCacheIndex(): Promise<number> {
@@ -259,22 +333,42 @@ export async function playTrack(
     errorMessage: null,
     lyrics: cachedLyrics ?? [],
     lyricsLoading: !cachedLyrics,
+    lyricOffsetMs: 0,
     miniDismissed: false,
   });
 
   const source = resolveSourceForTrack(st.sources, st.activeSourceId, track);
 
   const startLyricFetch = () => {
-    if (cachedLyrics) return;
-    void fetchTrackLyric(source, track, { isCached }).then((rawLrc) => {
+    if (cachedLyrics) {
+      pushLyricsToNative(track.id, cachedLyrics, 0);
+      return;
+    }
+    void (async () => {
+      if (isCached) {
+        const localPayload = await musicBridgeReadCachedLyric(track.id);
+        if (seq !== playSeq) return;
+        const localLines = parseCachedLyricPayload(localPayload);
+        if (localLines.length > 0) {
+          putCachedLyric(track.id, localLines);
+          musicStore.setState({ lyrics: localLines, lyricsLoading: false });
+          pushLyricsToNative(track.id, localLines, musicStore.getState().lyricOffsetMs);
+          return;
+        }
+      }
+      const bundle = await fetchTrackLyricBundle(source, track, { isCached });
       if (seq !== playSeq) return;
-      const lines = parseLrc(rawLrc);
+      const lines = mergeBilingualLrc(bundle.main, bundle.translation);
       putCachedLyric(track.id, lines);
       musicStore.setState({
         lyrics: lines,
         lyricsLoading: false,
       });
-    });
+      pushLyricsToNative(track.id, lines, musicStore.getState().lyricOffsetMs);
+      if (isCached && bundle.main) {
+        void musicBridgeCacheLyric(track.id, JSON.stringify(bundle));
+      }
+    })();
   };
 
   try {
@@ -312,6 +406,7 @@ export async function playTrack(
       title: track.title,
       artist: track.artist,
       url,
+      coverUrl: track.coverUrl,
       headers,
       playSeq: seq,
     });
@@ -374,8 +469,11 @@ export async function stopAndDismissMusic(): Promise<void> {
     sleepTimerMinutes: null,
     lyrics: [],
     lyricsLoading: false,
+    lyricOffsetMs: 0,
     errorMessage: null,
     playerSheetOpen: false,
+    queueSheetOpen: false,
+    desktopLyricSheetOpen: false,
     miniDismissed: true,
   });
 }
@@ -469,6 +567,16 @@ export async function cacheTrackOffline(track: MusicTrack): Promise<void> {
         cachedMap: { ...prev.cachedMap, [track.id]: info.sizeBytes },
       };
     });
+    // 顺手后台缓存配套双语 LRC 歌词，飞行模式下亦能完整滚动显示
+    void fetchTrackLyricBundle(source, track, { isCached: false })
+      .then((bundle) => {
+        if (bundle.main) {
+          void musicBridgeCacheLyric(track.id, JSON.stringify(bundle));
+        }
+      })
+      .catch(() => {
+        /* 歌词缓存失败不影响音频离线缓存 */
+      });
     showToast(`已离线缓存「${track.title}」`);
   } catch (err) {
     musicStore.setState((prev) => {
@@ -507,18 +615,95 @@ export async function retryFetchLyrics(allowPublicFallback = false): Promise<voi
   if (!track || st.lyricsLoading) return;
   const seq = playSeq;
   const source = resolveSourceForTrack(st.sources, st.activeSourceId, track);
+  const isCached = Boolean(st.cachedMap[track.id]);
   musicStore.setState({ lyricsLoading: true });
-  const rawLrc = await fetchTrackLyric(source, track, {
-    isCached: Boolean(st.cachedMap[track.id]),
+  const bundle = await fetchTrackLyricBundle(source, track, {
+    isCached,
     allowPublicFallback,
   });
   if (seq !== playSeq) return;
-  const lines = parseLrc(rawLrc);
+  const lines = mergeBilingualLrc(bundle.main, bundle.translation);
   putCachedLyric(track.id, lines);
   musicStore.setState({
     lyrics: lines,
     lyricsLoading: false,
   });
+  pushLyricsToNative(track.id, lines, musicStore.getState().lyricOffsetMs);
+  if (isCached && bundle.main) {
+    void musicBridgeCacheLyric(track.id, JSON.stringify(bundle));
+  }
+}
+
+export async function nudgeLyricOffset(deltaMs: number): Promise<void> {
+  ensureControllerInitialized();
+  const next = Math.max(-10000, Math.min(10000, musicStore.getState().lyricOffsetMs + deltaMs));
+  setLyricOffsetMs(next);
+  await musicBridgeSetLyricOffset(next);
+}
+
+export async function resetLyricOffset(): Promise<void> {
+  ensureControllerInitialized();
+  setLyricOffsetMs(0);
+  await musicBridgeSetLyricOffset(0);
+}
+
+export async function toggleTranslationDisplay(): Promise<void> {
+  ensureControllerInitialized();
+  const next = !musicStore.getState().showTranslation;
+  setShowTranslation(next);
+  await musicBridgeSetDesktopLyricConfig({ showTranslation: next });
+}
+
+export async function updateDesktopLyricConfig(
+  patch: DesktopLyricConfigPatch,
+): Promise<{ ok: boolean; needPermission?: boolean; hasPermission?: boolean }> {
+  ensureControllerInitialized();
+  const res = await musicBridgeSetDesktopLyricConfig(patch);
+  if (res.needPermission) {
+    return res;
+  }
+  const { showTranslation, accentHex: _accent, ...cfgPatch } = patch;
+  void _accent;
+  if (Object.keys(cfgPatch).length > 0) {
+    patchDesktopLyric(cfgPatch);
+  }
+  if (typeof showTranslation === 'boolean') {
+    setShowTranslation(showTranslation);
+  }
+  if (patch.enabled) {
+    const st = musicStore.getState();
+    if (st.currentTrack && st.lyrics.length > 0) {
+      pushLyricsToNative(st.currentTrack.id, st.lyrics, st.lyricOffsetMs);
+    }
+  }
+  return res;
+}
+
+export async function syncDesktopLyricFromNative(): Promise<DesktopLyricStatusResult> {
+  ensureControllerInitialized();
+  const res = await musicBridgeGetDesktopLyricStatus();
+  patchDesktopLyric({
+    enabled: res.enabled,
+    locked: res.locked,
+    twoLines: res.twoLines,
+    style: res.style,
+    fontSp: res.fontSp,
+  });
+  if (typeof res.showTranslation === 'boolean') {
+    setShowTranslation(res.showTranslation);
+  }
+  return res;
+}
+
+export async function openDesktopLyricPermission(): Promise<boolean> {
+  ensureControllerInitialized();
+  return musicBridgeOpenOverlaySettings();
+}
+
+export function playNextInQueue(track: MusicTrack): void {
+  ensureControllerInitialized();
+  enqueuePlayNext(track);
+  showToast(`已将「${track.title}」设为下一首播放`);
 }
 
 /** 仅供单测清理内存直链与歌词热缓存 */
