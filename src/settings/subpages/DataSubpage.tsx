@@ -18,6 +18,7 @@ import {
   IMPORT_MAX_BYTES,
   parseBackup,
   restoreFullBackup,
+  sanitizeFullBackupRecords,
 } from '../../shared/storage/backup';
 import { suspendChatPersist } from '../../features/coach/utils/chatStore';
 import { loadShadowStore, shadowStats } from '../../features/sleep/utils/modelShadow';
@@ -309,6 +310,14 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
           }
           return;
         }
+        const sanitizedFull = sanitizeFullBackupRecords(parsed.data);
+        if (sanitizedFull.rawCount > 0 && sanitizedFull.validRecords.length === 0) {
+          await alertDialog({
+            title: '导入失败',
+            message: '备份文件中的睡眠记录格式全部无效，已中止导入，现有记录未受影响。',
+          });
+          return;
+        }
         const chatData = parsed.data.chat as unknown;
         const chatCount = Array.isArray(chatData)
           ? chatData.length
@@ -318,7 +327,7 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
             ? (chatData as { sessions: unknown[] }).sessions.length
             : 0;
         const chatCountText = `${chatCount} 段`;
-        if (parsed.data.records.length === 0) {
+        if (sanitizedFull.validRecords.length === 0) {
           const okEmpty = await confirmDialog({
             title: '确认清空当前记录',
             message: '这份备份里没有任何睡眠记录。继续导入会清空当前的全部记录，确定？',
@@ -327,12 +336,14 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
           });
           if (!okEmpty) return;
         }
+        const skippedNote =
+          sanitizedFull.invalidCount > 0 ? `（另有 ${sanitizedFull.invalidCount} 条格式无效将跳过）` : '';
         const ok = await confirmDialog({
           title: '导入全量备份',
           message:
             `全量备份导入将覆盖当前的睡眠记录、朋友圈与聊天历史（图鉴与档案按文件内容恢复）。\n` +
-            `包含：记录 ${parsed.data.records.length} 条 · 朋友圈 ${parsed.data.moments.length} 条 · 聊天 ${chatCountText}。\n` +
-            `API 密钥不包含在备份中：覆盖安装会保留本机已填的值；卸载/换机迁移后需重新填写（DeepSeek / 自建 Key）。\n` +
+            `包含：记录 ${sanitizedFull.validRecords.length} 条${skippedNote} · 朋友圈 ${parsed.data.moments.length} 条 · 聊天 ${chatCountText}。\n` +
+            `API 密钥与私服密码不包含在备份中：覆盖安装会保留本机已填的值；卸载/换机迁移后需重新填写。\n` +
             `手机使用信号数据也不参与备份，换机后需重新积累。继续？`,
           confirmText: '覆盖导入',
           danger: true,

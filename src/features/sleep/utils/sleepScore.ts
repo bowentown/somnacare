@@ -248,7 +248,8 @@ export function generateSleepStages(
   bedtimeStr: string,
   wakeTimeStr: string,
   latencyMinutes: number = 12,
-  wakeCount: number = 1
+  wakeCount: number = 1,
+  overrideTotalMinutes?: number
 ): {
   stages: SleepStageSegment[];
   deepMinutes: number;
@@ -259,10 +260,15 @@ export function generateSleepStages(
   const [bHour, bMin] = bedtimeStr.split(':').map(Number);
   const [wHour, wMin] = wakeTimeStr.split(':').map(Number);
 
-  // 纯时钟分钟算术（完全免疫夏令时 DST 切换日的 ±1 小时漂移）
+  // 有真实 epoch 时长预算时（跨夏令时 DST 切换夜 7h / 9h 等）严格以实际窗口分钟为准，
+  // 保证分期总和与卧床/纯睡时长绝对守恒；仅纯 HH:MM 手录无 epoch 时走钟面差
   const bedStartMin = ((Number.isFinite(bHour) ? bHour : 0) * 60 + (Number.isFinite(bMin) ? bMin : 0) + 1440) % 1440;
   const wakeClockMin = ((Number.isFinite(wHour) ? wHour : 0) * 60 + (Number.isFinite(wMin) ? wMin : 0) + 1440) % 1440;
-  const totalMin = wakeClockMin > bedStartMin ? wakeClockMin - bedStartMin : wakeClockMin + 1440 - bedStartMin;
+  const clockTotalMin = wakeClockMin > bedStartMin ? wakeClockMin - bedStartMin : wakeClockMin + 1440 - bedStartMin;
+  const totalMin =
+    typeof overrideTotalMinutes === 'number' && Number.isFinite(overrideTotalMinutes) && overrideTotalMinutes >= 1
+      ? Math.round(overrideTotalMinutes)
+      : clockTotalMin;
   const stages: SleepStageSegment[] = [];
 
   let currentMin = 0;

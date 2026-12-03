@@ -179,7 +179,26 @@ export function parseBackup(raw: string): ParsedBackup {
   throw new Error('not-a-backup');
 }
 
-/** 落盘全量恢复（含所有已注册切片的原子快照与异常整体回滚）。 */
+export interface SanitizedBackupRecords {
+  validRecords: SleepRecord[];
+  rawCount: number;
+  invalidCount: number;
+}
+
+/** 全量备份记录统一前置清洗与统计（UI 预览确认与真正落盘共用同一口径） */
+export function sanitizeFullBackupRecords(data: FullBackup): SanitizedBackupRecords {
+  const incoming = Array.isArray(data.records) ? data.records : [];
+  const validRecords = incoming
+    .map((r) => sanitizeRecord(r))
+    .filter((r): r is SleepRecord => r !== null);
+  return {
+    validRecords,
+    rawCount: incoming.length,
+    invalidCount: incoming.length - validRecords.length,
+  };
+}
+
+/** 落盘全量恢复（前置统一校验 + 异常先释放新增占用再按优先级回滚快照）。 */
 export function restoreFullBackup(data: FullBackup): {
   records: number;
   moments: number;
@@ -187,7 +206,14 @@ export function restoreFullBackup(data: FullBackup): {
   travel: boolean;
   profile: boolean;
   slices: string[];
+  invalidRecordsSkipped: number;
 } {
+  // 写入任何键前先统一校验：非空数组却全部无效时直接拒绝，防止无效备份清空原库
+  const sanitized = sanitizeFullBackupRecords(data);
+  if (sanitized.rawCount > 0 && sanitized.validRecords.length === 0) {
+    throw new Error('all-records-invalid');
+  }
+
   const sliceKeys = listBackupSlices().flatMap((s) => s.storageKeys);
   const snapshotKeys = Array.from(
     new Set([
@@ -205,39 +231,53 @@ export function restoreFullBackup(data: FullBackup): {
   );
   const snapshot = snapshotKeys.map((k) => [k, localStorage.getItem(k)] as const);
   try {
-    return restoreFullBackupInner(data);
+    return restoreFullBackupInner(data, sanitized);
   } catch (err) {
-    for (const [k, v] of snapshot) {
+    // 阶段 1：先清空本次写入涉及的全部键，释放配额空间（否则新朋友圈/聊天占满配额时旧记录写回会二次 QuotaExceeded）
+    for (const k of snapshotKeys) {
       try {
-        if (v === null) localStorage.removeItem(k);
-        else localStorage.setItem(k, v);
+        localStorage.removeItem(k);
       } catch {
-        /* 回滚本身失败已尽力 */
+        /* ignore */
       }
+    }
+    // 阶段 2：按优先级回滚（核心睡眠记录与个人档案最先恢复），并追踪回滚异常
+    const rollbackFailures: string[] = [];
+    for (const [k, v] of snapshot) {
+      if (v === null) continue;
+      try {
+        localStorage.setItem(k, v);
+      } catch {
+        rollbackFailures.push(k);
+      }
+    }
+    if (rollbackFailures.length > 0) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`${msg} (rollback-incomplete: ${rollbackFailures.join(',')})`);
     }
     throw err;
   }
 }
 
-function restoreFullBackupInner(data: FullBackup): {
+function restoreFullBackupInner(
+  data: FullBackup,
+  sanitized: SanitizedBackupRecords,
+): {
   records: number;
   moments: number;
   chat: number;
   travel: boolean;
   profile: boolean;
   slices: string[];
+  invalidRecordsSkipped: number;
 } {
-  const incoming = Array.isArray(data.records) ? data.records : [];
   const alreadyNight = data.dateSchema === 'night-v1' || recordDateMigrationDone();
-  let outRecords: unknown[] = incoming;
+  let outRecords: SleepRecord[] = sanitized.validRecords;
   if (data.dateSchema !== 'night-v1' && recordDateMigrationDone()) {
     let chronotype: 'night' | 'day' | 'irregular' = 'night';
     const c = (data.profile as any)?.chronotype;
     if (c === 'day' || c === 'irregular') chronotype = c;
-    outRecords = migrateRecordDatesToNightKey(
-      incoming.map((r) => sanitizeRecord(r)).filter((r): r is SleepRecord => r !== null),
-      chronotype,
-    ).records;
+    outRecords = migrateRecordDatesToNightKey(outRecords, chronotype).records;
   }
   localStorage.setItem(KEYS.records, JSON.stringify(outRecords));
   if (alreadyNight) {
@@ -331,11 +371,12 @@ function restoreFullBackupInner(data: FullBackup): {
       : 0;
 
   return {
-    records: Array.isArray(data.records) ? data.records.length : 0,
+    records: outRecords.length,
     moments: Array.isArray(data.moments) ? data.moments.length : 0,
     chat: chatCount,
     travel: !!data.travel,
     profile: !!data.profile,
     slices: restoredSlices,
+    invalidRecordsSkipped: sanitized.invalidCount,
   };
 }

@@ -67,17 +67,23 @@ function persistRecordsList(list: SleepRecord[]): boolean {
   }
 }
 
-function commitRecords(next: SleepRecord[], deferredOp?: (base: SleepRecord[]) => SleepRecord[]): void {
+function commitRecords(next: SleepRecord[], deferredOp?: (base: SleepRecord[]) => SleepRecord[]): boolean {
+  const prev = sleepStore.getState().records;
   sleepStore.setState({ records: next });
   if (!sleepStore.getState().hydrated) {
     preHydrateOps.push(deferredOp ?? (() => next));
-    return;
+    return true;
   }
   if (skipNextPersist) {
     skipNextPersist = false;
-    return;
+    return true;
   }
-  persistRecordsList(next);
+  const ok = persistRecordsList(next);
+  if (!ok) {
+    // 写盘失败时回滚内存态，保证页面与磁盘一致，避免假成功
+    sleepStore.setState({ records: prev });
+  }
+  return ok;
 }
 
 /** 二段式补水：首帧空壳渲染后异步加载懒 chunk 执行清洗/迁移/重打分 */
@@ -100,7 +106,13 @@ export async function hydrateSleepStore(): Promise<void> {
     }
     sleepStore.setState({ records: finalRecords, hydrated: true });
     if ((r.needsPersist && !r.corrupted) || pending.length > 0) {
-      persistRecordsList(finalRecords);
+      const ok = persistRecordsList(finalRecords);
+      if (ok && r.needsDateMigrationMark) {
+        markRecordDateMigrationDone();
+      }
+    } else if (!r.corrupted && r.needsDateMigrationMark) {
+      // 无记录日期变化时可直接落标，避免下次启动空扫
+      markRecordDateMigrationDone();
     }
   } catch (e) {
     console.error('[hydrate] 补水失败：', e);
@@ -127,12 +139,14 @@ export async function hydrateSleepStore(): Promise<void> {
   }
 }
 
-export function saveActiveSleepRecord(newRecord: SleepRecord): void {
-  cancelMorningConfirmNotify(newRecord.date);
+export function saveActiveSleepRecord(newRecord: SleepRecord): boolean {
   const merged = sortByDateDesc(mergeRecord(sleepStore.getState().records, newRecord));
-  markRecordDateMigrationDone();
   skipNextPersist = false;
-  commitRecords(merged, (base) => mergeRecord(base, newRecord));
+  const saved = commitRecords(merged, (base) => mergeRecord(base, newRecord));
+  if (!saved) return false;
+
+  cancelMorningConfirmNotify(newRecord.date);
+  markRecordDateMigrationDone();
 
   const travelRes = processDailySleepScore(newRecord.sleepScore, newRecord.date, newRecord.kind === 'nap');
   if (travelRes.triggeredTrip && travelRes.newCard) {
@@ -147,9 +161,15 @@ export function saveActiveSleepRecord(newRecord: SleepRecord): void {
         : `${(newRecord.durationMinutes / 60).toFixed(1)}小时`
     }`,
   );
+  return true;
 }
 
-export function saveManualSleepRecord(newRecord: SleepRecord): void {
+export function saveManualSleepRecord(newRecord: SleepRecord): boolean {
+  const merged = sortByDateDesc(mergeRecord(sleepStore.getState().records, newRecord));
+  skipNextPersist = false;
+  const saved = commitRecords(merged, (base) => mergeRecord(base, newRecord));
+  if (!saved) return false;
+
   cancelMorningConfirmNotify(newRecord.date);
   recordOutcome(
     newRecord.date,
@@ -157,10 +177,7 @@ export function saveManualSleepRecord(newRecord: SleepRecord): void {
     newRecord.wakeTime,
     newRecord.recordSource === 'usage' ? 'confirmed' : 'manual',
   );
-  const merged = sortByDateDesc(mergeRecord(sleepStore.getState().records, newRecord));
   markRecordDateMigrationDone();
-  skipNextPersist = false;
-  commitRecords(merged, (base) => mergeRecord(base, newRecord));
 
   const travelRes = processDailySleepScore(newRecord.sleepScore, newRecord.date, newRecord.kind === 'nap');
   if (travelRes.triggeredTrip && travelRes.newCard) {
@@ -169,6 +186,7 @@ export function saveManualSleepRecord(newRecord: SleepRecord): void {
   sleepStore.setState((s) => ({ pondCelebrateCount: s.pondCelebrateCount + 1 }));
   playConfirmChord();
   showToast(`睡眠记录已保存，综合得分 ${newRecord.sleepScore} 分`);
+  return true;
 }
 
 export function deleteSleepRecord(id: string): void {

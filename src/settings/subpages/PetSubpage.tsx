@@ -84,14 +84,14 @@ export const PetSubpage: React.FC = () => {
   const handlePetSkinChange = (skin: string) => {
     setPetSkinState(skin);
     setPetSkin(skin);
-    if (petOn) void syncPet(records, userProfile);
+    if (petOn) void syncPet(records, userProfile, { allowLlm: false });
   };
 
   const handlePetEveryChange = (next: number) => {
     const v = Math.max(1, Math.min(20, next));
     setPetEvery(v);
     setBubbleEvery(v);
-    if (petOn) void syncPet(records, userProfile);
+    if (petOn) void syncPet(records, userProfile, { allowLlm: false });
   };
 
   const updateStimulusGuard = (patch: Partial<PetStimulusGuardConfig>) => {

@@ -12,7 +12,7 @@ import { tapTick } from '../../../shared/utils/haptics';
 interface ManualLogModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSaveRecord: (record: SleepRecord) => void;
+  onSaveRecord: (record: SleepRecord) => boolean | void;
   theme?: ThemeConfig;
   targetDurationHours?: number;
   /** 预填（提议式记录的"改一下"通路）：打开时应用到表单 */
@@ -192,7 +192,8 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
     const record: SleepRecord = { ...built.record, date };   // date = 用户所选"哪一晚"（夜归属语义下与 builder 推导一致，显式保留选择权）
 
     tapTick();
-    onSaveRecord(record);
+    const saved = onSaveRecord(record);
+    if (saved === false) return;
     onClose();
   };
 

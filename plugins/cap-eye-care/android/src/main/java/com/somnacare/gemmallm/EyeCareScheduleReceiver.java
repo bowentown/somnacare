@@ -242,11 +242,15 @@ public class EyeCareScheduleReceiver extends BroadcastReceiver {
         }
     }
 
-    /** 计算距 nowMs 最近的下一个边界/日变档位触发时刻（至少晚于 nowMs + 10s） */
+    /**
+     * 计算距 nowMs 最近的下一个未来边界/日变档位触发时刻（R12）：
+     * - 任何严格晚于 nowMs 的边界都必须保留，绝不因距今不足 10 秒而跳过整夜；
+     * - 若恰好处于即将跨过的亚秒边界（0 < delta < 1s），以 nowMs + 1s 补偿触发，避免漏调或同毫秒重复自激。
+     */
     static long computeNextTriggerMs(long nowMs,
                                      boolean schedEnabled, int startMin, int endMin,
                                      boolean autoEnabled, int autoStartMin, int autoEndMin) {
-        long minAllowed = nowMs + 10_000L;
+        long minAllowed = nowMs + 1L;
         long best = Long.MAX_VALUE;
         Calendar base = Calendar.getInstance();
         base.setTimeInMillis(nowMs);
@@ -276,7 +280,8 @@ public class EyeCareScheduleReceiver extends BroadcastReceiver {
                 best = pickEarlier(best, dayStartMs + effAutoEnd * 60_000L, minAllowed);
             }
         }
-        return best == Long.MAX_VALUE ? 0L : best;
+        if (best == Long.MAX_VALUE) return 0L;
+        return Math.max(best, nowMs + 1_000L);
     }
 
     private static long pickEarlier(long best, long candidate, long minAllowed) {

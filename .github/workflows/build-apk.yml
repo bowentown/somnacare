@@ -81,10 +81,9 @@ jobs:
 
       - name: Install Project Dependencies
         run: |
-          # 安全审计 A10：优先 npm ci——按 package-lock.json 精确解析，
-          # 防供应链版本漂移；锁文件与 package.json 失同步时回退 npm install，
-          # 构建不静默中断（回退会留下明显日志）
-          npm ci --legacy-peer-deps || npm install --legacy-peer-deps
+          # 安全审计 A10（R15 严格锁定）：一律强制 npm ci 按 package-lock.json 精确解析，
+          # 禁止失败后静默回退 npm install 导致依赖图漂移
+          npm ci --legacy-peer-deps
 
       # 第 74 轮 + 安全加固：正式发布标签（v*）直接采用仓库内已经过审计的规则，杜绝第三方上游浮动分支投毒；
       # 仅在手动触发或开发分支执行 best-effort 刷新，失败则回退已提交版本

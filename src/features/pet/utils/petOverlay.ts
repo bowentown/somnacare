@@ -375,7 +375,8 @@ export async function syncPet(
     return;
   }
 
-  const allowLlm = options?.allowLlm ?? true;
+  // 默认 fail-closed（R06）：常规换装/调频/开关同步绝不静默上传睡眠事实或消耗付费 LLM 额度
+  const allowLlm = options?.allowLlm ?? false;
   if (allowLlm && !cached && !sayInFlight) {
     sayInFlight = true;
     void generatePetSayLinesLlm(records, profile)

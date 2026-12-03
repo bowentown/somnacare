@@ -46,9 +46,10 @@ for (const attr of ['android:allowBackup="false"', 'android:usesCleartextTraffic
   }
 }
 
-// A10：npm ci 优先（锁文件精确解析）
-if (!wf.includes('npm ci --legacy-peer-deps || npm install --legacy-peer-deps'))
-  fail('A10：主安装步骤未优先 npm ci（锁文件精确解析）');
+// A10（R15 严格锁定）：主安装步骤必须强制 npm ci，禁止 || npm install 旁路漂移
+const installStep = wf.split('- name: Install Project Dependencies')[1]?.split('\n      - name:')[0] ?? '';
+if (!installStep.includes('npm ci --legacy-peer-deps') || /\|\|\s*npm\s+install/.test(installStep))
+  fail('A10：主安装步骤必须严格执行 npm ci --legacy-peer-deps，禁止 || npm install 静默回退');
 
 // versionName 跟随发布标签：tag 构建时 stamp，设置页版本号与 Release 一致
 if (!wf.includes('GITHUB_REF_NAME#v') || !wf.includes('grep -q "versionName')) {

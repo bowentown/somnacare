@@ -190,13 +190,45 @@ function parseReleasePayload(data: any): LatestRelease {
   };
 }
 
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort);
+        if (signal.aborted) {
+          reject(new DOMException('Aborted', 'AbortError'));
+        } else {
+          resolve(val);
+        }
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 export async function fetchLatestRelease(signal?: AbortSignal): Promise<LatestRelease> {
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   // 原生 APK 环境优先走应用进程内双通道检查（latest.json 不受 60/h API IP 限流 + 自动走应用 VPN）
   const pl = plugin();
   let nativeReason: string | null = null;
   if (pl?.appUpdateFetchLatest) {
     try {
-      const nativeRes = await pl.appUpdateFetchLatest();
+      // R11：与 AbortSignal 竞速，确保 15 秒前端超时或页面取消能立即解除 busy，不再被原生调用卡死
+      const nativeRes = await raceWithAbort<{ ok?: boolean; body?: string; reason?: string }>(
+        pl.appUpdateFetchLatest(),
+        signal,
+      );
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       if (nativeRes?.ok === true && typeof nativeRes.body === 'string' && nativeRes.body.trim()) {
         return parseReleasePayload(JSON.parse(nativeRes.body));

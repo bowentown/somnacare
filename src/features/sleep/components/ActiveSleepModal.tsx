@@ -23,7 +23,7 @@ export { hasRecoverableActiveSleepSession };
 interface ActiveSleepModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onFinishSleep: (record: SleepRecord) => void;
+  onFinishSleep: (record: SleepRecord) => boolean | void;
   theme: ThemeConfig;
   targetDurationHours?: number;
   /** 作息类型：kind 归类（夜间作息用户白天记的短睡是小睡，不能顶掉当晚夜睡） */
@@ -384,7 +384,8 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
       userSoundEvents: soundEventsRef.current.length > 0 ? [...soundEventsRef.current] : undefined,
     });
 
-    onFinishSleep(built.record);
+    const saved = onFinishSleep(built.record);
+    if (saved === false) return;
     clearActiveSleepSession();
     onClose();
   };

@@ -51,8 +51,19 @@ test('分区懒渲染：首帧只渲染当前分区，访问后挂载且常驻',
   await visit('AI顾问', '大肥鱼的朋友圈');
   await visit('护眼', '护眼滤镜');
   await visit('偏好', '界面主题');
-  // 回到今天：访问过的分区保持挂载，今天的内容仍在（梦境漫游=池塘入口，非时段自适应）
+  // 回到今天：访问过的分区保持挂载，今天的内容仍在；非活动分区必须设置 inert + aria-hidden 退出无障碍树（R14）
   await visit('睡眠', '梦境漫游');
+  const paneA11y = await page.evaluate(() =>
+    [...document.querySelectorAll('.swipe-pane')].map((el) => ({
+      ariaHidden: el.getAttribute('aria-hidden'),
+      inert: (el as HTMLElement).inert === true || el.hasAttribute('inert'),
+    })),
+  );
+  expect(paneA11y).toHaveLength(5);
+  expect(paneA11y[0]).toEqual({ ariaHidden: null, inert: false });
+  for (let i = 1; i < 5; i += 1) {
+    expect(paneA11y[i]).toEqual({ ariaHidden: 'true', inert: true });
+  }
 });
 
 test('趋势月晷水宫真渲染且切晚读数自洽', async ({ page }) => {

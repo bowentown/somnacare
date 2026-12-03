@@ -12,12 +12,14 @@
  */
 import { SleepRecord } from '../../../shared/types/sleep';
 import { sanitizeRecord } from './recordSanitize';
-import { maybeMigrateRecordDates, recordDateMigrationDone } from './recordDateMigration';
+import { maybeMigrateRecordDatesWithInfo, recordDateMigrationDone } from './recordDateMigration';
 
 export interface RecordsHydrateResult {
   records: SleepRecord[];
   /** 迁移/重打分改变了数据 → 调用方需撤销首次写回跳过标记 */
   needsPersist: boolean;
+  /** 日期口径尚未落标 → 仅当数据落盘成功（或无需改盘）后再由 store 写标记 */
+  needsDateMigrationMark?: boolean;
   /** 第 72 轮跳过标记：数据从磁盘读出且未经迁移 → 首挂载不写回 */
   skipFirstPersist?: boolean;
   /** 磁盘数据不可解析（第 135 轮）：原始串已备份到
@@ -41,6 +43,11 @@ export function loadAndMigrateRecords(): Promise<RecordsHydrateResult> {
     });
   }
   return inflight;
+}
+
+/** 仅供单测模拟冷启动重置模块级补水缓存 */
+export function resetRecordsHydrateForTest(): void {
+  inflight = null;
 }
 
 /** 段间让出（第 132 轮启动顺滑）：补水三段（解析/清洗/迁移重打分）之间各
@@ -101,11 +108,16 @@ async function loadAndMigrateOnce(): Promise<RecordsHydrateResult> {
     const c = p ? (JSON.parse(p) as any)?.chronotype : null;
     if (c === 'day' || c === 'irregular') chronotype = c;
   } catch { /* ignore */ }
-  const dateFixed = maybeMigrateRecordDates(loaded, chronotype);
+  const dateRes = maybeMigrateRecordDatesWithInfo(loaded, chronotype);
   // 动态引 scoreMigration：仅补水时加载（懒 chunk），入口不再携带重打分实现
   const m = await import('./scoreMigration');
-  const scored = m.rescoreRecordsIfNeeded(dateFixed, chronotype);
-  // v2 重打分改变了数据：首挂载跳过写回的标记必须撤销，否则 v2 分只在
-  // 内存里、下次启动又算一遍（第 105 轮）
-  return { records: scored.records, needsPersist: scored.migrated, skipFirstPersist: skip && !scored.migrated };
+  const scored = m.rescoreRecordsIfNeeded(dateRes.records, chronotype);
+  // 日期迁移或 v2 重打分任一改动了记录，均须持久化落盘（落盘成功后再由 store 提交日期迁移标记）
+  const needsPersist = dateRes.changed || scored.migrated;
+  return {
+    records: scored.records,
+    needsPersist,
+    needsDateMigrationMark: dateRes.needsMark,
+    skipFirstPersist: skip && !needsPersist,
+  };
 }

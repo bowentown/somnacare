@@ -96,12 +96,17 @@ describe('大肥鱼桌宠：模块级单飞锁、异步回调上下文透传、�
         }),
     );
 
-    // 连续 4 次并发触发（模拟快速修改配置或连点）：只允许发出 1 次 LLM 请求
+    // 1) R06 默认 fail-closed：未显式传入 allowLlm: true 时（如换装/调频），绝不发起任何 LLM 请求
+    await syncPet(records, SAMPLE_PROFILE);
+    expect(generatePetSayLinesLlmMock).not.toHaveBeenCalled();
+
+    // 2) 显式授权 allowLlm: true 时，连续 4 次并发触发只允许发出 1 次 LLM 请求
+    mock.petSync.mockClear();
     await Promise.all([
-      syncPet(records, SAMPLE_PROFILE),
-      syncPet(records, SAMPLE_PROFILE),
-      syncPet(records, SAMPLE_PROFILE),
-      syncPet(records, SAMPLE_PROFILE),
+      syncPet(records, SAMPLE_PROFILE, { allowLlm: true }),
+      syncPet(records, SAMPLE_PROFILE, { allowLlm: true }),
+      syncPet(records, SAMPLE_PROFILE, { allowLlm: true }),
+      syncPet(records, SAMPLE_PROFILE, { allowLlm: true }),
     ]);
     expect(generatePetSayLinesLlmMock).toHaveBeenCalledTimes(1);
 
@@ -117,9 +122,9 @@ describe('大肥鱼桌宠：模块级单飞锁、异步回调上下文透传、�
     expect(asyncPayload.streak).toBe(1);
     expect(String(asyncPayload.say)).toContain('哼，昨晚 91 分算你及格。');
 
-    // 锁释放后下一次调用可再次触发
+    // 锁释放后下一次显式调用可再次触发
     generatePetSayLinesLlmMock.mockResolvedValueOnce(null);
-    await syncPet(records, SAMPLE_PROFILE);
+    await syncPet(records, SAMPLE_PROFILE, { allowLlm: true });
     expect(generatePetSayLinesLlmMock).toHaveBeenCalledTimes(2);
   });
 

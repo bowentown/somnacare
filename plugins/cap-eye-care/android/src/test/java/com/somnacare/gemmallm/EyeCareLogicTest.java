@@ -89,7 +89,7 @@ public class EyeCareLogicTest {
         assertEquals(1.0f, EyeCareScheduleReceiver.autoStrengthFactor(23 * 60 + 30, true, 19 * 60, 23 * 60), 1e-4f);
         assertEquals(1.0f, EyeCareScheduleReceiver.autoStrengthFactor(2 * 60, true, 19 * 60, 23 * 60), 1e-4f);
 
-        // 下一次边界严格晚于 now + 10s
+        // 常规下一次边界：21:55 -> 22:00
         Calendar cal = Calendar.getInstance(TimeZone.getDefault());
         cal.set(2026, Calendar.NOVEMBER, 28, 21, 55, 0);
         cal.set(Calendar.MILLISECOND, 0);
@@ -97,6 +97,22 @@ public class EyeCareLogicTest {
         long next = EyeCareScheduleReceiver.computeNextTriggerMs(
                 nowMs, true, 22 * 60, 7 * 60, false, 19 * 60, 23 * 60);
         assertEquals(nowMs + 5 * 60_000L, next);
+
+        // R12：边界前不足 10 秒（21:59:55）仍必须精确命中 22:00，绝不跳过整夜
+        cal.set(2026, Calendar.NOVEMBER, 28, 21, 59, 55);
+        cal.set(Calendar.MILLISECOND, 0);
+        long nearBoundary = cal.getTimeInMillis();
+        long nearNext = EyeCareScheduleReceiver.computeNextTriggerMs(
+                nearBoundary, true, 22 * 60, 7 * 60, false, 19 * 60, 23 * 60);
+        assertEquals(nearBoundary + 5_000L, nearNext);
+
+        // 恰好处于 22:00:00.000 时应推进到次日 07:00，不重复自激
+        cal.set(2026, Calendar.NOVEMBER, 28, 22, 0, 0);
+        cal.set(Calendar.MILLISECOND, 0);
+        long exactBoundary = cal.getTimeInMillis();
+        long afterExact = EyeCareScheduleReceiver.computeNextTriggerMs(
+                exactBoundary, true, 22 * 60, 7 * 60, false, 19 * 60, 23 * 60);
+        assertEquals(exactBoundary + 9 * 60 * 60_000L, afterExact);
     }
 
     @Test

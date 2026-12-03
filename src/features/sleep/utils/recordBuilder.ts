@@ -77,7 +77,7 @@ export function buildRecordFromWindow(input: BuildInput): BuiltRecord {
     Math.max(0, exactDurationMinutes - 1),
   ));
   const wakeCountUsed = input.userWakeCount ?? (exactDurationMinutes < 15 ? 0 : 1);
-  const generated = generateSleepStages(bedtimeStr, wakeTimeStr, latencyUsed, wakeCountUsed);
+  const generated = generateSleepStages(bedtimeStr, wakeTimeStr, latencyUsed, wakeCountUsed, exactDurationMinutes);
 
   let deepMin = generated.deepMinutes;
   let remMin = generated.remMinutes;

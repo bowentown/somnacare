@@ -282,23 +282,32 @@ export const App: React.FC = () => {
           {hydrated && (
             <main className="flex-1 min-h-0 overflow-hidden pt-safe">
               <div ref={trackRef} className="flex h-full swipe-track" style={{ width: `${TAB_ORDER.length * 100}%` }}>
-                {TAB_ORDER.map((id) => (
-                  <div key={id} className="h-full overflow-y-auto no-scrollbar swipe-pane" style={{ width: `${100 / TAB_ORDER.length}%` }}>
-                    <div className="px-4 pt-3 pb-4 space-y-4 min-h-full flex flex-col">
-                      {mountedPanes.has(id) && (
-                        <PaneErrorBoundary label={PANE_LABELS[id] ?? id}>
-                          <Suspense fallback={<PaneSkeleton />}>
-                            {id === 'today' && <TodayTab />}
-                            {id === 'trends' && <TrendsTab />}
-                            {id === 'coach' && <CoachTab />}
-                            {id === 'eyecare' && <EyeCareTab />}
-                            {id === 'settings' && <SettingsTab />}
-                          </Suspense>
-                        </PaneErrorBoundary>
-                      )}
+                {TAB_ORDER.map((id) => {
+                  const isActivePane = id === activeTab;
+                  return (
+                    <div
+                      key={id}
+                      aria-hidden={!isActivePane || undefined}
+                      inert={!isActivePane || undefined}
+                      className="h-full overflow-y-auto no-scrollbar swipe-pane"
+                      style={{ width: `${100 / TAB_ORDER.length}%` }}
+                    >
+                      <div className="px-4 pt-3 pb-4 space-y-4 min-h-full flex flex-col">
+                        {mountedPanes.has(id) && (
+                          <PaneErrorBoundary label={PANE_LABELS[id] ?? id}>
+                            <Suspense fallback={<PaneSkeleton />}>
+                              {id === 'today' && <TodayTab />}
+                              {id === 'trends' && <TrendsTab />}
+                              {id === 'coach' && <CoachTab />}
+                              {id === 'eyecare' && <EyeCareTab />}
+                              {id === 'settings' && <SettingsTab />}
+                            </Suspense>
+                          </PaneErrorBoundary>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </main>
           )}

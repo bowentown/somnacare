@@ -33,7 +33,7 @@ import { getDayPhase } from '../../../shared/utils/dayPhase';
 interface OneTapSleepTrackerProps {
   /** 到点提醒'好的'后的开始监测信号（时间戳 ms，变化即开始记录） */
   startSignal?: number;
-  onSaveRecord: (record: SleepRecord) => void;
+  onSaveRecord: (record: SleepRecord) => boolean | void;
   theme: ThemeConfig;
   targetDurationHours?: number;
   /** 规律度/提议引擎需要完整记录（同晚已有记录/置信度判据） */
@@ -351,6 +351,9 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
     const shiftApplied =
       adjustedProposal.bedtime !== visibleProposal?.bedtime ||
       adjustedProposal.wakeTime !== visibleProposal?.wakeTime;
+    // 先落盘保存：若存储配额写盘失败则保留提议待重试，绝不提前消费提议
+    const saved = onSaveRecord(built.record);
+    if (saved === false) return;
     if (shiftApplied && (bedShift !== 0 || wakeShift !== 0)) {
       recordAdjustment(adjustedProposal.targetDate, bedShift, wakeShift);
     }
@@ -359,7 +362,6 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
     setCompletedRecord(built.record);
     setSessionTruncated(built.truncated);
     setShowSummaryModal(true);
-    onSaveRecord(built.record);
   };
 
   const handleEditProposal = () => {
@@ -490,13 +492,15 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
     const newRecord = built.record;
     const sessionTruncated = built.truncated;
 
+    // 落盘成功才清会话与弹总结：写盘失败时保留计时上下文以便清理空间后重试
+    const saved = onSaveRecord(newRecord);
+    if (saved === false) return;
     localStorage.removeItem('somnacare_bedtime_start');
     setSleepStartTime(null);
     uiStore.setState({ sleepStartSignal: 0 });
     setCompletedRecord(newRecord);
     setSessionTruncated(sessionTruncated);
     setShowSummaryModal(true);
-    onSaveRecord(newRecord);
   };
 
   const handleCancelSession = async () => {

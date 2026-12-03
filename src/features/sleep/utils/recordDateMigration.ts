@@ -70,19 +70,30 @@ export function migrateRecordDatesToNightKey(
   return { records: out, changed };
 }
 
-/** App 加载入口：未迁移则迁移并写标记（标记不进 records，独立键）。
- *  chronotype 决定 day 作息是否豁免（其口径两侧一致）。
- *  备份兼容见 backup.ts——新版备份恢复时直接写入标记，跳过重复迁移；
- *  旧备份恢复/records-only 导入则对导入数据就地执行本迁移（见各调用点）。 */
+/**
+ * 纯迁移计算（不提前写标记）：返回迁移后记录、是否发生日期变更以及是否需要写完成标记。
+ * 调用方必须在落盘成功后再调用 `markRecordDateMigrationDone()`，防止仅改内存却提前置标导致重启回退。
+ */
+export function maybeMigrateRecordDatesWithInfo(
+  records: SleepRecord[],
+  chronotype: 'night' | 'day' | 'irregular' = 'night',
+): { records: SleepRecord[]; changed: boolean; needsMark: boolean } {
+  if (recordDateMigrationDone()) {
+    return { records, changed: false, needsMark: false };
+  }
+  const { records: migrated, changed } = migrateRecordDatesToNightKey(records, chronotype);
+  migrateShadowDateKeys(chronotype);
+  return { records: migrated, changed: changed > 0, needsMark: true };
+}
+
+/** App 加载入口（兼容旧调用点）：未迁移则迁移并写标记 */
 export function maybeMigrateRecordDates(
   records: SleepRecord[],
   chronotype: 'night' | 'day' | 'irregular' = 'night',
 ): SleepRecord[] {
-  if (recordDateMigrationDone()) return records;
-  const { records: migrated } = migrateRecordDatesToNightKey(records, chronotype);
-  migrateShadowDateKeys(chronotype);
-  markRecordDateMigrationDone();
-  return migrated;
+  const res = maybeMigrateRecordDatesWithInfo(records, chronotype);
+  if (res.needsMark) markRecordDateMigrationDone();
+  return res.records;
 }
 
 /** 影子档案 date 迁移：条目键同为旧口径"目标夜"，随迁同规则；
