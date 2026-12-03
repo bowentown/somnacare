@@ -74,6 +74,8 @@ public final class MusicPlaybackService extends Service {
     private float baseVolume = 0.85f;
     private long sleepTimerEndAt = 0L;
     private boolean isForeground = false;
+    private long activePlaySeq = 0L;
+    private boolean desiredPlaying = false;
 
     private final Runnable ticker = new Runnable() {
         @Override
@@ -143,6 +145,13 @@ public final class MusicPlaybackService extends Service {
         String action = intent.getAction();
         switch (action) {
             case ACTION_PLAY: {
+                long playSeq = intent.getLongExtra("playSeq", 0L);
+                if (playSeq > 0L && playSeq < activePlaySeq) {
+                    break;
+                }
+                if (playSeq > activePlaySeq) {
+                    activePlaySeq = playSeq;
+                }
                 String trackId = intent.getStringExtra("trackId");
                 String title = intent.getStringExtra("title");
                 String artist = intent.getStringExtra("artist");
@@ -154,7 +163,7 @@ public final class MusicPlaybackService extends Service {
                 break;
             }
             case ACTION_TOGGLE:
-                if ("playing".equals(status)) pauseInternal();
+                if ("playing".equals(status) || ("loading".equals(status) && desiredPlaying)) pauseInternal();
                 else resumeInternal();
                 break;
             case ACTION_PAUSE:
@@ -231,12 +240,14 @@ public final class MusicPlaybackService extends Service {
         currentTitle = (title != null && !title.isEmpty()) ? title : "自由音乐";
         currentArtist = artist != null ? artist : "";
         durationMs = 0;
+        desiredPlaying = true;
         status = "loading";
         updateMetadata();
         promoteForeground();
         emitState(null);
 
         if (!requestFocus()) {
+            desiredPlaying = false;
             status = "error";
             emitState("无法获取系统音频焦点");
             return;
@@ -271,6 +282,15 @@ public final class MusicPlaybackService extends Service {
                 if (player != prepared) return;
                 durationMs = Math.max(0, prepared.getDuration());
                 applyPlayerVolume(baseVolume);
+                // 准备期间若用户已暂停、失去焦点或触发白噪音互斥，严格遵守期望态不自动起播
+                if (!desiredPlaying) {
+                    status = "paused";
+                    updateMetadata();
+                    updateMediaSessionState();
+                    promoteForeground();
+                    emitState(null);
+                    return;
+                }
                 prepared.start();
                 status = "playing";
                 updateMetadata();
@@ -309,6 +329,7 @@ public final class MusicPlaybackService extends Service {
     }
 
     private void pauseInternal() {
+        desiredPlaying = false;
         handler.removeCallbacks(ticker);
         if (player != null) {
             try {
@@ -326,6 +347,7 @@ public final class MusicPlaybackService extends Service {
     private void resumeInternal() {
         if (player == null) return;
         if (!requestFocus()) return;
+        desiredPlaying = true;
         try {
             applyPlayerVolume(baseVolume);
             player.start();
@@ -336,6 +358,7 @@ public final class MusicPlaybackService extends Service {
             handler.removeCallbacks(ticker);
             handler.postDelayed(ticker, 500);
         } catch (Exception e) {
+            desiredPlaying = false;
             status = "error";
             emitState("恢复播放失败");
         }
@@ -352,6 +375,8 @@ public final class MusicPlaybackService extends Service {
     }
 
     private void stopInternal() {
+        desiredPlaying = false;
+        activePlaySeq++;
         handler.removeCallbacks(ticker);
         sleepTimerEndAt = 0L;
         releasePlayer();

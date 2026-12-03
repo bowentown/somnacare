@@ -27,6 +27,7 @@ import {
   cacheTrackOffline,
   clearAllOfflineMusicCache,
   playTrack,
+  prewarmActiveSource,
   refreshOfflineCacheIndex,
   removeTrackOfflineCache,
 } from './musicController';
@@ -127,6 +128,11 @@ export const MusicSubpage: React.FC = () => {
   useEffect(() => {
     void refreshOfflineCacheIndex();
   }, []);
+
+  // 打开自由音乐页或切换音源时静默预热洛雪沙箱，消除首次播放收藏曲目的冷启动延迟
+  useEffect(() => {
+    void prewarmActiveSource();
+  }, [activeSourceId]);
 
   const activeSource = useMemo(
     () => sources.find((s) => s.id === activeSourceId) ?? sources[0],

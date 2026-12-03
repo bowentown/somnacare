@@ -91,6 +91,9 @@ public final class MusicHttpClient {
                     if (nextSafe == null) {
                         throw new IOException("重定向目标非安全 HTTPS 地址");
                     }
+                    if (!MusicPlayerLogic.isSameOrigin(currentUrl, nextSafe)) {
+                        headers = MusicPlayerLogic.stripSensitiveHeaders(headers);
+                    }
                     currentUrl = nextSafe;
                     if (code == 303) {
                         method = "GET";

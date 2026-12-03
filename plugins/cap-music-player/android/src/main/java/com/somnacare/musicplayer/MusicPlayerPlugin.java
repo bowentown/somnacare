@@ -27,7 +27,9 @@ import java.util.concurrent.Executors;
  */
 @CapacitorPlugin(name = "MusicPlayer")
 public class MusicPlayerPlugin extends Plugin {
-    private final ExecutorService ioPool = Executors.newFixedThreadPool(3);
+    // 拆分常规 HTTP/音源解析池（8 并发）与大文件离线缓存下载池（2 并发），避免慢歌词或缓存任务饿死切歌解析
+    private final ExecutorService httpPool = Executors.newFixedThreadPool(8);
+    private final ExecutorService cachePool = Executors.newFixedThreadPool(2);
     private MusicCacheStore cacheStore;
 
     @Override
@@ -58,7 +60,8 @@ public class MusicPlayerPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         MusicPlaybackService.setCallback(null);
-        ioPool.shutdownNow();
+        httpPool.shutdownNow();
+        cachePool.shutdownNow();
         super.handleOnDestroy();
     }
 
@@ -91,7 +94,7 @@ public class MusicPlayerPlugin extends Plugin {
         int timeoutMs = call.getInt("timeoutMs", 12000);
         HashMap<String, String> headers = extractHeaders(call.getObject("headers"));
 
-        ioPool.execute(() -> {
+        httpPool.execute(() -> {
             try {
                 MusicHttpClient.HttpResult res = MusicHttpClient.execute(url, method, headers, body, timeoutMs);
                 JSObject ret = new JSObject();
@@ -116,6 +119,7 @@ public class MusicPlayerPlugin extends Plugin {
         String title = call.getString("title", "自由音乐");
         String artist = call.getString("artist", "");
         String url = call.getString("url", "");
+        Long playSeq = call.getLong("playSeq", 0L);
         HashMap<String, String> headers = extractHeaders(call.getObject("headers"));
 
         File cached = cacheStore != null ? cacheStore.findCachedFile(trackId) : null;
@@ -125,6 +129,9 @@ public class MusicPlayerPlugin extends Plugin {
         intent.putExtra("title", title);
         intent.putExtra("artist", artist);
         intent.putExtra("url", url);
+        if (playSeq != null && playSeq > 0L) {
+            intent.putExtra("playSeq", playSeq.longValue());
+        }
         if (cached != null) {
             intent.putExtra("cachedPath", cached.getAbsolutePath());
         }
@@ -218,7 +225,7 @@ public class MusicPlayerPlugin extends Plugin {
         String ext = call.getString("ext", "mp3");
         HashMap<String, String> headers = extractHeaders(call.getObject("headers"));
 
-        ioPool.execute(() -> {
+        cachePool.execute(() -> {
             try {
                 MusicCacheStore.CachedItem item = cacheStore.downloadToCache(trackId, url, headers, ext);
                 JSObject ret = new JSObject();

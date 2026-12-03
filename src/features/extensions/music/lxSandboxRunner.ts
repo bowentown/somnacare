@@ -282,7 +282,7 @@ export async function bootLxSandbox(
             const timer = setTimeout(() => {
               pendingCalls.delete(id);
               rej(new Error('音源脚本响应超时'));
-            }, 12000);
+            }, 7500);
             pendingCalls.set(id, {
               resolve: (v) => res(v as T),
               reject: rej,
@@ -325,6 +325,7 @@ export async function bootLxSandbox(
       }
 
       if (msg.kind === 'http_req') {
+        if (disposed) return;
         void musicHttpRequest(msg.payload)
           .then((res) => {
             if (!disposed) {
@@ -449,22 +450,57 @@ async function bootFallbackSandbox(code: string, meta: LxScriptMeta): Promise<Lx
   };
 }
 
+const inflightSandboxes = new Map<
+  string,
+  { codeHash: string; version: number; promise: Promise<LxSandboxInstance> }
+>();
+const sourceVersions = new Map<string, number>();
+
 export async function getOrBootLxSandbox(sourceId: string, scriptCode: string): Promise<LxSandboxInstance> {
   const digest = hashCode(scriptCode);
   const existing = activeSandboxes.get(sourceId);
   if (existing && existing.codeHash === digest) {
     return existing.instance;
   }
+  const inflight = inflightSandboxes.get(sourceId);
+  if (inflight && inflight.codeHash === digest) {
+    return inflight.promise;
+  }
+
   if (existing) {
     existing.instance.dispose();
     activeSandboxes.delete(sourceId);
   }
-  const instance = await bootLxSandbox(scriptCode);
-  activeSandboxes.set(sourceId, { codeHash: digest, instance });
-  return instance;
+  const version = (sourceVersions.get(sourceId) ?? 0) + 1;
+  sourceVersions.set(sourceId, version);
+
+  const promise = bootLxSandbox(scriptCode)
+    .then((instance) => {
+      // 启动期间若该音源被删除或覆盖，立即释放孤儿沙箱并拒绝，绝不回写缓存
+      if (sourceVersions.get(sourceId) !== version) {
+        instance.dispose();
+        throw new Error('音源已移除或已更新');
+      }
+      inflightSandboxes.delete(sourceId);
+      activeSandboxes.set(sourceId, { codeHash: digest, instance });
+      return instance;
+    })
+    .catch((err) => {
+      const cur = inflightSandboxes.get(sourceId);
+      if (cur && cur.version === version) {
+        inflightSandboxes.delete(sourceId);
+      }
+      throw err;
+    });
+
+  inflightSandboxes.set(sourceId, { codeHash: digest, version, promise });
+  return promise;
 }
 
 export function disposeLxSandbox(sourceId: string): void {
+  // 推进版本号：令任何正在初始化中的旧沙箱完成后自动自我释放
+  sourceVersions.set(sourceId, (sourceVersions.get(sourceId) ?? 0) + 1);
+  inflightSandboxes.delete(sourceId);
   const existing = activeSandboxes.get(sourceId);
   if (existing) {
     existing.instance.dispose();

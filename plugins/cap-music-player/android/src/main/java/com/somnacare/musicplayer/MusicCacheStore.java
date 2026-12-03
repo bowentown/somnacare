@@ -77,7 +77,10 @@ public final class MusicCacheStore {
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(15000);
                 conn.setReadTimeout(30000);
-                conn.setRequestProperty("User-Agent", "SomnaCare-Music/1.0 (Android)");
+                conn.setRequestProperty(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                );
                 for (Map.Entry<String, String> entry : headers.entrySet()) {
                     conn.setRequestProperty(entry.getKey(), entry.getValue());
                 }
@@ -87,6 +90,9 @@ public final class MusicCacheStore {
                     if (loc == null || loc.isEmpty()) throw new IOException("重定向缺少 Location");
                     String nextSafe = MusicPlayerLogic.normalizeHttpsUrl(new URL(urlObj, loc).toString());
                     if (nextSafe == null) throw new IOException("重定向目标非安全 HTTPS");
+                    if (!MusicPlayerLogic.isSameOrigin(currentUrl, nextSafe)) {
+                        headers = MusicPlayerLogic.stripSensitiveHeaders(headers);
+                    }
                     currentUrl = nextSafe;
                     continue;
                 }

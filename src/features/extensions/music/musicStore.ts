@@ -152,13 +152,56 @@ export function setActiveSource(id: string): void {
   });
 }
 
+const CREDENTIAL_PARAM_RE = /(?:^|[?&])(t|s|u|p|token|password|auth|apikey|api_key|key)=/i;
+
+/** 剥离可能包含私服鉴权参数的 URL，防止收藏或备份泄露可重放凭据（R04） */
+function stripCredentialUrl(raw?: string): string | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (CREDENTIAL_PARAM_RE.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+/** 备份导出白名单：剔除 directUrl 及任何含鉴权参数的链接，仅保留纯曲目元信息 */
+export function sanitizeTrackForBackup(track: MusicTrack): MusicTrack {
+  const safe: MusicTrack = {
+    id: track.id,
+    rawId: track.rawId,
+    sourceId: track.sourceId,
+    platform: track.platform,
+    title: track.title,
+    artist: track.artist,
+  };
+  if (track.album) safe.album = track.album;
+  if (typeof track.durationSec === 'number') safe.durationSec = track.durationSec;
+  if (typeof track.addedAt === 'number') safe.addedAt = track.addedAt;
+  const safeCover = stripCredentialUrl(track.coverUrl);
+  if (safeCover) safe.coverUrl = safeCover;
+  if (track.extra && typeof track.extra === 'object') {
+    const cleanExtra: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(track.extra)) {
+      if (/token|pass|secret|auth|cookie/i.test(k)) continue;
+      if (typeof v === 'string' && CREDENTIAL_PARAM_RE.test(v)) continue;
+      cleanExtra[k] = v;
+    }
+    if (Object.keys(cleanExtra).length > 0) safe.extra = cleanExtra;
+  }
+  return safe;
+}
+
 export function toggleFavoriteTrack(track: MusicTrack): boolean {
   let added = false;
+  const cleanTrack: MusicTrack = {
+    ...track,
+    coverUrl: stripCredentialUrl(track.coverUrl),
+    directUrl: stripCredentialUrl(track.directUrl),
+  };
   musicStore.setState((prev) => {
-    const exists = prev.favorites.some((f) => f.id === track.id);
+    const exists = prev.favorites.some((f) => f.id === cleanTrack.id);
     const favorites = exists
-      ? prev.favorites.filter((f) => f.id !== track.id)
-      : [{ ...track, addedAt: Date.now() }, ...prev.favorites];
+      ? prev.favorites.filter((f) => f.id !== cleanTrack.id)
+      : [{ ...cleanTrack, addedAt: Date.now() }, ...prev.favorites];
     added = !exists;
     const next: MusicStoreState = { ...prev, favorites };
     persistMusicState(next);
@@ -212,7 +255,7 @@ registerBackupSlice({
     return {
       sources: safeSources,
       activeSourceId: st.activeSourceId,
-      favorites: st.favorites,
+      favorites: st.favorites.map(sanitizeTrackForBackup),
       quality: st.quality,
       loopMode: st.loopMode,
     };

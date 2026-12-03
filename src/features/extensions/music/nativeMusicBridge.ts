@@ -22,6 +22,8 @@ export interface NativePlayOpts {
   artist: string;
   url: string;
   headers?: Record<string, string>;
+  /** 单调递增播放代次，供原生服务丢弃乱序/过期的异步起播 Intent */
+  playSeq?: number;
 }
 
 export interface MusicStateEvent {

@@ -57,4 +57,24 @@ public class MusicPlayerLogicTest {
         assertTrue(mid > 0f && mid < 1f);
         assertTrue(MusicPlayerLogic.computeFadeFactor(6_000L) > mid);
     }
+
+    @Test
+    public void sameOriginAndSensitiveHeaderStrippingProtectRedirectCredentials() {
+        assertTrue(MusicPlayerLogic.isSameOrigin("https://music.example.com/a", "https://music.example.com:443/b"));
+        assertFalse(MusicPlayerLogic.isSameOrigin("https://music.example.com/a", "https://cdn.other.com/b"));
+        assertFalse(MusicPlayerLogic.isSameOrigin("https://music.example.com:8443/a", "https://music.example.com/b"));
+
+        Map<String, String> hdrs = new HashMap<>();
+        hdrs.put("Authorization", "Bearer secret-token");
+        hdrs.put("Cookie", "sid=123");
+        hdrs.put("X-Api-Key", "k-1");
+        hdrs.put("Referer", "https://music.example.com/");
+        hdrs.put("User-Agent", "Mozilla/5.0");
+        Map<String, String> stripped = MusicPlayerLogic.stripSensitiveHeaders(hdrs);
+        assertNull(stripped.get("Authorization"));
+        assertNull(stripped.get("Cookie"));
+        assertNull(stripped.get("X-Api-Key"));
+        assertEquals("https://music.example.com/", stripped.get("Referer"));
+        assertEquals("Mozilla/5.0", stripped.get("User-Agent"));
+    }
 }

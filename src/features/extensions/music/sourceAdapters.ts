@@ -544,10 +544,8 @@ export async function searchTracks(
     const songs: any[] = resp?.searchResult3?.song || [];
     return songs.map((s) => {
       const rawId = String(s.id);
-      const streamParams = buildSubsonicAuthParams(source);
-      streamParams.set('id', rawId);
-      const coverParams = buildSubsonicAuthParams(source);
-      if (s.coverArt) coverParams.set('id', String(s.coverArt));
+      // 安全边界（R04）：绝不把含用户名/salt/md5(password+salt) 的签权 URL 写入 Track 对象，
+      // 防止收藏与 JSON 备份携带可重放凭据；播放时由 resolveTrackStream 实时签名。
       return {
         id: `${source.id}:custom:${rawId}`,
         rawId,
@@ -557,8 +555,7 @@ export async function searchTracks(
         artist: String(s.artist || '未知艺人'),
         album: s.album ? String(s.album) : undefined,
         durationSec: s.duration ? Number(s.duration) : undefined,
-        coverUrl: s.coverArt ? `${cleanBase}/rest/getCoverArt.view?${coverParams.toString()}` : undefined,
-        directUrl: `${cleanBase}/rest/stream.view?${streamParams.toString()}`,
+        extra: s.coverArt ? { coverArt: String(s.coverArt) } : undefined,
       };
     });
   }
@@ -907,8 +904,25 @@ async function fetchLrclibFallback(title: string, artist: string): Promise<strin
   }
 }
 
-/** 静默获取 LRC 歌词（优先音源自带 → 平台原生公开歌词 → 跨平台关键词/LRCLIB 兜底） */
-export async function fetchTrackLyric(source: MusicSourceConfig | undefined, track: MusicTrack): Promise<string> {
+export interface FetchLyricOptions {
+  /** 是否正从本地离线缓存播放：私有源缓存播放不触发外部网络请求 */
+  isCached?: boolean;
+  /** 是否允许跨平台公开词库兜底（私有源默认关闭，仅公开洛雪源或用户主动点击匹配时允许） */
+  allowPublicFallback?: boolean;
+}
+
+/** 静默获取 LRC 歌词（严格遵守私有源边界：私有曲库默认不向第三方公开词库泄露收听元信息） */
+export async function fetchTrackLyric(
+  source: MusicSourceConfig | undefined,
+  track: MusicTrack,
+  opts: FetchLyricOptions = {},
+): Promise<string> {
+  const isPrivateSource = source?.kind === 'subsonic' || source?.kind === 'custom_http';
+  // 私有曲库在离线缓存模式下默认不发出任何外部网络请求（除非用户主动点击获取歌词）
+  if (isPrivateSource && opts.isCached && !opts.allowPublicFallback) {
+    return '';
+  }
+
   try {
     // 1) 音源自带歌词通道（Subsonic / custom_http / 声明了 lyric 动作的洛雪脚本）
     if (source?.kind === 'subsonic') {
@@ -923,22 +937,26 @@ export async function fetchTrackLyric(source: MusicSourceConfig | undefined, tra
         const subLrc = String(json?.['subsonic-response']?.lyrics?.value || '').trim();
         if (subLrc) return subLrc;
       }
-    } else if (source?.kind === 'custom_http' && source.lyricUrlTemplate) {
-      const url = fillUrlTemplate(source.lyricUrlTemplate, {
-        id: track.rawId,
-        query: `${track.title} ${track.artist}`,
-      });
-      const headers: Record<string, string> = {};
-      if (source.authHeader) headers.Authorization = source.authHeader;
-      const res = await musicHttpRequest({ url, headers });
-      let customLrc = '';
-      try {
-        const json = JSON.parse(res.body);
-        customLrc = String(json?.lyric ?? json?.lrc ?? json?.data?.lyric ?? '').trim();
-      } catch {
-        customLrc = res.body.trim();
+      if (!opts.allowPublicFallback) return '';
+    } else if (source?.kind === 'custom_http') {
+      if (source.lyricUrlTemplate) {
+        const url = fillUrlTemplate(source.lyricUrlTemplate, {
+          id: track.rawId,
+          query: `${track.title} ${track.artist}`,
+        });
+        const headers: Record<string, string> = {};
+        if (source.authHeader) headers.Authorization = source.authHeader;
+        const res = await musicHttpRequest({ url, headers });
+        let customLrc = '';
+        try {
+          const json = JSON.parse(res.body);
+          customLrc = String(json?.lyric ?? json?.lrc ?? json?.data?.lyric ?? '').trim();
+        } catch {
+          customLrc = res.body.trim();
+        }
+        if (customLrc) return customLrc;
       }
-      if (customLrc) return customLrc;
+      if (!opts.allowPublicFallback) return '';
     } else if (source?.kind === 'lx_script' && source.scriptCode) {
       const declared = source.lxSources?.[track.platform];
       if (declared?.actions?.includes('lyric')) {
@@ -955,6 +973,9 @@ export async function fetchTrackLyric(source: MusicSourceConfig | undefined, tra
           // 脚本歌词失败后继续走标准平台兜底
         }
       }
+    } else if (!source && track.platform === 'custom' && !opts.allowPublicFallback) {
+      // 无源且非公开平台的离线自定义曲目，默认不外发元信息
+      return '';
     }
 
     // 2) 全平台标准公开 LRC 歌词接口（适配 fish_music 等仅提供 musicUrl 的洛雪自定义源）

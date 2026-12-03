@@ -487,7 +487,7 @@ export const MusicPlayerSheet: React.FC<MusicPlayerSheetProps> = ({ theme }) => 
                 type="button"
                 onClick={() => {
                   tapTick();
-                  void retryFetchLyrics();
+                  void retryFetchLyrics(true);
                 }}
                 className={`mt-1 px-3 py-1 rounded-full text-[11px] font-medium border ${theme.cardBorder} bg-white/[0.04] ${theme.textSecondary} cursor-pointer`}
               >
