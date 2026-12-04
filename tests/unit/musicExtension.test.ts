@@ -7,18 +7,23 @@ import {
 import { bootLxSandbox, parseLxScriptMeta } from '../../src/features/extensions/music/lxSandboxRunner';
 import {
   __resetMusicControllerCacheForTest,
+  cacheTracksBatchOffline,
   playFavoritePlaylist,
   playTrack,
   syncFavoritesManifestToNative,
 } from '../../src/features/extensions/music/musicController';
 import {
   addOrUpdateSource,
+  clearRecentTracks,
   clearUpcomingQueue,
   DEFAULT_DESKTOP_LYRIC_CONFIG,
   enqueuePlayNext,
   importFavoriteTracks,
+  MAX_RECENT_TRACKS,
   musicStore,
   patchDesktopLyric,
+  recordRecentTrack,
+  removeFavoriteTracks,
   removeFromQueue,
   removeSource,
   sanitizeDesktopLyricConfig,
@@ -55,6 +60,7 @@ describe('music extension core', () => {
       sources: [],
       activeSourceId: null,
       favorites: [],
+      recentTracks: [],
       queue: [],
       currentTrack: null,
       status: 'idle',
@@ -72,6 +78,7 @@ describe('music extension core', () => {
       errorMessage: null,
       cachedMap: {},
       cachingIds: {},
+      batchCacheProgress: null,
       playerSheetOpen: false,
       queueSheetOpen: false,
       desktopLyricSheetOpen: false,
@@ -650,5 +657,76 @@ describe('music extension core', () => {
     expect(imported).toBeDefined();
     expect(imported?.coverUrl).toBeUndefined();
     expect(imported?.directUrl).toBeUndefined();
+  });
+
+  it('最近播放历史自动去重置顶、上限 50 首、R04 脱敏及批量移出/串行批量离线缓存闭环', async () => {
+    for (let i = 0; i < MAX_RECENT_TRACKS + 5; i += 1) {
+      recordRecentTrack({
+        id: `s:wy:${i}`,
+        rawId: String(i),
+        sourceId: 's',
+        platform: 'wy',
+        title: `夜曲 ${i}`,
+        artist: '极光',
+        directUrl: 'https://nav.example.com/s?p=secretpass',
+      });
+    }
+    const recent = musicStore.getState().recentTracks;
+    expect(recent).toHaveLength(MAX_RECENT_TRACKS);
+    expect(recent[0].title).toBe(`夜曲 ${MAX_RECENT_TRACKS + 4}`);
+    expect(recent[0].directUrl).toBeUndefined();
+
+    // 重复播放旧曲目应去重并置顶
+    recordRecentTrack({
+      id: 's:wy:10',
+      rawId: '10',
+      sourceId: 's',
+      platform: 'wy',
+      title: '夜曲 10',
+      artist: '极光',
+    });
+    expect(musicStore.getState().recentTracks[0].id).toBe('s:wy:10');
+    expect(musicStore.getState().recentTracks).toHaveLength(MAX_RECENT_TRACKS);
+
+    // 备份导出与恢复保留最近播放
+    const slice = listBackupSlices().find((s) => s.id === 'music_extension');
+    const exported = slice!.exportSlice() as any;
+    expect(exported.recentTracks).toHaveLength(MAX_RECENT_TRACKS);
+    clearRecentTracks();
+    expect(musicStore.getState().recentTracks).toHaveLength(0);
+    slice!.importSlice(exported);
+    expect(musicStore.getState().recentTracks[0].id).toBe('s:wy:10');
+
+    // 批量移出收藏
+    const tA = { id: 's:wy:a', rawId: 'a', sourceId: 's', platform: 'wy' as const, title: '曲 A', artist: '甲' };
+    const tB = { id: 's:wy:b', rawId: 'b', sourceId: 's', platform: 'wy' as const, title: '曲 B', artist: '乙' };
+    const tC = { id: 's:wy:c', rawId: 'c', sourceId: 's', platform: 'wy' as const, title: '曲 C', artist: '丙' };
+    importFavoriteTracks([tA, tB, tC]);
+    expect(removeFavoriteTracks(['s:wy:a', 's:wy:c'])).toBe(2);
+    expect(musicStore.getState().favorites.map((f) => f.id)).toEqual(['s:wy:b']);
+
+    // 串行批量离线缓存自动跳过已缓存项
+    addOrUpdateSource({
+      id: 's',
+      kind: 'custom_http',
+      name: '测试直链源',
+      enabled: true,
+      addedAt: 1,
+      playUrlTemplate: 'https://api.example.com/play?id={id}',
+    });
+    musicStore.setState({ cachedMap: { 's:wy:a': 2048 } });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('.mp3')) {
+        return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 });
+      }
+      return new Response(JSON.stringify({ url: 'https://cdn.example.com/audio.mp3' }), { status: 200 });
+    });
+
+    const batchRes = await cacheTracksBatchOffline([tA, tB]);
+    expect(batchRes).toEqual({ cached: 1, skipped: 1, failed: 0, cancelled: false });
+    expect(musicStore.getState().batchCacheProgress).toBeNull();
+    expect(musicStore.getState().cachedMap['s:wy:b']).toBeGreaterThan(0);
+    fetchSpy.mockRestore();
   });
 });

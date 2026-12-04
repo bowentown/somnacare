@@ -18,14 +18,16 @@ import {
   uiStore,
   useUIStore,
 } from '../shared/store/uiStore';
-import { BedtimeReminder } from '../features/sleep/components/BedtimeReminder';
 import { isNativePlatform } from '../features/sleep/utils/nativeAlarmScheduler';
 import { eyeCareInAppStyles, isInEyeCareWindow } from '../features/eyecare/utils/eyeCare';
 import { clearPendingArrival } from '../features/pet/services/travelService';
 import { ConfirmDialogHost } from '../shared/ui/ConfirmDialogHost';
 import { useAlarmRinging } from './hooks/useAlarmRinging';
 
-// 首屏不可见的全屏弹层（实时监测含 730 行 audioSynth、手动补录、图鉴与明信片）全部懒加载
+// 首屏不可见的全屏弹层（实时监测含 730 行 audioSynth、手动补录、图鉴、明信片与 Web 就寝提醒）全部懒加载
+const BedtimeReminder = lazy(() =>
+  import('../features/sleep/components/BedtimeReminder').then((m) => ({ default: m.BedtimeReminder })),
+);
 const ActiveSleepModal = lazy(() =>
   import('../features/sleep/components/ActiveSleepModal').then((m) => ({ default: m.ActiveSleepModal })),
 );
@@ -93,26 +95,28 @@ export const AppOverlays: React.FC = () => {
 
       {/* Web 预览就寝到点提醒 */}
       {!isNativePlatform() && bedtimeReminder && (
-        <BedtimeReminder
-          theme={currentTheme}
-          phase={bedtimeReminder}
-          onGood={() => uiStore.setState({ bedtimeReminder: 'good' })}
-          onIgnore={() => uiStore.setState({ bedtimeReminder: 'ignore' })}
-          onDone={(finalPhase) => {
-            if (finalPhase === 'good') {
-              const now = Date.now();
-              try {
-                localStorage.setItem('somnacare_bedtime_start', String(now));
-              } catch {
-                /* ignore */
+        <Suspense fallback={null}>
+          <BedtimeReminder
+            theme={currentTheme}
+            phase={bedtimeReminder}
+            onGood={() => uiStore.setState({ bedtimeReminder: 'good' })}
+            onIgnore={() => uiStore.setState({ bedtimeReminder: 'ignore' })}
+            onDone={(finalPhase) => {
+              if (finalPhase === 'good') {
+                const now = Date.now();
+                try {
+                  localStorage.setItem('somnacare_bedtime_start', String(now));
+                } catch {
+                  /* ignore */
+                }
+                uiStore.setState({ sleepStartSignal: now });
+                setActiveTab('today');
+                showToast('晚安💤');
               }
-              uiStore.setState({ sleepStartSignal: now });
-              setActiveTab('today');
-              showToast('晚安💤');
-            }
-            uiStore.setState({ bedtimeReminder: null });
-          }}
-        />
+              uiStore.setState({ bedtimeReminder: null });
+            }}
+          />
+        </Suspense>
       )}
 
       {/* 全局闹钟响铃横幅 */}

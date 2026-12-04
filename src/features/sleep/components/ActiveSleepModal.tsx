@@ -1,16 +1,17 @@
 import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { Volume2, Sparkles, X, Check, CloudRain, Waves, Flower2, Sunrise, CloudSun, Coffee, CloudFog } from 'lucide-react';
+import { Volume2, Sparkles, X, CloudRain, Waves, Flower2, ListMusic } from 'lucide-react';
 import MoonDisc from '../../../shared/ui/MoonDisc';
 import { getMoonInfo } from '../../../shared/utils/moonPhase';
 import { sleepAudio } from '../../intervention/utils/audioSynth';
+import { useMusicStore } from '../../extensions/music/musicStore';
 import { buildRecordFromWindow } from '../utils/recordBuilder';
 import { SleepRecord, WakingMood } from '../../../shared/types/sleep';
-import { HABIT_OPTIONS } from '../../intervention/utils/habitCatalog';
 import { ThemeConfig } from '../../../shared/theme/themeStyles';
 import { useModalA11y } from '../../../shared/utils/modalA11y';
 import { confirmDialog } from '../../../shared/ui/ConfirmDialogHost';
 import { tapTick } from '../../../shared/utils/haptics';
+import { ActiveSleepWakeupForm } from './ActiveSleepWakeupForm';
 import {
   ACTIVE_SLEEP_SESSION_KEY,
   ACTIVE_SLEEP_SESSION_MAX_MS,
@@ -51,6 +52,11 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
   const [micError, setMicError] = useState<string | null>(null);
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
   const [activeSound, setActiveSound] = useState<'rain' | 'ocean' | 'bowl'>('rain');
+  const musicFavCount = useMusicStore((s) => s.favorites.length);
+  const musicStatus = useMusicStore((s) => s.status);
+  const musicTrack = useMusicStore((s) => s.currentTrack);
+  const musicTimerEndAt = useMusicStore((s) => s.sleepTimerEndAt);
+  const isMusicBedtimePlaying = musicStatus === 'playing' || musicStatus === 'loading';
   // 会话恢复标记：从进程死亡中续上的会话，展示一行"计时未中断"提示
   const [sessionRestored, setSessionRestored] = useState(false);
 
@@ -356,6 +362,23 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
     }
   };
 
+  const toggleBedtimeFavorites = async () => {
+    tapTick();
+    const ctrl = await import('../../extensions/music/musicController');
+    if (isMusicBedtimePlaying) {
+      await ctrl.pauseMusic();
+      return;
+    }
+    if (isAudioPlaying) {
+      sleepAudio.stop();
+      setIsAudioPlaying(false);
+    }
+    if (musicFavCount > 0 && !musicTimerEndAt) {
+      await ctrl.setMusicSleepTimer(30);
+    }
+    await ctrl.playFavoritePlaylist();
+  };
+
   const handleFinishSleep = () => {
     tapTick();
     sleepAudio.stop();
@@ -568,18 +591,24 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
             </div>
           </div>
 
-          {/* Ambient Soundscape Quick Controls */}
+          {/* Ambient Soundscape & Favorites Bedtime Quick Controls */}
           <div className="w-full max-w-xs">
-            <div className={`flex items-center justify-between text-xs ${theme.textMuted} mb-2 px-1`}>
-              <span>助眠白噪音伴睡</span>
-              {isAudioPlaying && <span className={`${theme.accentText} text-[11px]`}>正在播放中</span>}
+            <div className={`flex items-center justify-between text-xs ${theme.textMuted} mb-2 px-1 gap-2`}>
+              <span>助眠伴睡声音</span>
+              {isMusicBedtimePlaying && musicTrack ? (
+                <span className={`${theme.accentText} text-[11px] truncate max-w-[170px]`}>
+                  ♪ {musicTrack.title}
+                </span>
+              ) : isAudioPlaying ? (
+                <span className={`${theme.accentText} text-[11px]`}>正在播放中</span>
+              ) : null}
             </div>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-4 gap-1.5">
               {(
                 [
-                  { type: 'rain' as const, icon: CloudRain, label: '雨声', desc: '窗畔细雨' },
-                  { type: 'ocean' as const, icon: Waves, label: '海浪', desc: '深海潮汐' },
-                  { type: 'bowl' as const, icon: Flower2, label: '颂钵', desc: '冥想音景' },
+                  { type: 'rain' as const, icon: CloudRain, label: '雨声', desc: '细雨' },
+                  { type: 'ocean' as const, icon: Waves, label: '海浪', desc: '潮汐' },
+                  { type: 'bowl' as const, icon: Flower2, label: '颂钵', desc: '冥想' },
                 ]
               ).map((s) => {
                 const Icon = s.icon;
@@ -587,8 +616,9 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
                 return (
                   <button
                     key={s.type}
+                    type="button"
                     onClick={() => toggleSound(s.type)}
-                    className={`py-2 px-2.5 rounded-xl border text-xs flex flex-col items-center gap-1 transition-transform transition-colors ${
+                    className={`py-2 px-1.5 rounded-xl border text-xs flex flex-col items-center gap-1 transition-transform transition-colors cursor-pointer ${
                       active
                         ? `${theme.navActiveBg} border ${theme.cardInnerBorder} ${theme.accentText}`
                         : `${theme.cardInnerBg} border ${theme.cardInnerBorder} ${theme.textSecondary} hover:opacity-80`
@@ -600,128 +630,46 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
                   </button>
                 );
               })}
+
+              <button
+                type="button"
+                onClick={() => void toggleBedtimeFavorites()}
+                aria-label="播放或暂停收藏歌单伴睡"
+                className={`py-2 px-1.5 rounded-xl border text-xs flex flex-col items-center gap-1 transition-transform transition-colors cursor-pointer ${
+                  isMusicBedtimePlaying
+                    ? `${theme.navActiveBg} border ${theme.accentBorder} ${theme.accentText}`
+                    : `${theme.cardInnerBg} border ${theme.cardInnerBorder} ${theme.textSecondary} hover:opacity-80`
+                }`}
+              >
+                <ListMusic className={`w-4 h-4 ${isMusicBedtimePlaying ? theme.accentText : theme.textMuted}`} />
+                <span>收藏</span>
+                <span className={`text-[10px] ${theme.textMuted}`}>
+                  {isMusicBedtimePlaying ? '30分淡出' : musicFavCount > 0 ? `${musicFavCount}首` : '歌单'}
+                </span>
+              </button>
             </div>
           </div>
         </div>
       ) : (
-        /* Morning wake-up checkin */
-        <div className="relative z-10 flex-1 flex flex-col justify-center my-4 max-w-sm mx-auto w-full">
-          <div className="text-center mb-5">
-            <div className="inline-flex p-3 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20 mb-2">
-              <Sparkles className="w-6 h-6" />
-            </div>
-            <h3 className={`text-xl font-bold ${theme.textPrimary}`}>早安！醒来晨检</h3>
-            <p className={`text-xs ${theme.textMuted} mt-1`}>记录清晨主观感受，结合超昼夜节律模型生成睡眠报告（估算参考）</p>
-          </div>
-
-          {/* Mood selection */}
-          <div className="mb-4">
-            <label className={`block text-xs font-medium ${theme.textSecondary} mb-2`}>醒来状态感受</label>
-            <div className="grid grid-cols-4 gap-2">
-              {(
-                [
-                  { key: 'refreshed', icon: Sunrise, label: '精力充沛' },
-                  { key: 'neutral', icon: CloudSun, label: '平稳自然' },
-                  { key: 'tired', icon: Coffee, label: '略带倦意' },
-                  { key: 'groggy', icon: CloudFog, label: '昏睡困滞' },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={item.key}
-                  onClick={() => setSelectedMood(item.key)}
-                  className={`p-2.5 rounded-xl border flex flex-col items-center gap-1 text-xs transition-transform transition-colors ${
-                    selectedMood === item.key
-                      ? `${theme.navActiveBg} border ${theme.cardInnerBorder} ${theme.accentText}`
-                      : `${theme.cardInnerBg} border ${theme.cardInnerBorder} ${theme.textMuted} hover:opacity-80`
-                  }`}
-                >
-                  {(() => {
-                    const Icon = item.icon;
-                    return <Icon className={`w-5 h-5 ${selectedMood === item.key ? theme.accentText : theme.textMuted}`} />;
-                  })()}
-                  <span className="text-[11px]">{item.label}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Awakenings slider */}
-          <div className={`mb-4 ${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-xl p-3`}>
-            <div className={`flex justify-between text-xs ${theme.textSecondary} mb-1.5`}>
-              <span>夜间醒来次数</span>
-              <span className={`font-semibold ${theme.accentText}`}>{wakeCount} 次</span>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={6}
-              value={wakeCount}
-              onChange={(e) => setWakeCount(Number(e.target.value))}
-              className="w-full"
-              style={{ accentColor: theme.accentHex }}
-            />
-          </div>
-
-          {/* Sleep latency slider：此前硬编码 14 分钟冒充实测值 */}
-          <div className={`mb-4 ${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-xl p-3`}>
-            <div className={`flex justify-between text-xs ${theme.textSecondary} mb-1.5`}>
-              <span>昨晚躺下后大约多久睡着</span>
-              <span className={`font-semibold ${theme.accentText}`}>{latencyMinutes} 分钟</span>
-            </div>
-            <input
-              type="range"
-              min={5}
-              max={60}
-              step={5}
-              value={latencyMinutes}
-              onChange={(e) => { setLatencyMinutes(Number(e.target.value)); setLatencyTouched(true); }}
-              className="w-full"
-              style={{ accentColor: theme.accentHex }}
-            />
-          </div>
-
-          {/* 睡前习惯多选：此前状态从未接线，硬编码"热水澡+阅读"入库 */}
-          <div className={`mb-4 ${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-xl p-3`}>
-            <div className={`text-xs ${theme.textSecondary} mb-2`}>昨晚睡前做了什么（可多选）</div>
-            <div className="flex flex-wrap gap-1.5">
-              {HABIT_OPTIONS.map((h) => {
-                const on = selectedHabits.includes(h.id);
-                return (
-                  <button
-                    key={h.id}
-                    type="button"
-                    onClick={() => setSelectedHabits((prev) => prev.includes(h.id) ? prev.filter((x) => x !== h.id) : [...prev, h.id])}
-                    style={on ? { backgroundColor: `${theme.accentHex}26`, borderColor: theme.accentHex } : undefined}
-                    className={`px-2.5 py-1 rounded-full text-[10px] font-bold border transition-transform transition-colors cursor-pointer active:scale-95 ${on ? `${theme.accentText} border` : `${theme.textSecondary} ${theme.cardBg} border-slate-600`}`}
-                  >
-                    {h.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Dream diary input */}
-          <div className="mb-4">
-            <label className={`block text-xs font-medium ${theme.textSecondary} mb-1.5`}>昨夜梦境记录 (选填)</label>
-            <textarea
-              value={dreamNotes}
-              onChange={(e) => setDreamNotes(e.target.value)}
-              placeholder="还记得做过的梦吗？输入几个关键词或画面..."
-              rows={2}
-              className={`w-full ${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-xl p-3 text-xs ${theme.textSecondary} placeholder-slate-400 focus:outline-none ${theme.focusRing}`}
-            />
-          </div>
-
-          {/* Confirm & Save Button */}
-          <button
-            onClick={handleFinishSleep}
-            className={`w-full py-3.5 px-4 rounded-xl ${theme.accentBg} ${theme.accentFg} font-medium text-sm shadow-lg flex items-center justify-center gap-2 active:scale-[0.98] transition-transform transition-colors`}
-          >
-            <Check className="w-4 h-4" />
-            <span>生成睡眠质量分析报告</span>
-          </button>
-        </div>
+        <ActiveSleepWakeupForm
+          theme={theme}
+          selectedMood={selectedMood}
+          onSelectMood={setSelectedMood}
+          wakeCount={wakeCount}
+          onChangeWakeCount={setWakeCount}
+          latencyMinutes={latencyMinutes}
+          onChangeLatency={(m) => {
+            setLatencyMinutes(m);
+            setLatencyTouched(true);
+          }}
+          selectedHabits={selectedHabits}
+          onToggleHabit={(id) =>
+            setSelectedHabits((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+          }
+          dreamNotes={dreamNotes}
+          onChangeDreamNotes={setDreamNotes}
+          onConfirmFinish={handleFinishSleep}
+        />
       )}
 
       {/* Bottom Action Bar */}

@@ -87,10 +87,18 @@ export interface CachedTrackInfo {
   sizeBytes: number;
 }
 
+export interface BatchCacheProgress {
+  total: number;
+  done: number;
+  failed: number;
+  currentTitle: string;
+}
+
 export interface MusicStoreState {
   sources: MusicSourceConfig[];
   activeSourceId: string | null;
   favorites: MusicTrack[];
+  recentTracks: MusicTrack[];
   queue: MusicTrack[];
   currentTrack: MusicTrack | null;
   status: PlaybackStatus;
@@ -108,6 +116,7 @@ export interface MusicStoreState {
   errorMessage: string | null;
   cachedMap: Record<string, number>;
   cachingIds: Record<string, boolean>;
+  batchCacheProgress: BatchCacheProgress | null;
   playerSheetOpen: boolean;
   queueSheetOpen: boolean;
   desktopLyricSheetOpen: boolean;

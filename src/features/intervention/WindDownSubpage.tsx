@@ -5,16 +5,20 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ListMusic,
   Moon,
   Music2,
+  Pause,
+  Play,
   Sparkles,
 } from 'lucide-react';
 import { SubpageShell } from '../../shared/ui/SubpageShell';
 import { getCurrentTheme, useProfileStore } from '../../shared/store/profileStore';
-import { hapticConfirm, hapticSwitch } from '../../shared/utils/haptics';
+import { hapticConfirm, hapticSwitch, tapTick } from '../../shared/utils/haptics';
 import { playConfirmChord, playGentleTap } from '../../shared/utils/monumentAudio';
 import { useSleepStore } from '../sleep/store/sleepStore';
-import { openActiveSleepModal, popSubpage } from '../../shared/store/uiStore';
+import { openActiveSleepModal, popSubpage, pushSubpage } from '../../shared/store/uiStore';
+import { useMusicStore } from '../extensions/music/musicStore';
 import { BreathingExercise } from './BreathingExercise';
 import { SoundscapePlayer } from './SoundscapePlayer';
 import { CBTI_LESSONS } from './data/cbtiCatalog';
@@ -41,6 +45,28 @@ export const WindDownSubpage: React.FC = () => {
   const theme = getCurrentTheme(userProfile);
   const [soundscapeOpen, setSoundscapeOpen] = useState(false);
   const [expandedLessonId, setExpandedLessonId] = useState<string | null>(null);
+  const musicFavCount = useMusicStore((s) => s.favorites.length);
+  const musicTrack = useMusicStore((s) => s.currentTrack);
+  const musicStatus = useMusicStore((s) => s.status);
+  const musicTimerEndAt = useMusicStore((s) => s.sleepTimerEndAt);
+  const musicPlaying = musicStatus === 'playing' || musicStatus === 'loading';
+
+  const handleToggleBedtimeMusic = async () => {
+    tapTick();
+    if (musicFavCount === 0) {
+      pushSubpage('settings/music');
+      return;
+    }
+    const ctrl = await import('../extensions/music/musicController');
+    if (musicPlaying) {
+      await ctrl.togglePlayPause();
+    } else {
+      if (!musicTimerEndAt) {
+        await ctrl.setMusicSleepTimer(30);
+      }
+      await ctrl.playFavoritePlaylist();
+    }
+  };
 
   const prescription = useMemo(
     () => computeCbtiPrescription(records, userProfile),
@@ -93,6 +119,44 @@ export const WindDownSubpage: React.FC = () => {
             className={`px-3.5 py-2 rounded-xl ${theme.accentBg} ${theme.accentFg} text-xs font-black shadow-md active:scale-95 transition-transform cursor-pointer shrink-0`}
           >
             打开混音
+          </button>
+        </div>
+
+        {/* 并列睡前收藏歌单伴眠入口 */}
+        <div className={`pt-3 border-t ${theme.cardBorder} flex items-center justify-between gap-3`}>
+          <button
+            type="button"
+            onClick={() => {
+              tapTick();
+              pushSubpage('settings/music');
+            }}
+            className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
+          >
+            <div className={`w-9 h-9 rounded-2xl ${theme.cardInnerBg} ${theme.accentText} flex items-center justify-center border ${theme.cardBorder} shrink-0`}>
+              <ListMusic className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm font-black text-white">睡前收藏歌单</h3>
+              <p className="text-[10px] text-slate-400 truncate">
+                {musicTrack && musicPlaying
+                  ? `正在伴眠：${musicTrack.title}`
+                  : musicFavCount > 0
+                    ? `已收藏 ${musicFavCount} 首 · 自动 30 分渐弱淡出`
+                    : '去自由音乐导入 QQ / 网易云歌单'}
+              </p>
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleToggleBedtimeMusic()}
+            className={`inline-flex items-center gap-1 px-3.5 py-2 rounded-xl text-xs font-black active:scale-95 transition-transform cursor-pointer shrink-0 ${
+              musicPlaying
+                ? `${theme.cardInnerBg} border ${theme.accentBorder} ${theme.accentText}`
+                : `${theme.cardInnerBg} border ${theme.cardBorder} text-white`
+            }`}
+          >
+            {musicPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 fill-current" />}
+            <span>{musicPlaying ? '暂停' : musicFavCount > 0 ? '伴眠播放' : '去导入'}</span>
           </button>
         </div>
       </div>

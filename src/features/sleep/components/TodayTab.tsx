@@ -5,8 +5,10 @@ import {
   ChevronRight,
   Clock,
   Hourglass,
+  ListMusic,
   MoonStar,
   Music2,
+  Pause,
   Plus,
   Play,
   ShieldAlert,
@@ -38,6 +40,8 @@ import {
 import { PondCard } from './PondCard';
 import { SleepDial } from './SleepDial';
 import { MoonEnergy } from './MoonEnergy';
+import { useMusicStore } from '../../extensions/music/musicStore';
+import { tapTick } from '../../../shared/utils/haptics';
 
 // 助眠音景弹窗含 730 行 Web Audio 合成器，仅点击打开时懒加载
 const SoundscapePlayer = lazy(() =>
@@ -51,6 +55,10 @@ const TodayTabInner: React.FC = () => {
   const theme = getCurrentTheme(userProfile);
   const startSignal = useUIStore((s) => s.sleepStartSignal);
   const chronotype = userProfile.chronotype;
+  const musicFavCount = useMusicStore((s) => s.favorites.length);
+  const musicTrack = useMusicStore((s) => s.currentTrack);
+  const musicStatus = useMusicStore((s) => s.status);
+  const musicPlaying = musicStatus === 'playing' || musicStatus === 'loading';
 
   const onUpdateProfile = updateProfile;
   const onOpenActiveSleep = openActiveSleepModal;
@@ -503,6 +511,76 @@ const TodayTabInner: React.FC = () => {
           onClick={onOpenActiveSleep}
           showChevron
         />
+
+        {/* 精简通栏音乐伴听条：保持上方 2×3 瓷砖严格对称，一键直达收藏播控与歌单导入 */}
+        <div
+          className={`col-span-2 ${theme.cardBg} rounded-[20px] px-4 py-3 border ${theme.cardBorder} surface-specular flex items-center justify-between gap-3`}
+          data-testid="today-music-shortcut"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              tapTick();
+              pushSubpage('settings/music');
+            }}
+            aria-label="打开睡前歌单与音乐库"
+            className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+          >
+            <div
+              className={`w-9 h-9 rounded-2xl ${theme.cardInnerBg} border ${theme.cardInnerBorder} ${theme.accentText} flex items-center justify-center shrink-0`}
+            >
+              <ListMusic className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[13px] font-semibold text-white">睡前歌单伴听</span>
+                {musicFavCount > 0 && (
+                  <span className={`text-[10.5px] font-mono ${theme.accentText}`}>{musicFavCount} 首</span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                {musicTrack && musicPlaying
+                  ? `正在播放：${musicTrack.title}`
+                  : musicFavCount > 0
+                    ? '点左侧管理 · 支持 QQ / 网易云导入'
+                    : '导入 QQ / 网易云歌单或自定义音源'}
+              </p>
+            </div>
+          </button>
+
+          {musicFavCount > 0 ? (
+            <button
+              type="button"
+              onClick={() => {
+                tapTick();
+                void import('../../extensions/music/musicController').then((m) =>
+                  musicPlaying ? m.togglePlayPause() : m.playFavoritePlaylist(),
+                );
+              }}
+              aria-label={musicPlaying ? '暂停睡前歌单' : '一键播放收藏歌单'}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11.5px] font-semibold shrink-0 active:scale-95 transition-transform cursor-pointer ${
+                musicPlaying
+                  ? `${theme.cardInnerBg} border ${theme.accentBorder} ${theme.accentText}`
+                  : `${theme.accentBg} ${theme.accentFg}`
+              }`}
+            >
+              {musicPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 fill-current" />}
+              <span>{musicPlaying ? '暂停' : '播收藏'}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                tapTick();
+                pushSubpage('settings/music');
+              }}
+              className={`inline-flex items-center gap-0.5 text-[11.5px] font-medium ${theme.accentText} shrink-0 cursor-pointer`}
+            >
+              <span>去导入</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* 5. 当天小睡紧凑条（零 Emoji） */}

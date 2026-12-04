@@ -7,12 +7,11 @@
  */
 import { useEffect, useRef } from 'react';
 import { UserProfile, CustomAlarmSetting } from '../../shared/types/sleep';
-import { BedtimeReminderPhase } from '../../features/sleep/components/BedtimeReminder';
+import type { BedtimeReminderPhase } from '../../features/sleep/components/BedtimeReminder';
 import { NavTab } from '../../shared/ui/BottomNavBar';
 import { isNativePlatform, syncAlarmsToNative } from '../../features/sleep/utils/nativeAlarmScheduler';
 import { nativePlugin } from '../../shared/native/nativeBridge';
 import { subscribeAppResume, notifyAppResume } from '../../shared/utils/appResume';
-import { consumePendingTab } from '../../features/pet/utils/petOverlay';
 import { queryScreenOnEvents } from '../../features/sleep/utils/usageSignal';
 import { forceRefreshUsage } from '../../features/sleep/utils/usageStore';
 import { closeTopModalIfAny } from '../../shared/utils/modalA11y';
@@ -115,11 +114,13 @@ export function usePetTabLaunch(tabOrder: readonly string[], setActiveTab: (tab:
     let widgetListenerHandle: { remove?: () => void } | null = null;
     const apply = () => {
       // 一次性消费的原生路由直接写入全局 uiStore，不因 StrictMode 双挂载 cleanup 丢弃已消费的点击意图
-      void consumePendingTab().then((tab) => {
-        if (!tab) return;
-        if (tabOrder.includes(tab)) setActiveTab(tab as NavTab);
-        else handleDeepLink(tab);
-      });
+      void import('../../features/pet/utils/petOverlay')
+        .then((m) => m.consumePendingTab())
+        .then((tab) => {
+          if (!tab) return;
+          if (tabOrder.includes(tab)) setActiveTab(tab as NavTab);
+          else handleDeepLink(tab);
+        });
       void Promise.resolve(nativePlugin('SleepWidgets')?.consumePendingRoute?.())
         .then((res: any) => {
           const route = typeof res?.route === 'string' ? res.route : '';

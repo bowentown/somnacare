@@ -11,6 +11,7 @@ import type {
 } from './types';
 
 export const MUSIC_STORAGE_KEY = 'somnacare_music_state_v1';
+export const MAX_RECENT_TRACKS = 50;
 
 export const DEFAULT_DESKTOP_LYRIC_CONFIG: DesktopLyricConfig = {
   enabled: false,
@@ -24,6 +25,7 @@ interface PersistedMusicData {
   sources: MusicSourceConfig[];
   activeSourceId: string | null;
   favorites: MusicTrack[];
+  recentTracks?: MusicTrack[];
   quality: MusicQuality;
   loopMode: LoopMode;
   showTranslation?: boolean;
@@ -51,6 +53,7 @@ function loadPersisted(): Required<PersistedMusicData> {
     sources: [],
     activeSourceId: null,
     favorites: [],
+    recentTracks: [],
     quality: '320k',
     loopMode: 'list',
     showTranslation: true,
@@ -63,6 +66,9 @@ function loadPersisted(): Required<PersistedMusicData> {
     const parsed = JSON.parse(raw) as Partial<PersistedMusicData>;
     const sources = Array.isArray(parsed.sources) ? parsed.sources.filter(isValidSource) : [];
     const favorites = Array.isArray(parsed.favorites) ? parsed.favorites.filter(isValidTrack) : [];
+    const recentTracks = Array.isArray(parsed.recentTracks)
+      ? parsed.recentTracks.filter(isValidTrack).slice(0, MAX_RECENT_TRACKS)
+      : [];
     const activeSourceId =
       typeof parsed.activeSourceId === 'string' && sources.some((s) => s.id === parsed.activeSourceId)
         ? parsed.activeSourceId
@@ -77,7 +83,7 @@ function loadPersisted(): Required<PersistedMusicData> {
         : 'list';
     const showTranslation = parsed.showTranslation === undefined ? true : Boolean(parsed.showTranslation);
     const desktopLyric = sanitizeDesktopLyricConfig(parsed.desktopLyric);
-    return { sources, activeSourceId, favorites, quality, loopMode, showTranslation, desktopLyric };
+    return { sources, activeSourceId, favorites, recentTracks, quality, loopMode, showTranslation, desktopLyric };
   } catch {
     return empty;
   }
@@ -112,6 +118,7 @@ function persistMusicState(state: MusicStoreState): void {
       sources: state.sources,
       activeSourceId: state.activeSourceId,
       favorites: state.favorites,
+      recentTracks: state.recentTracks,
       quality: state.quality,
       loopMode: state.loopMode,
       showTranslation: state.showTranslation,
@@ -129,6 +136,7 @@ const initialMusicState: MusicStoreState = {
   sources: persisted.sources,
   activeSourceId: persisted.activeSourceId,
   favorites: persisted.favorites,
+  recentTracks: persisted.recentTracks,
   queue: persisted.favorites,
   currentTrack: null,
   status: 'idle',
@@ -146,6 +154,7 @@ const initialMusicState: MusicStoreState = {
   errorMessage: null,
   cachedMap: {},
   cachingIds: {},
+  batchCacheProgress: null,
   playerSheetOpen: false,
   queueSheetOpen: false,
   desktopLyricSheetOpen: false,
@@ -294,6 +303,51 @@ export function importFavoriteTracks(tracks: MusicTrack[]): { added: number; ski
   return { added, skipped };
 }
 
+/** 批量移出「我的收藏」（单次原子落盘） */
+export function removeFavoriteTracks(trackIds: Iterable<string>): number {
+  const dropSet = new Set(trackIds);
+  if (dropSet.size === 0) return 0;
+  let removed = 0;
+  musicStore.setState((prev) => {
+    const favorites = prev.favorites.filter((f) => !dropSet.has(f.id));
+    removed = prev.favorites.length - favorites.length;
+    if (removed === 0) return prev;
+    const next: MusicStoreState = { ...prev, favorites };
+    persistMusicState(next);
+    return next;
+  });
+  return removed;
+}
+
+/** 记录最近播放曲目（按 id 去重置顶、上限 50 首、R04 凭据脱敏） */
+export function recordRecentTrack(track: MusicTrack): void {
+  if (!track || !track.id || !track.title) return;
+  const cleanTrack: MusicTrack = {
+    ...track,
+    coverUrl: stripCredentialUrl(track.coverUrl),
+    directUrl: stripCredentialUrl(track.directUrl),
+    addedAt: Date.now(),
+  };
+  musicStore.setState((prev) => {
+    const recentTracks = [
+      cleanTrack,
+      ...prev.recentTracks.filter((t) => t.id !== cleanTrack.id),
+    ].slice(0, MAX_RECENT_TRACKS);
+    const next: MusicStoreState = { ...prev, recentTracks };
+    persistMusicState(next);
+    return next;
+  });
+}
+
+export function clearRecentTracks(): void {
+  musicStore.setState((prev) => {
+    if (prev.recentTracks.length === 0) return prev;
+    const next: MusicStoreState = { ...prev, recentTracks: [] };
+    persistMusicState(next);
+    return next;
+  });
+}
+
 export function setMusicQuality(quality: MusicQuality): void {
   musicStore.setState((prev) => {
     const next: MusicStoreState = { ...prev, quality };
@@ -388,7 +442,14 @@ registerBackupSlice({
   storageKeys: [MUSIC_STORAGE_KEY],
   exportSlice: () => {
     const st = musicStore.getState();
-    if (st.sources.length === 0 && st.favorites.length === 0 && !st.desktopLyric.enabled) return undefined;
+    if (
+      st.sources.length === 0 &&
+      st.favorites.length === 0 &&
+      st.recentTracks.length === 0 &&
+      !st.desktopLyric.enabled
+    ) {
+      return undefined;
+    }
     const safeSources = st.sources.map((s) => {
       const copy: MusicSourceConfig = { ...s };
       delete copy.password;
@@ -399,6 +460,7 @@ registerBackupSlice({
       sources: safeSources,
       activeSourceId: st.activeSourceId,
       favorites: st.favorites.map(sanitizeTrackForBackup),
+      recentTracks: st.recentTracks.map(sanitizeTrackForBackup),
       quality: st.quality,
       loopMode: st.loopMode,
       showTranslation: st.showTranslation,
@@ -425,6 +487,9 @@ registerBackupSlice({
     const incomingFavs = Array.isArray(obj.favorites)
       ? obj.favorites.filter(isValidTrack)
       : current.favorites;
+    const incomingRecent = Array.isArray(obj.recentTracks)
+      ? obj.recentTracks.filter(isValidTrack).slice(0, MAX_RECENT_TRACKS)
+      : current.recentTracks;
     const next: MusicStoreState = {
       ...current,
       sources: incomingSources,
@@ -433,6 +498,7 @@ registerBackupSlice({
           ? obj.activeSourceId
           : incomingSources[0]?.id ?? null,
       favorites: incomingFavs,
+      recentTracks: incomingRecent,
       quality:
         obj.quality === '128k' || obj.quality === '320k' || obj.quality === 'flac'
           ? obj.quality

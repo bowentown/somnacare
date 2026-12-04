@@ -1,14 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Captions,
   CheckCircle2,
   Download,
   Heart,
-  Languages,
   ListMusic,
   Loader2,
   Lock,
-  Music2,
   Pause,
   Play,
   Repeat,
@@ -27,18 +25,14 @@ import { findActiveLyricIndex } from './lrcParser';
 import {
   cacheTrackOffline,
   changeMusicQuality,
-  nudgeLyricOffset,
   playNextTrack,
   playPrevTrack,
   playTrack,
   removeTrackOfflineCache,
-  resetLyricOffset,
-  retryFetchLyrics,
   seekMusic,
   setMusicSleepTimer,
   stopAndDismissMusic,
   togglePlayPause,
-  toggleTranslationDisplay,
 } from './musicController';
 import {
   formatBytes,
@@ -56,6 +50,8 @@ import {
   useMusicStore,
 } from './musicStore';
 import { getSupportedQualities } from './sourceAdapters';
+import { MusicLyricsStage } from './MusicLyricsStage';
+import { MusicVinylDisc } from './MusicVinylDisc';
 import type { LoopMode } from './types';
 
 const LOOP_META: Record<LoopMode, { label: string; icon: React.ElementType }> = {
@@ -79,12 +75,6 @@ const SHEET_SURFACE_HEX: Record<ThemeMode, string> = {
   warm_amber: '#1e1711',
   serene_blue: '#101e2d',
 };
-
-function formatOffsetSec(offsetMs: number): string {
-  const sec = offsetMs / 1000;
-  if (Math.abs(sec) < 0.05) return '0.0s';
-  return `${sec > 0 ? '+' : ''}${sec.toFixed(1)}s`;
-}
 
 export interface MusicPlayerSheetProps {
   theme: ThemeConfig;
@@ -122,7 +112,6 @@ export const MusicPlayerSheet: React.FC<MusicPlayerSheetProps> = ({ theme }) => 
   const [activePopover, setActivePopover] = useState<'quality' | 'timer' | null>(null);
   const [scrubMs, setScrubMs] = useState<number | null>(null);
   const [remainTimerSec, setRemainTimerSec] = useState<number | null>(null);
-  const activeLyricRef = useRef<HTMLButtonElement | null>(null);
 
   const isFav = useMemo(
     () => Boolean(currentTrack && favorites.some((f) => f.id === currentTrack.id)),
@@ -159,12 +148,6 @@ export const MusicPlayerSheet: React.FC<MusicPlayerSheetProps> = ({ theme }) => 
     const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
   }, [open, sleepTimerEndAt]);
-
-  // 歌词页自动平滑滚动到当前行
-  useEffect(() => {
-    if (!open || viewMode !== 'lyrics' || activeLyricIdx < 0) return;
-    activeLyricRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }, [open, viewMode, activeLyricIdx]);
 
   if (!currentTrack) return null;
 
@@ -383,93 +366,12 @@ export const MusicPlayerSheet: React.FC<MusicPlayerSheetProps> = ({ theme }) => 
                 backgroundImage: `radial-gradient(circle at 50% 44%, ${theme.accentHex}29 0%, transparent 64%)`,
               }}
             >
-              <button
-                type="button"
-                aria-label="轻触唱片查看歌词"
-                onClick={() => {
-                  tapTick();
-                  setViewMode('lyrics');
-                }}
-                className="relative w-[196px] h-[196px] rounded-full flex items-center justify-center cursor-pointer focus:outline-none group"
-              >
-                {/* 外层月轨细光环 */}
-                <span
-                  aria-hidden="true"
-                  className="absolute -inset-2 rounded-full border border-white/[0.07] pointer-events-none"
-                />
-
-                {/* 恒速旋转黑胶盘本体（暂停时平滑停驻当前角度，不跳回 0deg） */}
-                <div
-                  data-testid="aurora-vinyl-disc"
-                  className="relative w-full h-full rounded-full overflow-hidden flex items-center justify-center animate-music-vinyl border border-white/[0.08]"
-                  style={{
-                    animationPlayState: isPlaying ? 'running' : 'paused',
-                    background:
-                      'radial-gradient(circle at 50% 50%, #0a0d16 0%, #101522 52%, #090c14 78%, #151b2b 100%)',
-                    boxShadow: `0 18px 40px -16px rgba(0, 0, 0, 0.85), 0 0 28px -12px ${theme.accentHex}55`,
-                  }}
-                >
-                  {/* 精密 SVG 音轨同心细纹 */}
-                  <svg
-                    aria-hidden="true"
-                    viewBox="0 0 200 200"
-                    className="absolute inset-0 w-full h-full pointer-events-none"
-                  >
-                    <circle cx="100" cy="100" r="93" fill="none" stroke="rgba(255,255,255,0.06)" strokeWidth="0.7" />
-                    <circle cx="100" cy="100" r="85" fill="none" stroke="rgba(255,255,255,0.045)" strokeWidth="0.7" />
-                    <circle cx="100" cy="100" r="77" fill="none" stroke="rgba(255,255,255,0.05)" strokeWidth="0.7" />
-                    <circle cx="100" cy="100" r="69" fill="none" stroke="rgba(255,255,255,0.045)" strokeWidth="0.7" />
-                    <circle cx="100" cy="100" r="61" fill="none" stroke={theme.accentHex} strokeOpacity="0.22" strokeWidth="0.8" />
-                  </svg>
-
-                  {/* 中心圆形专辑封面 / 极光黑胶中心标 */}
-                  <div
-                    className="relative w-[104px] h-[104px] rounded-full overflow-hidden border border-white/[0.16] flex items-center justify-center shadow-inner"
-                    style={{
-                      backgroundImage: `radial-gradient(circle at 32% 28%, ${theme.accentHex}55, #0b1020 75%)`,
-                    }}
-                  >
-                    {currentTrack.coverUrl ? (
-                      <>
-                        <img
-                          src={currentTrack.coverUrl}
-                          alt={currentTrack.title}
-                          className="w-full h-full object-cover"
-                        />
-                        {/* 封面模式中心轴孔 */}
-                        <span
-                          aria-hidden="true"
-                          className="absolute w-3.5 h-3.5 rounded-full bg-[#090c14] border border-white/30"
-                        />
-                      </>
-                    ) : (
-                      <>
-                        {/* 无封面模式：极光黑胶铭牌细环 + 12 点钟轨道星点（旋转清晰可感且不遮挡音符） */}
-                        <span
-                          aria-hidden="true"
-                          className="absolute inset-2.5 rounded-full border border-white/[0.14]"
-                        />
-                        <span
-                          aria-hidden="true"
-                          className="absolute top-[7px] left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full"
-                          style={{ backgroundColor: theme.accentHex }}
-                        />
-                        <Music2 className={`w-8 h-8 ${theme.accentText}`} />
-                      </>
-                    )}
-                  </div>
-                </div>
-
-                {/* 静止高光反光层（锚定左上柔光，唱片旋转时产生真实金属光泽） */}
-                <span
-                  aria-hidden="true"
-                  className="absolute inset-0 rounded-full pointer-events-none"
-                  style={{
-                    background:
-                      'linear-gradient(132deg, rgba(255,255,255,0.14) 0%, rgba(255,255,255,0.02) 32%, transparent 56%, rgba(255,255,255,0.06) 100%)',
-                  }}
-                />
-              </button>
+              <MusicVinylDisc
+                track={currentTrack}
+                isPlaying={isPlaying}
+                theme={theme}
+                onOpenLyrics={() => setViewMode('lyrics')}
+              />
 
               {/* 曲目主信息 */}
               <div className="mt-4 w-full text-center px-3 space-y-1">
@@ -699,177 +601,18 @@ export const MusicPlayerSheet: React.FC<MusicPlayerSheetProps> = ({ theme }) => 
             </div>
           </div>
         ) : (
-          /* 影院级无框双语歌词舞台 */
-          <div className="space-y-2.5" data-no-sheet-drag>
-            <div className="text-center px-4">
-              <p className={`text-[13.5px] font-semibold truncate ${theme.textPrimary}`}>
-                {currentTrack.title}
-              </p>
-              <p className={`text-[11px] truncate ${theme.textMuted}`}>{currentTrack.artist}</p>
-            </div>
-
-            <div className="relative h-[320px]">
-              {/* 顶部柔和羽化渐隐遮罩 */}
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute top-0 left-0 right-0 h-10 z-10"
-                style={{
-                  background: `linear-gradient(to bottom, ${surfaceHex} 0%, transparent 100%)`,
-                }}
-              />
-              {/* 底部柔和羽化渐隐遮罩 */}
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute bottom-0 left-0 right-0 h-12 z-10"
-                style={{
-                  background: `linear-gradient(to top, ${surfaceHex} 0%, transparent 100%)`,
-                }}
-              />
-
-              <div className="h-full overflow-y-auto no-scrollbar px-3 py-2">
-                {lyricsLoading ? (
-                  <div className={`h-full flex flex-col items-center justify-center gap-2 ${theme.textMuted}`}>
-                    <Loader2 className="w-5 h-5 animate-spin" />
-                    <span className="text-[12px]">正在获取双语歌词…</span>
-                  </div>
-                ) : lyrics.length === 0 ? (
-                  <div className={`h-full flex flex-col items-center justify-center gap-2 ${theme.textMuted}`}>
-                    <span className="text-[13.5px]">暂无歌词</span>
-                    <span className="text-[11px] opacity-70">闭上眼睛，静静聆听旋律</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        tapTick();
-                        void retryFetchLyrics(true);
-                      }}
-                      className={`mt-1 px-3.5 py-1.5 rounded-full text-[11.5px] font-medium border ${theme.cardBorder} bg-white/[0.04] ${theme.textSecondary} cursor-pointer`}
-                    >
-                      重新获取歌词
-                    </button>
-                  </div>
-                ) : (
-                  <div className="space-y-3.5 py-16 text-center">
-                    {lyrics.map((line, idx) => {
-                      const active = idx === activeLyricIdx;
-                      return (
-                        <button
-                          key={`${line.timeSec}-${idx}`}
-                          ref={active ? activeLyricRef : undefined}
-                          type="button"
-                          onClick={() => {
-                            if (line.timeSec >= 0) void seekMusic(Math.round(line.timeSec * 1000));
-                          }}
-                          className="block w-full px-2 py-1 rounded-xl transition-opacity cursor-pointer"
-                        >
-                          <span
-                            className={`block leading-relaxed transition-colors ${
-                              active
-                                ? 'text-[17.5px] font-semibold'
-                                : `${theme.textMuted} text-[13.5px] opacity-55 hover:opacity-90`
-                            }`}
-                            style={active ? { color: theme.accentHex } : undefined}
-                          >
-                            {line.text}
-                          </span>
-                          {showTranslation && line.translation && (
-                            <span
-                              className={`block mt-0.5 leading-snug ${
-                                active
-                                  ? `${theme.textSecondary} text-[13px]`
-                                  : `${theme.textMuted} text-[11.5px] opacity-45`
-                              }`}
-                            >
-                              {line.translation}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* 歌词微调控制条（±0.5s 偏移校准 / 译文开关 / 桌面歌词） */}
-            <div
-              className={`flex items-center justify-between gap-2 px-3 py-1.5 rounded-full border ${theme.cardBorder} ${theme.cardInnerBg}`}
-            >
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  aria-label="歌词提前 0.5 秒"
-                  onClick={() => {
-                    tapTick();
-                    void nudgeLyricOffset(-500);
-                  }}
-                  className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${theme.textSecondary} hover:bg-white/[0.08] cursor-pointer`}
-                >
-                  -0.5s
-                </button>
-                <button
-                  type="button"
-                  aria-label="重置歌词时间偏移"
-                  onClick={() => {
-                    tapTick();
-                    void resetLyricOffset();
-                  }}
-                  className={`px-2 py-0.5 rounded-full text-[11px] tabular-nums font-medium cursor-pointer ${
-                    lyricOffsetMs !== 0 ? theme.accentText : theme.textMuted
-                  }`}
-                >
-                  {formatOffsetSec(lyricOffsetMs)}
-                </button>
-                <button
-                  type="button"
-                  aria-label="歌词延后 0.5 秒"
-                  onClick={() => {
-                    tapTick();
-                    void nudgeLyricOffset(500);
-                  }}
-                  className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${theme.textSecondary} hover:bg-white/[0.08] cursor-pointer`}
-                >
-                  +0.5s
-                </button>
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  aria-label={showTranslation ? '隐藏双语译文' : '显示双语译文'}
-                  aria-pressed={showTranslation}
-                  onClick={() => {
-                    tapTick();
-                    void toggleTranslationDisplay();
-                  }}
-                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
-                    showTranslation
-                      ? `${theme.accentText} bg-white/[0.09]`
-                      : `${theme.textMuted} hover:text-white`
-                  }`}
-                >
-                  <Languages className="w-3 h-3" />
-                  <span>{hasAnyTranslation ? '双语' : '译'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  aria-label="桌面歌词设置"
-                  onClick={() => {
-                    tapTick();
-                    setDesktopLyricSheetOpen(true);
-                  }}
-                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
-                    desktopLyric.enabled
-                      ? `${theme.accentText} bg-white/[0.09]`
-                      : `${theme.textMuted} hover:text-white`
-                  }`}
-                >
-                  <Captions className="w-3 h-3" />
-                  <span>桌词</span>
-                </button>
-              </div>
-            </div>
-          </div>
+          <MusicLyricsStage
+            track={currentTrack}
+            theme={theme}
+            surfaceHex={surfaceHex}
+            lyrics={lyrics}
+            lyricsLoading={lyricsLoading}
+            activeLyricIdx={activeLyricIdx}
+            lyricOffsetMs={lyricOffsetMs}
+            showTranslation={showTranslation}
+            hasAnyTranslation={hasAnyTranslation}
+            desktopLyric={desktopLyric}
+          />
         )}
       </div>
     </BottomSheet>

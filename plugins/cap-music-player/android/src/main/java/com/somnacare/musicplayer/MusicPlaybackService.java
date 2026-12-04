@@ -5,8 +5,10 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
@@ -120,8 +122,46 @@ public final class MusicPlaybackService extends Service {
     private boolean isForeground = false;
     private long activePlaySeq = 0L;
     private boolean desiredPlaying = false;
+    private boolean noisyReceiverRegistered = false;
     private long pendingPetBubbleUntilMs = 0L;
     private int tickCounter = 0;
+
+    /** 耳机拔出或蓝牙音频断开时自动暂停，防止外放突然响起（仅播放态动态注册，零待机耗电） */
+    private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent != null && AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
+                if ("playing".equals(status) || desiredPlaying) {
+                    pauseInternal();
+                }
+            }
+        }
+    };
+
+    private void registerNoisyReceiver() {
+        if (noisyReceiverRegistered) return;
+        try {
+            IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(noisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(noisyReceiver, filter);
+            }
+            noisyReceiverRegistered = true;
+        } catch (Exception ignored) {
+            noisyReceiverRegistered = false;
+        }
+    }
+
+    private void unregisterNoisyReceiver() {
+        if (!noisyReceiverRegistered) return;
+        noisyReceiverRegistered = false;
+        try {
+            unregisterReceiver(noisyReceiver);
+        } catch (Exception ignored) {
+            /* ignore */
+        }
+    }
 
     private void armPetBubble() {
         pendingPetBubbleUntilMs = android.os.SystemClock.elapsedRealtime() + 12_000L;
@@ -212,6 +252,7 @@ public final class MusicPlaybackService extends Service {
     @Override
     public void onDestroy() {
         handler.removeCallbacks(ticker);
+        unregisterNoisyReceiver();
         artPool.shutdownNow();
         if (desktopLyric != null) {
             desktopLyric.destroy();
@@ -451,6 +492,7 @@ public final class MusicPlaybackService extends Service {
                 }
                 prepared.start();
                 status = "playing";
+                registerNoisyReceiver();
                 if (desktopLyric != null) {
                     desktopLyric.setPlayingState(true, currentTitle, currentArtist);
                     desktopLyric.updatePosition(getCurrentPositionMs());
@@ -467,6 +509,7 @@ public final class MusicPlaybackService extends Service {
             mp.setOnCompletionListener(completed -> {
                 if (player != completed) return;
                 handler.removeCallbacks(ticker);
+                unregisterNoisyReceiver();
                 status = "paused";
                 pendingPetBubbleUntilMs = 0L;
                 if (desktopLyric != null) desktopLyric.setPlayingState(false, currentTitle, currentArtist);
@@ -479,6 +522,7 @@ public final class MusicPlaybackService extends Service {
             mp.setOnErrorListener((ep, what, extra) -> {
                 if (player != ep) return true;
                 handler.removeCallbacks(ticker);
+                unregisterNoisyReceiver();
                 status = "error";
                 pendingPetBubbleUntilMs = 0L;
                 if (desktopLyric != null) desktopLyric.setPlayingState(false, currentTitle, currentArtist);
@@ -593,6 +637,7 @@ public final class MusicPlaybackService extends Service {
         desiredPlaying = false;
         pendingPetBubbleUntilMs = 0L;
         handler.removeCallbacks(ticker);
+        unregisterNoisyReceiver();
         if (player != null) {
             try {
                 if (player.isPlaying()) player.pause();
@@ -618,6 +663,7 @@ public final class MusicPlaybackService extends Service {
             applyPlayerVolume(baseVolume);
             player.start();
             status = "playing";
+            registerNoisyReceiver();
             if (desktopLyric != null) {
                 desktopLyric.setPlayingState(true, currentTitle, currentArtist);
                 desktopLyric.updatePosition(getCurrentPositionMs());
@@ -653,6 +699,7 @@ public final class MusicPlaybackService extends Service {
         pendingPetBubbleUntilMs = 0L;
         activePlaySeq++;
         handler.removeCallbacks(ticker);
+        unregisterNoisyReceiver();
         sleepTimerEndAt = 0L;
         if (desktopLyric != null) {
             desktopLyric.setPlayingState(false, currentTitle, currentArtist);

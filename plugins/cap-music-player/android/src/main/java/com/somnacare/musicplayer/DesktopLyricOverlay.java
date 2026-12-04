@@ -5,7 +5,9 @@ import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PixelFormat;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
@@ -17,6 +19,7 @@ import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -83,8 +86,9 @@ public final class DesktopLyricOverlay {
     private StrokeTextView primaryView;
     private StrokeTextView secondaryView;
     private LinearLayout toolbarView;
-    private TextView playPauseBtn;
-    private TextView lineToggleBtn;
+    private ToolIconView playPauseBtn;
+    private ToolIconView lineToggleBtn;
+    private ToolIconView transToggleBtn;
     private WindowManager.LayoutParams layoutParams;
     private boolean attached = false;
     private boolean toolbarVisible = false;
@@ -152,7 +156,8 @@ public final class DesktopLyricOverlay {
         if (title != null) this.currentTitle = title;
         if (artist != null) this.currentArtist = artist;
         if (playPauseBtn != null) {
-            playPauseBtn.setText(isPlaying ? "暂停" : "播放");
+            playPauseBtn.setKind(isPlaying ? ToolIconView.KIND_PAUSE : ToolIconView.KIND_PLAY);
+            playPauseBtn.setContentDescription(isPlaying ? "暂停" : "播放");
         }
         syncVisibility();
     }
@@ -314,44 +319,64 @@ public final class DesktopLyricOverlay {
                 LinearLayout.LayoutParams.WRAP_CONTENT
         ));
 
-        // 未锁定时点按浮现的极简调节工具条（4 秒自动收起）
+        // 未锁定时点按浮现的极光线性矢量微光工具条（4 秒自动收起）
         toolbarView = new LinearLayout(ctx);
         toolbarView.setOrientation(LinearLayout.HORIZONTAL);
-        toolbarView.setGravity(Gravity.CENTER);
-        toolbarView.setPadding(dp(8), dp(5), dp(8), dp(5));
+        toolbarView.setGravity(Gravity.CENTER_VERTICAL);
+        toolbarView.setPadding(dp(7), dp(4), dp(7), dp(4));
         toolbarView.setVisibility(View.GONE);
-        GradientDrawable barBg = new GradientDrawable();
-        barBg.setColor(0xE60B0F1A);
+        GradientDrawable barBg = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xEA12182B, 0xF00A0E1B}
+        );
         barBg.setCornerRadius(dp(18));
-        barBg.setStroke(dp(1), 0x26FFFFFF);
+        barBg.setStroke(dp(1), 0x30DCE6FF);
         toolbarView.setBackground(barBg);
 
-        addToolBtn("上首", () -> {
+        addIconToolBtn(ToolIconView.KIND_PREV, "上一首", () -> {
             resetToolbarTimer();
             if (listener != null) listener.onControlAction("prev");
         });
-        playPauseBtn = addToolBtn(playing ? "暂停" : "播放", () -> {
-            resetToolbarTimer();
-            if (listener != null) listener.onControlAction("toggle");
-        });
-        addToolBtn("下首", () -> {
+        playPauseBtn = addIconToolBtn(
+                playing ? ToolIconView.KIND_PAUSE : ToolIconView.KIND_PLAY,
+                playing ? "暂停" : "播放",
+                () -> {
+                    resetToolbarTimer();
+                    if (listener != null) listener.onControlAction("toggle");
+                }
+        );
+        addIconToolBtn(ToolIconView.KIND_NEXT, "下一首", () -> {
             resetToolbarTimer();
             if (listener != null) listener.onControlAction("next");
         });
-        lineToggleBtn = addToolBtn(twoLines ? "双行" : "单行", () -> {
-            resetToolbarTimer();
-            updateConfig(null, null, !twoLines, null, null, null, null);
-        });
-        addToolBtn("A-", () -> {
+        addToolbarDivider();
+        lineToggleBtn = addIconToolBtn(
+                twoLines ? ToolIconView.KIND_LINES_TWO : ToolIconView.KIND_LINES_ONE,
+                twoLines ? "切换单行" : "切换双行",
+                () -> {
+                    resetToolbarTimer();
+                    updateConfig(null, null, !twoLines, null, null, null, null);
+                }
+        );
+        transToggleBtn = addIconToolBtn(
+                ToolIconView.KIND_TRANS,
+                showTranslation ? "隐藏译文" : "显示译文",
+                () -> {
+                    resetToolbarTimer();
+                    updateConfig(null, null, null, null, null, !showTranslation, null);
+                }
+        );
+        addIconToolBtn(ToolIconView.KIND_FONT_DEC, "减小字号", () -> {
             resetToolbarTimer();
             updateConfig(null, null, null, null, fontSp - 1, null, null);
         });
-        addToolBtn("A+", () -> {
+        addIconToolBtn(ToolIconView.KIND_FONT_INC, "增大字号", () -> {
             resetToolbarTimer();
             updateConfig(null, null, null, null, fontSp + 1, null, null);
         });
-        addToolBtn("锁词", () -> updateConfig(null, true, null, null, null, null, null));
-        addToolBtn("关", () -> updateConfig(false, null, null, null, null, null, null));
+        addToolbarDivider();
+        addIconToolBtn(ToolIconView.KIND_LOCK, "锁定词条防误触", () -> updateConfig(null, true, null, null, null, null, null));
+        addIconToolBtn(ToolIconView.KIND_CLOSE, "关闭桌面歌词", () -> updateConfig(false, null, null, null, null, null, null));
 
         rootView.addView(lyricBox, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -382,15 +407,38 @@ public final class DesktopLyricOverlay {
         bindTouchHandlers(lyricBox);
     }
 
-    private TextView addToolBtn(String label, Runnable onClick) {
-        TextView tv = new TextView(ctx);
-        tv.setText(label);
-        tv.setTextColor(0xFFE2E8F0);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        tv.setPadding(dp(8), dp(4), dp(8), dp(4));
-        tv.setOnClickListener(v -> onClick.run());
-        toolbarView.addView(tv);
-        return tv;
+    private ToolIconView addIconToolBtn(int kind, String contentDesc, Runnable onClick) {
+        ToolIconView btn = new ToolIconView(ctx, kind);
+        btn.setContentDescription(contentDesc);
+        btn.setClickable(true);
+        btn.setOnTouchListener((v, ev) -> {
+            int act = ev.getActionMasked();
+            if (act == MotionEvent.ACTION_DOWN) {
+                v.animate().scaleX(0.84f).scaleY(0.84f).setDuration(60).start();
+            } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                v.animate().scaleX(1f).scaleY(1f).setDuration(110).start();
+            }
+            return false;
+        });
+        btn.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            onClick.run();
+        });
+        int slot = dp(30);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(slot, slot);
+        lp.leftMargin = dp(1);
+        lp.rightMargin = dp(1);
+        toolbarView.addView(btn, lp);
+        return btn;
+    }
+
+    private void addToolbarDivider() {
+        View div = new View(ctx);
+        div.setBackgroundColor(0x28FFFFFF);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Math.max(1, dp(1)), dp(14));
+        lp.leftMargin = dp(3);
+        lp.rightMargin = dp(3);
+        toolbarView.addView(div, lp);
     }
 
     private void bindTouchHandlers(View dragTarget) {
@@ -502,7 +550,13 @@ public final class DesktopLyricOverlay {
         }
 
         if (lineToggleBtn != null) {
-            lineToggleBtn.setText(twoLines ? "双行" : "单行");
+            lineToggleBtn.setKind(twoLines ? ToolIconView.KIND_LINES_TWO : ToolIconView.KIND_LINES_ONE);
+            lineToggleBtn.setIconTint(twoLines ? accentColor : 0xDCE2E8F0);
+            lineToggleBtn.setContentDescription(twoLines ? "切换单行" : "切换双行");
+        }
+        if (transToggleBtn != null) {
+            transToggleBtn.setIconTint(showTranslation ? accentColor : 0x8894A3B8);
+            transToggleBtn.setContentDescription(showTranslation ? "隐藏译文" : "显示译文");
         }
     }
 
@@ -538,6 +592,131 @@ public final class DesktopLyricOverlay {
             return Color.parseColor(hex);
         } catch (Exception e) {
             return fallback;
+        }
+    }
+
+    /** 统一线性矢量图标视图：零外部资源依赖，高分屏锐利抗锯齿 */
+    private static final class ToolIconView extends View {
+        static final int KIND_PREV = 0;
+        static final int KIND_PLAY = 1;
+        static final int KIND_PAUSE = 2;
+        static final int KIND_NEXT = 3;
+        static final int KIND_LINES_TWO = 4;
+        static final int KIND_LINES_ONE = 5;
+        static final int KIND_TRANS = 6;
+        static final int KIND_FONT_DEC = 7;
+        static final int KIND_FONT_INC = 8;
+        static final int KIND_LOCK = 9;
+        static final int KIND_CLOSE = 10;
+
+        private int kind;
+        private int tint = 0xE6E8F0FF;
+        private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path();
+        private final RectF rect = new RectF();
+
+        ToolIconView(Context context, int kind) {
+            super(context);
+            this.kind = kind;
+            strokePaint.setStyle(Paint.Style.STROKE);
+            strokePaint.setStrokeCap(Paint.Cap.ROUND);
+            strokePaint.setStrokeJoin(Paint.Join.ROUND);
+            textPaint.setTextAlign(Paint.Align.CENTER);
+            textPaint.setTypeface(Typeface.DEFAULT_BOLD);
+        }
+
+        void setKind(int nextKind) {
+            if (this.kind != nextKind) {
+                this.kind = nextKind;
+                invalidate();
+            }
+        }
+
+        void setIconTint(int color) {
+            if (this.tint != color) {
+                this.tint = color;
+                invalidate();
+            }
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float w = getWidth();
+            float h = getHeight();
+            if (w <= 0f || h <= 0f) return;
+
+            float density = getResources().getDisplayMetrics().density;
+            strokePaint.setColor(tint);
+            strokePaint.setStrokeWidth(1.65f * density);
+            textPaint.setColor(tint);
+
+            if (kind == KIND_TRANS || kind == KIND_FONT_DEC || kind == KIND_FONT_INC) {
+                String label = kind == KIND_TRANS ? "译" : (kind == KIND_FONT_DEC ? "A-" : "A+");
+                textPaint.setTextSize((kind == KIND_TRANS ? 11.5f : 10.5f) * density);
+                Paint.FontMetrics fm = textPaint.getFontMetrics();
+                float baseline = h / 2f - (fm.ascent + fm.descent) / 2f;
+                canvas.drawText(label, w / 2f, baseline, textPaint);
+                return;
+            }
+
+            float box = Math.min(w, h) * 0.62f;
+            float ox = (w - box) / 2f;
+            float oy = (h - box) / 2f;
+            float s = box / 24f;
+            path.reset();
+
+            switch (kind) {
+                case KIND_PREV:
+                    canvas.drawLine(ox + 6f * s, oy + 6f * s, ox + 6f * s, oy + 18f * s, strokePaint);
+                    path.moveTo(ox + 17.5f * s, oy + 6.5f * s);
+                    path.lineTo(ox + 9.5f * s, oy + 12f * s);
+                    path.lineTo(ox + 17.5f * s, oy + 17.5f * s);
+                    path.close();
+                    canvas.drawPath(path, strokePaint);
+                    break;
+                case KIND_NEXT:
+                    path.moveTo(ox + 6.5f * s, oy + 6.5f * s);
+                    path.lineTo(ox + 14.5f * s, oy + 12f * s);
+                    path.lineTo(ox + 6.5f * s, oy + 17.5f * s);
+                    path.close();
+                    canvas.drawPath(path, strokePaint);
+                    canvas.drawLine(ox + 18f * s, oy + 6f * s, ox + 18f * s, oy + 18f * s, strokePaint);
+                    break;
+                case KIND_PLAY:
+                    path.moveTo(ox + 8f * s, oy + 5.5f * s);
+                    path.lineTo(ox + 18.5f * s, oy + 12f * s);
+                    path.lineTo(ox + 8f * s, oy + 18.5f * s);
+                    path.close();
+                    canvas.drawPath(path, strokePaint);
+                    break;
+                case KIND_PAUSE:
+                    canvas.drawLine(ox + 8.5f * s, oy + 6f * s, ox + 8.5f * s, oy + 18f * s, strokePaint);
+                    canvas.drawLine(ox + 15.5f * s, oy + 6f * s, ox + 15.5f * s, oy + 18f * s, strokePaint);
+                    break;
+                case KIND_LINES_TWO:
+                    canvas.drawLine(ox + 4.5f * s, oy + 9f * s, ox + 19.5f * s, oy + 9f * s, strokePaint);
+                    canvas.drawLine(ox + 6.5f * s, oy + 15.2f * s, ox + 17.5f * s, oy + 15.2f * s, strokePaint);
+                    break;
+                case KIND_LINES_ONE:
+                    canvas.drawLine(ox + 4.5f * s, oy + 12f * s, ox + 19.5f * s, oy + 12f * s, strokePaint);
+                    break;
+                case KIND_LOCK:
+                    rect.set(ox + 8.2f * s, oy + 4.5f * s, ox + 15.8f * s, oy + 12.5f * s);
+                    canvas.drawArc(rect, 180f, 180f, false, strokePaint);
+                    canvas.drawLine(ox + 8.2f * s, oy + 8.5f * s, ox + 8.2f * s, oy + 11f * s, strokePaint);
+                    canvas.drawLine(ox + 15.8f * s, oy + 8.5f * s, ox + 15.8f * s, oy + 11f * s, strokePaint);
+                    rect.set(ox + 6f * s, oy + 11f * s, ox + 18f * s, oy + 19.5f * s);
+                    canvas.drawRoundRect(rect, 2.6f * s, 2.6f * s, strokePaint);
+                    break;
+                case KIND_CLOSE:
+                    canvas.drawLine(ox + 7f * s, oy + 7f * s, ox + 17f * s, oy + 17f * s, strokePaint);
+                    canvas.drawLine(ox + 17f * s, oy + 7f * s, ox + 7f * s, oy + 17f * s, strokePaint);
+                    break;
+                default:
+                    break;
+            }
         }
     }
 

@@ -10,7 +10,6 @@ import {
   useUIStore,
 } from '../shared/store/uiStore';
 import { TodayTab } from '../features/sleep/components/TodayTab';
-import { OnboardingCard } from '../features/sleep/components/OnboardingCard';
 import { BottomNavBar } from '../shared/ui/BottomNavBar';
 import { LaunchSplash } from '../shared/ui/LaunchSplash';
 import { PaneErrorBoundary } from '../shared/ui/PaneErrorBoundary';
@@ -33,13 +32,15 @@ import { isNativePlatform } from '../features/sleep/utils/nativeAlarmScheduler';
 import { syncRecallNotify } from '../features/sleep/utils/careNotifications';
 import { initProposalNotify } from '../features/sleep/utils/proposalNotify';
 import { applyEyeCare, syncEyeCareFromNative } from '../features/eyecare/utils/eyeCare';
-import { syncPetDebounced, syncPetEnabledFromNative } from '../features/pet/utils/petOverlay';
 import { syncWidgetsDebounced } from '../features/widgets/syncWidgets';
 import { subscribeAppResume } from '../shared/utils/appResume';
 import { registerMainStage } from '../shared/utils/subpageParallax';
 import { getAmbientSkySpec } from '../shared/utils/ambientLight';
 
-// 非首屏分区统一按需懒加载，压低首包体积与冷启动解析开销
+// 非首屏分区与仅首次启动展示的引导页统一按需懒加载，压低首包体积与冷启动解析开销
+const OnboardingCard = lazy(() =>
+  import('../features/sleep/components/OnboardingCard').then((m) => ({ default: m.OnboardingCard })),
+);
 const TrendsTab = lazy(() => import('../features/trends/TrendsTab').then((m) => ({ default: m.TrendsTab })));
 const CoachTab = lazy(() => import('../features/coach/CoachTab').then((m) => ({ default: m.CoachTab })));
 const EyeCareTab = lazy(() => import('../features/eyecare/EyeCareTab').then((m) => ({ default: m.EyeCareTab })));
@@ -157,10 +158,21 @@ export const App: React.FC = () => {
     },
   );
 
-  // 仅订阅桌宠相关字段 + 300ms 防抖，杜绝拖护眼滑杆/改主题触发并发桌宠同步与 LLM 请求
+  // 仅订阅桌宠相关字段 + 300ms 防抖；按需动态载入桌宠文案/LLM 模块，避免千行代码落入首屏主包
   const aiCfg = userProfile.aiConfig;
   useEffect(
-    () => syncPetDebounced(records, userProfile, 300),
+    () => {
+      let cancelled = false;
+      let cancelDebounce: (() => void) | undefined;
+      void import('../features/pet/utils/petOverlay').then((m) => {
+        if (cancelled) return;
+        cancelDebounce = m.syncPetDebounced(records, userProfile, 300);
+      });
+      return () => {
+        cancelled = true;
+        cancelDebounce?.();
+      };
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       records,
@@ -198,7 +210,7 @@ export const App: React.FC = () => {
       }).finally(() => {
         if (alive) setEyeCareSynced(true);
       });
-      void syncPetEnabledFromNative();
+      void import('../features/pet/utils/petOverlay').then((m) => m.syncPetEnabledFromNative());
     };
     syncNativeStates();
     const unsub = subscribeAppResume(syncNativeStates);
@@ -269,7 +281,9 @@ export const App: React.FC = () => {
 
       <LaunchSplash theme={currentTheme} ready={firstFrameReady} />
       {onboardingOpen && (
-        <OnboardingCard theme={currentTheme} allowAutoRecordStep={isNativePlatform()} onFinish={finishOnboarding} />
+        <Suspense fallback={null}>
+          <OnboardingCard theme={currentTheme} allowAutoRecordStep={isNativePlatform()} onFinish={finishOnboarding} />
+        </Suspense>
       )}
 
       {/* 主舞台：五分区跟手滑动轨道 + 纤细悬浮 Dock（二级页推入/右滑拖回时同步 -16% 景深视差，零重渲染） */}

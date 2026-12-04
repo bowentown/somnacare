@@ -32,6 +32,7 @@ import {
   enqueuePlayNext,
   musicStore,
   patchDesktopLyric,
+  recordRecentTrack,
   sanitizeTrackForBackup,
   setLyricOffsetMs,
   setMusicQuality,
@@ -72,6 +73,8 @@ let currentPlayedFromStreamCache = false;
 let currentStreamCacheKey = '';
 let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
 const inflightPrefetch = new Set<string>();
+let batchCacheCancelled = false;
+let batchCacheRunning = false;
 
 function makeStreamCacheKey(sourceId: string, track: MusicTrack, quality: MusicQuality): string {
   return `${sourceId}|${track.platform}|${track.rawId}|${quality}`;
@@ -410,6 +413,7 @@ export async function playTrack(
     if (seq !== playSeq || !desiredPlaying) return;
 
     handedOffSeq = seq;
+    recordRecentTrack(track);
     // 音频最高优先级先移交原生播放器起播，随后再并发拉取歌词（避免歌词请求抢占线程/带宽拖慢起播）
     const playPromise = musicBridgePlay({
       trackId: track.id,
@@ -542,15 +546,18 @@ export async function setMusicSleepTimer(minutes: number | null): Promise<void> 
   });
 }
 
-export async function cacheTrackOffline(track: MusicTrack): Promise<void> {
+export async function cacheTrackOffline(
+  track: MusicTrack,
+  opts?: { silentToast?: boolean },
+): Promise<boolean> {
   ensureControllerInitialized();
   const st = musicStore.getState();
-  if (st.cachingIds[track.id]) return;
+  if (st.cachingIds[track.id]) return false;
 
   const source = resolveSourceForTrack(st.sources, st.activeSourceId, track);
   if (!source) {
-    showToast('未找到该曲目对应的音源，无法缓存');
-    return;
+    if (!opts?.silentToast) showToast('未找到该曲目对应的音源，无法缓存');
+    return false;
   }
 
   musicStore.setState((prev) => ({
@@ -587,7 +594,8 @@ export async function cacheTrackOffline(track: MusicTrack): Promise<void> {
       .catch(() => {
         /* 歌词缓存失败不影响音频离线缓存 */
       });
-    showToast(`已离线缓存「${track.title}」`);
+    if (!opts?.silentToast) showToast(`已离线缓存「${track.title}」`);
+    return true;
   } catch (err) {
     musicStore.setState((prev) => {
       const nextCaching = { ...prev.cachingIds };
@@ -597,8 +605,85 @@ export async function cacheTrackOffline(track: MusicTrack): Promise<void> {
         cachingIds: nextCaching,
       };
     });
-    showToast(err instanceof Error ? err.message : '离线缓存失败');
+    if (!opts?.silentToast) showToast(err instanceof Error ? err.message : '离线缓存失败');
+    return false;
   }
+}
+
+/** 取消进行中的批量离线缓存任务 */
+export function cancelBatchOfflineCache(): void {
+  batchCacheCancelled = true;
+}
+
+/** 串行批量离线缓存所选曲目（自动跳过已缓存项、防音源限流、实时进度回传并支持随时取消） */
+export async function cacheTracksBatchOffline(
+  tracks: MusicTrack[],
+): Promise<{ cached: number; skipped: number; failed: number; cancelled: boolean }> {
+  ensureControllerInitialized();
+  if (batchCacheRunning) {
+    showToast('已有离线缓存任务正在进行中');
+    return { cached: 0, skipped: 0, failed: 0, cancelled: false };
+  }
+  const st0 = musicStore.getState();
+  const pending: MusicTrack[] = [];
+  let skipped = 0;
+  for (const t of tracks) {
+    if (st0.cachedMap[t.id]) skipped += 1;
+    else pending.push(t);
+  }
+  if (pending.length === 0) {
+    showToast('所选歌曲均已离线缓存');
+    return { cached: 0, skipped, failed: 0, cancelled: false };
+  }
+
+  batchCacheRunning = true;
+  batchCacheCancelled = false;
+  let cached = 0;
+  let failed = 0;
+  let wasCancelled = false;
+
+  try {
+    for (let i = 0; i < pending.length; i += 1) {
+      if (batchCacheCancelled) {
+        wasCancelled = true;
+        break;
+      }
+      const track = pending[i];
+      musicStore.setState({
+        batchCacheProgress: {
+          total: pending.length,
+          done: i,
+          failed,
+          currentTitle: track.title,
+        },
+      });
+      const ok = await cacheTrackOffline(track, { silentToast: true });
+      if (ok) cached += 1;
+      else failed += 1;
+      musicStore.setState({
+        batchCacheProgress: {
+          total: pending.length,
+          done: i + 1,
+          failed,
+          currentTitle: track.title,
+        },
+      });
+    }
+  } finally {
+    if (batchCacheCancelled) wasCancelled = true;
+    batchCacheRunning = false;
+    batchCacheCancelled = false;
+    musicStore.setState({ batchCacheProgress: null });
+    if (wasCancelled) {
+      showToast(`已取消批量缓存（已完成 ${cached} 首）`);
+    } else if (failed > 0) {
+      showToast(`批量缓存完成：成功 ${cached} 首，失败 ${failed} 首`);
+    } else {
+      showToast(`已完成 ${cached} 首歌曲离线缓存`);
+    }
+  }
+
+  return { cached, skipped, failed, cancelled: wasCancelled };
 }
 
 export async function removeTrackOfflineCache(trackId: string): Promise<void> {
@@ -754,4 +839,6 @@ export function __resetMusicControllerCacheForTest(): void {
   handedOffSeq = 0;
   currentPlayedFromStreamCache = false;
   currentStreamCacheKey = '';
+  batchCacheCancelled = false;
+  batchCacheRunning = false;
 }

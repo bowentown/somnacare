@@ -170,9 +170,23 @@ test('自由音乐全链路：导入洛雪音源 → 搜索 → 收藏 → 播�
   await expect(miniBar).toContainText('月光水宫');
   await page.getByRole('button', { name: '下一首播放「星尘摇篮曲」' }).click();
 
-  // 5. 返回并切至「趋势」主 Tab → Mini 胶囊条跨页常驻
+  // 4b. 验证「最近播放」芯片记录刚才播放的曲目 + 「批量管理」多选与退出
+  await page.getByRole('button', { name: /最近播放 \(1\)/ }).click();
+  await expect(page.getByText('最近播放 1 首')).toBeVisible();
+  await expect(page.getByRole('button', { name: /月光水宫.*极光乐团/ })).toBeVisible();
+  await page.getByRole('button', { name: /我的收藏 \(3\)/ }).click();
+  await page.getByRole('button', { name: '批量管理' }).click();
+  await expect(page.getByTestId('favorites-batch-bar')).toBeVisible();
+  await page.getByRole('button', { name: '全选', exact: true }).click();
+  await expect(page.getByRole('button', { name: '批量缓存 (3)' })).toBeVisible();
+  await page.getByRole('button', { name: '完成管理' }).click();
+
+  // 5. 返回并切至「睡眠」首页核验「睡前歌单伴听」快捷条，再切至「趋势」核验 Mini 胶囊跨页常驻
   await page.getByRole('button', { name: '返回' }).click();
   await page.waitForTimeout(300);
+  await page.getByRole('navigation', { name: '主标签栏' }).getByRole('button', { name: '睡眠', exact: true }).click();
+  await expect(page.getByTestId('today-music-shortcut')).toBeVisible();
+  await expect(page.getByTestId('today-music-shortcut')).toContainText('3 首');
   await page.getByRole('navigation', { name: '主标签栏' }).getByRole('button', { name: '趋势', exact: true }).click();
   await expect(miniBar).toBeVisible();
 

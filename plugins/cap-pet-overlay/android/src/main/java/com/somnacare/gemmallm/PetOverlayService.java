@@ -78,10 +78,10 @@ public class PetOverlayService extends Service {
     private static final int COLLAPSED_W_DP = 104;
     private static final int COLLAPSED_H_DP = 122;
     private static final int MINI_DP = 44;
-    private static final int TILE_SIZE_DP = 31;
-    private static final int TILE_GAP_DP = 4;
-    private static final int CLUSTER_PAD_DP = 4;
-    private static final int CLUSTER_SHADOW_PAD_DP = 5;
+    private static final int ORB_SIZE_DP = 38;
+    private static final int ORB_SHADOW_PAD_DP = 6;
+    private static final int FAN_ARC_RADIUS_DP = 68;
+    private static final int FAN_ARC_RADIUS_MINI_DP = 56;
     private static final long BUBBLE_MS = 7000;
     private static final long FEEDBACK_MS = 3200;
     private static final long MUSIC_BUBBLE_MS = 2500;
@@ -128,6 +128,8 @@ public class PetOverlayService extends Service {
     private int tapCount;
     private boolean fanShown;
     private boolean fanOnRight;
+    private float fanOriginX;
+    private float fanOriginY;
     private boolean minimized;
     private int touchSlop;
     private String currentSkin = "default";
@@ -743,7 +745,7 @@ public class PetOverlayService extends Service {
         anim.start();
     }
 
-    // ================= 2×2 极光琉璃晶盘（74×74dp 紧凑圆角方晶 · 与桌宠等高协调） =================
+    // ================= 无底框星轨琉璃珠扇形（4 枚 38dp 独立圆珠沿真极坐标圆弧绽放） =================
 
     private void resetFanAutoHide() {
         main.removeCallbacks(fanAutoHide);
@@ -762,7 +764,8 @@ public class PetOverlayService extends Service {
             v = buildFan();
             v.setOnTouchListener((vv, e) -> {
                 if (PetOverlayGuard.isObscuredTouch(e)) return true;
-                if (e.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
+                int act = e.getActionMasked();
+                if (act == MotionEvent.ACTION_OUTSIDE || act == MotionEvent.ACTION_DOWN) {
                     if (bubbleController == null || !bubbleController.isInsideBubble(e.getRawX(), e.getRawY())) {
                         hideFan();
                     }
@@ -770,7 +773,7 @@ public class PetOverlayService extends Service {
                 return false;
             });
             fanLp = new WindowManager.LayoutParams(
-                    WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+                    fanW, fanH,
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                             | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
@@ -779,40 +782,24 @@ public class PetOverlayService extends Service {
                     PixelFormat.TRANSLUCENT);
             fanLp.gravity = Gravity.TOP | Gravity.START;
             fanLp.windowAnimations = 0;
-            fanLp.setTitle("大肥鱼琉璃晶盘");
+            fanLp.setTitle("大肥鱼星轨扇形");
 
-            v.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
-                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-            fanW = v.getMeasuredWidth();
-            fanH = v.getMeasuredHeight();
-            placeBeside(fanW, fanH);
+            placeFanArc(fanW, fanH);
 
-            View card = v.getChildCount() > 0 ? v.getChildAt(0) : v;
-            int bodyW = Math.max(1, fanW - dp(CLUSTER_SHADOW_PAD_DP * 2));
-            int bodyH = Math.max(1, fanH - dp(CLUSTER_SHADOW_PAD_DP * 2));
-            card.setPivotX(fanOnRight ? 0f : bodyW);
-            card.setPivotY(bodyH / 2f);
-            card.setAlpha(0f);
-            card.setScaleX(0.72f);
-            card.setScaleY(0.72f);
-            card.setTranslationX(fanOnRight ? -dp(8) : dp(8));
-
-            java.util.ArrayList<View> tiles = new java.util.ArrayList<>();
-            if (card instanceof LinearLayout) {
-                LinearLayout col = (LinearLayout) card;
-                for (int r = 0; r < col.getChildCount(); r++) {
-                    View rowV = col.getChildAt(r);
-                    if (rowV instanceof LinearLayout) {
-                        LinearLayout row = (LinearLayout) rowV;
-                        for (int c = 0; c < row.getChildCount(); c++) {
-                            View tile = row.getChildAt(c);
-                            tile.setAlpha(0f);
-                            tile.setScaleX(0.74f);
-                            tile.setScaleY(0.74f);
-                            tiles.add(tile);
-                        }
-                    }
-                }
+            int orbPx = dp(ORB_SIZE_DP);
+            float halfOrb = orbPx / 2f;
+            java.util.ArrayList<View> orbs = new java.util.ArrayList<>();
+            for (int i = 0; i < v.getChildCount(); i++) {
+                View orb = v.getChildAt(i);
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) orb.getLayoutParams();
+                float cx = lp.leftMargin + halfOrb;
+                float cy = lp.topMargin + halfOrb;
+                orb.setAlpha(0f);
+                orb.setScaleX(0.28f);
+                orb.setScaleY(0.28f);
+                orb.setTranslationX((fanOriginX - cx) * 0.55f);
+                orb.setTranslationY((fanOriginY - cy) * 0.55f);
+                orbs.add(orb);
             }
 
             PetOverlayGuard.apply(v);
@@ -820,17 +807,13 @@ public class PetOverlayService extends Service {
             fanRoot = v;
             fanShown = true;
 
-            card.animate().withLayer()
-                    .alpha(1f).scaleX(1f).scaleY(1f).translationX(0f)
-                    .setDuration(180)
-                    .setInterpolator(new android.view.animation.OvershootInterpolator(1.22f))
-                    .start();
-            long[] delays = {16L, 38L, 38L, 60L};
-            for (int i = 0; i < tiles.size(); i++) {
-                tiles.get(i).animate().withLayer()
+            for (int i = 0; i < orbs.size(); i++) {
+                orbs.get(i).animate().withLayer()
                         .alpha(1f).scaleX(1f).scaleY(1f)
-                        .setStartDelay(delays[Math.min(i, delays.length - 1)])
-                        .setDuration(145)
+                        .translationX(0f).translationY(0f)
+                        .setStartDelay(i * 28L)
+                        .setDuration(210)
+                        .setInterpolator(new android.view.animation.OvershootInterpolator(1.32f))
                         .start();
             }
             resetFanAutoHide();
@@ -864,9 +847,24 @@ public class PetOverlayService extends Service {
         flushClosingFan();
         closingFan = v;
         try {
+            int orbPx = dp(ORB_SIZE_DP);
+            float halfOrb = orbPx / 2f;
+            int count = v.getChildCount();
+            for (int i = 0; i < count; i++) {
+                View orb = v.getChildAt(i);
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) orb.getLayoutParams();
+                float cx = lp.leftMargin + halfOrb;
+                float cy = lp.topMargin + halfOrb;
+                orb.animate().withLayer()
+                        .alpha(0f).scaleX(0.32f).scaleY(0.32f)
+                        .translationX((fanOriginX - cx) * 0.45f)
+                        .translationY((fanOriginY - cy) * 0.45f)
+                        .setDuration(125)
+                        .start();
+            }
             v.animate().withLayer()
-                    .alpha(0f).scaleX(0.80f).scaleY(0.80f)
-                    .setDuration(115)
+                    .alpha(0f)
+                    .setDuration(130)
                     .withEndAction(() -> {
                         if (closingFan == v) closingFan = null;
                         try { wm.removeViewImmediate(v); } catch (Exception ignored) { }
@@ -878,52 +876,70 @@ public class PetOverlayService extends Service {
         }
     }
 
-    /** 构造 74×74dp 通透极光琉璃底盘（双层渐变 + 顶部微光晶边，API 24+ 全机型零模糊卡顿） */
-    private Drawable buildCrystalSquircleBg() {
-        GradientDrawable base = new GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                new int[]{0xC2171E36, 0xCF0C1020}
-        );
-        base.setCornerRadius(dp(20));
-        base.setStroke(Math.max(1, dp(0.85f)), 0x3ADCE6FF);
+    /** 构造单枚 38dp 极光琉璃圆珠背景（双层通透渐变 + 顶部月牙晶光，API 24+ 零模糊卡顿） */
+    private Drawable buildOrbDrawable(boolean active, int activeColor) {
+        GradientDrawable base;
+        if (active) {
+            int cTop = (activeColor & 0x00FFFFFF) | 0x86000000;
+            int cBot = (activeColor & 0x00FFFFFF) | 0x4A000000;
+            int rim = (activeColor & 0x00FFFFFF) | 0xD6000000;
+            base = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{cTop, cBot});
+            base.setShape(GradientDrawable.OVAL);
+            base.setStroke(Math.max(1, dp(1.15f)), rim);
+        } else {
+            base = new GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    new int[]{0xBE1E2744, 0xD00E1324}
+            );
+            base.setShape(GradientDrawable.OVAL);
+            base.setStroke(Math.max(1, dp(0.9f)), 0x48E2EAFF);
+        }
 
         GradientDrawable topSheen = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0x24FFFFFF, 0x06FFFFFF, 0x00FFFFFF}
+                new int[]{active ? 0x3AFFFFFF : 0x2AFFFFFF, 0x08FFFFFF, 0x00FFFFFF}
         );
-        topSheen.setCornerRadius(dp(19));
+        topSheen.setShape(GradientDrawable.OVAL);
 
         LayerDrawable layer = new LayerDrawable(new Drawable[]{base, topSheen});
-        int inset = Math.max(1, dp(0.85f));
-        layer.setLayerInset(1, inset, inset, inset, dp(24));
+        int inset = Math.max(1, dp(1.1f));
+        layer.setLayerInset(1, inset, inset, inset, dp(16));
         return layer;
     }
 
     private FrameLayout buildFan() {
         FrameLayout wrap = new FrameLayout(this);
-        int shadowPad = dp(CLUSTER_SHADOW_PAD_DP);
-        wrap.setPadding(shadowPad, shadowPad, shadowPad, shadowPad);
+        wrap.setClipChildren(false);
         wrap.setClipToPadding(false);
 
-        LinearLayout grid = new LinearLayout(this);
-        grid.setOrientation(LinearLayout.VERTICAL);
-        grid.setGravity(Gravity.CENTER);
-        int pad = dp(CLUSTER_PAD_DP);
-        grid.setPadding(pad, pad, pad, pad);
-        grid.setBackground(buildCrystalSquircleBg());
-        if (Build.VERSION.SDK_INT >= 21) {
-            grid.setElevation(dp(8));
+        int orbPx = dp(ORB_SIZE_DP);
+        int padPx = dp(ORB_SHADOW_PAD_DP);
+        float halfOrb = orbPx / 2f;
+        float radiusPx = dp(minimized ? FAN_ARC_RADIUS_MINI_DP : FAN_ARC_RADIUS_DP);
+        double[] anglesDeg = fanOnRight
+                ? new double[]{-60.0, -20.0, 20.0, 60.0}
+                : new double[]{240.0, 200.0, 160.0, 120.0};
+
+        float[] dx = new float[4];
+        float[] dy = new float[4];
+        float minDx = Float.MAX_VALUE, maxDx = -Float.MAX_VALUE;
+        float minDy = Float.MAX_VALUE, maxDy = -Float.MAX_VALUE;
+        for (int i = 0; i < 4; i++) {
+            double rad = Math.toRadians(anglesDeg[i]);
+            dx[i] = (float) (radiusPx * Math.cos(rad));
+            dy[i] = (float) (radiusPx * Math.sin(rad));
+            if (dx[i] < minDx) minDx = dx[i];
+            if (dx[i] > maxDx) maxDx = dx[i];
+            if (dy[i] < minDy) minDy = dy[i];
+            if (dy[i] > maxDy) maxDy = dy[i];
         }
 
-        int tilePx = dp(TILE_SIZE_DP);
-        int gapPx = dp(TILE_GAP_DP);
+        fanW = Math.round(maxDx - minDx) + orbPx + padPx * 2;
+        fanH = Math.round(maxDy - minDy) + orbPx + padPx * 2;
+        fanOriginX = padPx + halfOrb - minDx;
+        fanOriginY = padPx + halfOrb - minDy;
 
-        // 第一行：音乐（左） + 护眼（右）
-        LinearLayout row1 = new LinearLayout(this);
-        row1.setOrientation(LinearLayout.HORIZONTAL);
-        row1.setGravity(Gravity.CENTER_VERTICAL);
-
-        musicBtn = crystalTile(
+        musicBtn = fanOrb(
                 R.drawable.pet_ic_music,
                 "播放或暂停收藏音乐，长按切下一首",
                 v -> {
@@ -937,10 +953,9 @@ public class PetOverlayService extends Service {
                     return true;
                 }
         );
-        row1.addView(musicBtn, new LinearLayout.LayoutParams(tilePx, tilePx));
         updateMusicButton();
 
-        eyeBtn = crystalTile(R.drawable.pet_ic_eye, "护眼滤镜", v -> {
+        eyeBtn = fanOrb(R.drawable.pet_ic_eye, "护眼滤镜", v -> {
             resetFanAutoHide();
             eyeStateBeforeClick = isEyeCareActive();
             toggleEyeCare();
@@ -949,17 +964,9 @@ public class PetOverlayService extends Service {
             main.removeCallbacks(eyeFeedback);
             main.postDelayed(eyeFeedback, 600);
         }, null);
-        LinearLayout.LayoutParams lpEye = new LinearLayout.LayoutParams(tilePx, tilePx);
-        lpEye.leftMargin = gapPx;
-        row1.addView(eyeBtn, lpEye);
         updateEyeButton();
 
-        // 第二行：跳广告（左） + 迷你缩放（右）
-        LinearLayout row2 = new LinearLayout(this);
-        row2.setOrientation(LinearLayout.HORIZONTAL);
-        row2.setGravity(Gravity.CENTER_VERTICAL);
-
-        adSkipBtn = crystalTile(R.drawable.pet_ic_adskip, "跳广告开关", v -> {
+        adSkipBtn = fanOrb(R.drawable.pet_ic_adskip, "跳广告开关", v -> {
             resetFanAutoHide();
             adSkipStateBeforeClick = isAdSkipActive();
             toggleAdSkip();
@@ -968,36 +975,24 @@ public class PetOverlayService extends Service {
             main.removeCallbacks(adSkipFeedback);
             main.postDelayed(adSkipFeedback, 380);
         }, null);
-        row2.addView(adSkipBtn, new LinearLayout.LayoutParams(tilePx, tilePx));
         updateAdSkipButton();
 
         FrameLayout sizeBtn = minimized
-                ? crystalTile(R.drawable.pet_ic_restore, "还原大小", v -> restore(), null)
-                : crystalTile(R.drawable.pet_ic_minimize, "最小化", v -> minimize(), null);
-        LinearLayout.LayoutParams lpSize = new LinearLayout.LayoutParams(tilePx, tilePx);
-        lpSize.leftMargin = gapPx;
-        row2.addView(sizeBtn, lpSize);
-        applyTileStyle(sizeBtn, false, COLOR_ICON_IDLE);
+                ? fanOrb(R.drawable.pet_ic_restore, "还原大小", v -> restore(), null)
+                : fanOrb(R.drawable.pet_ic_minimize, "最小化", v -> minimize(), null);
+        applyOrbStyle(sizeBtn, false, COLOR_ICON_IDLE);
 
-        grid.addView(row1, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-        ));
-        LinearLayout.LayoutParams lpRow2 = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-        );
-        lpRow2.topMargin = gapPx;
-        grid.addView(row2, lpRow2);
-
-        wrap.addView(grid, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT
-        ));
+        FrameLayout[] orbs = new FrameLayout[]{musicBtn, eyeBtn, adSkipBtn, sizeBtn};
+        for (int i = 0; i < orbs.length; i++) {
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(orbPx, orbPx, Gravity.TOP | Gravity.START);
+            lp.leftMargin = Math.round(fanOriginX + dx[i] - halfOrb);
+            lp.topMargin = Math.round(fanOriginY + dy[i] - halfOrb);
+            wrap.addView(orbs[i], lp);
+        }
         return wrap;
     }
 
-    private FrameLayout crystalTile(
+    private FrameLayout fanOrb(
             int iconRes,
             String desc,
             View.OnClickListener click,
@@ -1006,6 +1001,9 @@ public class PetOverlayService extends Service {
         FrameLayout btn = new FrameLayout(this);
         btn.setContentDescription(desc);
         btn.setClickable(true);
+        if (Build.VERSION.SDK_INT >= 21) {
+            btn.setElevation(dp(6));
+        }
         btn.setOnTouchListener((v, ev) -> {
             int act = ev.getActionMasked();
             if (act == MotionEvent.ACTION_DOWN) {
@@ -1028,51 +1026,32 @@ public class PetOverlayService extends Service {
         iv.setTag("pet_slot_icon");
         iv.setImageResource(iconRes);
         iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        int pad = dp(6.5f);
+        int pad = dp(9.5f);
         iv.setPadding(pad, pad, pad, pad);
         iv.setColorFilter(COLOR_ICON_IDLE);
         btn.addView(iv, new FrameLayout.LayoutParams(-1, -1));
         return btn;
     }
 
-    private void applyTileStyle(FrameLayout tile, boolean active, int activeColor) {
-        if (tile == null) return;
-        View iconV = tile.findViewWithTag("pet_slot_icon");
-        GradientDrawable bg;
-        if (active) {
-            int cTop = (activeColor & 0x00FFFFFF) | 0x5A000000;
-            int cBot = (activeColor & 0x00FFFFFF) | 0x30000000;
-            int rim = (activeColor & 0x00FFFFFF) | 0x8C000000;
-            bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{cTop, cBot});
-            bg.setCornerRadius(dp(11.5f));
-            bg.setStroke(Math.max(1, dp(0.75f)), rim);
-            if (iconV instanceof ImageView) {
-                ((ImageView) iconV).setColorFilter(0xFFFFFFFF);
-            }
-        } else {
-            bg = new GradientDrawable(
-                    GradientDrawable.Orientation.TL_BR,
-                    new int[]{0x1AE8EEFF, 0x0FD8E2FF}
-            );
-            bg.setCornerRadius(dp(11.5f));
-            bg.setStroke(Math.max(1, dp(0.6f)), 0x1AFFFFFF);
-            if (iconV instanceof ImageView) {
-                ((ImageView) iconV).setColorFilter(COLOR_ICON_IDLE);
-            }
+    private void applyOrbStyle(FrameLayout orb, boolean active, int activeColor) {
+        if (orb == null) return;
+        View iconV = orb.findViewWithTag("pet_slot_icon");
+        orb.setBackground(buildOrbDrawable(active, activeColor));
+        if (iconV instanceof ImageView) {
+            ((ImageView) iconV).setColorFilter(active ? 0xFFFFFFFF : COLOR_ICON_IDLE);
         }
-        tile.setBackground(bg);
     }
 
     private void updateMusicButton() {
-        applyTileStyle(musicBtn, isMusicPlaying(), resolveMusicAccentColor());
+        applyOrbStyle(musicBtn, isMusicPlaying(), resolveMusicAccentColor());
     }
 
     private void updateEyeButton() {
-        applyTileStyle(eyeBtn, isEyeCareActive(), COLOR_EYE_ACTIVE);
+        applyOrbStyle(eyeBtn, isEyeCareActive(), COLOR_EYE_ACTIVE);
     }
 
     private void updateAdSkipButton() {
-        applyTileStyle(adSkipBtn, isAdSkipActive(), COLOR_ADSKIP_ACTIVE);
+        applyOrbStyle(adSkipBtn, isAdSkipActive(), COLOR_ADSKIP_ACTIVE);
     }
 
     private boolean isMusicPlaying() {
@@ -1145,27 +1124,20 @@ public class PetOverlayService extends Service {
         if (whale != null) whale.cheer();
     }
 
-    private void placeBeside(int pw, int ph) {
+    private void placeFanArc(int pw, int ph) {
         DisplayInfo di = displayInfo();
-        int wx = petParams.x, wy = petParams.y;
-        int ww = petParams.width, wh = petParams.height;
-        int gap = dp(2), m = dp(4);
+        int m = dp(4);
         int safeTop = di.topInset + m;
         int safeBottom = di.height - di.bottomInset - m;
-        int leftRoom = wx - gap - m;
-        int rightRoom = di.width - (wx + ww) - gap - m;
-        int px, py;
-        if (leftRoom >= pw || rightRoom >= pw) {
-            boolean goLeft = !fanOnRight;
-            px = goLeft ? wx - pw - gap : wx + ww + gap;
-            py = wy + wh / 2 - ph / 2;
-        } else {
-            px = wx + ww / 2 - pw / 2;
-            boolean belowOk = wy + wh + gap + ph <= safeBottom;
-            py = belowOk ? wy + wh + gap : wy - ph - gap;
-        }
-        fanLp.x = Math.max(m, Math.min(px, di.width - pw - m));
+        float cx = petParams.x + petParams.width / 2f;
+        float cy = petParams.y + petParams.height / 2f;
+        int px = Math.round(cx - fanOriginX);
+        int py = Math.round(cy - fanOriginY);
+        fanLp.x = Math.max(m, Math.min(px, Math.max(m, di.width - pw - m)));
         fanLp.y = Math.max(safeTop, Math.min(py, Math.max(safeTop, safeBottom - ph)));
+        // 边界贴齐后更新桌宠中心在扇形窗内的真实局部坐标，保证放射展开/收回动画始终指向桌宠本体
+        fanOriginX = cx - fanLp.x;
+        fanOriginY = cy - fanLp.y;
     }
 
     // ================= 动作与作息节律 =================
