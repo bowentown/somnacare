@@ -1,12 +1,17 @@
-import React, { useMemo, useState } from 'react';
-import { Heart, Play, Search, X } from 'lucide-react';
+import React, { lazy, Suspense, useMemo, useState } from 'react';
+import { Heart, Link2, Play, Search, X } from 'lucide-react';
 import type { ThemeConfig } from '../../../shared/theme/themeStyles';
 import { confirmDialog } from '../../../shared/ui';
 import { tapTick } from '../../../shared/utils/haptics';
 import { clearAllOfflineMusicCache, playTrack } from './musicController';
 import { formatBytes } from './musicFormatters';
+import { useMusicStore } from './musicStore';
 import { MusicTrackRow } from './MusicTrackRow';
 import type { MusicTrack, PlaybackStatus } from './types';
+
+const MusicPlaylistImportSheet = lazy(() =>
+  import('./MusicPlaylistImportSheet').then((m) => ({ default: m.MusicPlaylistImportSheet })),
+);
 
 export interface MusicFavoritesPanelProps {
   theme: ThemeConfig;
@@ -28,6 +33,8 @@ export const MusicFavoritesPanel: React.FC<MusicFavoritesPanelProps> = ({
   cachingIds,
 }) => {
   const [filterText, setFilterText] = useState('');
+  const [importOpen, setImportOpen] = useState(false);
+  const activeSourceId = useMusicStore((s) => s.activeSourceId);
 
   const totalCacheInfo = useMemo(() => {
     const entries = Object.values(cachedMap);
@@ -71,7 +78,18 @@ export const MusicFavoritesPanel: React.FC<MusicFavoritesPanelProps> = ({
             离线缓存 {totalCacheInfo.count} 首 · {formatBytes(totalCacheInfo.bytes)}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            onClick={() => {
+              tapTick();
+              setImportOpen(true);
+            }}
+            className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[11px] font-medium border ${theme.cardBorder} bg-white/[0.04] ${theme.textSecondary} hover:text-white active:scale-95 transition-transform cursor-pointer`}
+          >
+            <Link2 className="w-3 h-3" />
+            <span>导入歌单</span>
+          </button>
           {totalCacheInfo.count > 0 && (
             <button
               type="button"
@@ -123,10 +141,23 @@ export const MusicFavoritesPanel: React.FC<MusicFavoritesPanelProps> = ({
       )}
 
       {favorites.length === 0 ? (
-        <div className={`rounded-[20px] border ${theme.cardBorder} ${theme.cardInnerBg} py-12 px-4 text-center space-y-1.5`}>
+        <div className={`rounded-[20px] border ${theme.cardBorder} ${theme.cardInnerBg} py-10 px-4 text-center space-y-2.5`}>
           <Heart className={`w-6 h-6 mx-auto ${theme.textMuted} opacity-60`} />
-          <p className={`text-[13px] ${theme.textSecondary}`}>还没有收藏的歌曲</p>
-          <p className={`text-[11px] ${theme.textMuted}`}>在搜索结果或播放页点击红心即可加入收藏</p>
+          <div className="space-y-1">
+            <p className={`text-[13px] ${theme.textSecondary}`}>还没有收藏的歌曲</p>
+            <p className={`text-[11px] ${theme.textMuted}`}>可在搜索页点击红心收藏，或直接导入 QQ 音乐 / 网易云歌单</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              tapTick();
+              setImportOpen(true);
+            }}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-[12px] font-semibold ${theme.accentBg} ${theme.accentFg} active:scale-95 transition-transform cursor-pointer`}
+          >
+            <Link2 className="w-3.5 h-3.5" />
+            <span>从 QQ 音乐 / 网易云导入歌单</span>
+          </button>
         </div>
       ) : filteredFavorites.length === 0 ? (
         <div className={`rounded-[20px] border ${theme.cardBorder} ${theme.cardInnerBg} py-10 px-4 text-center space-y-1`}>
@@ -149,6 +180,18 @@ export const MusicFavoritesPanel: React.FC<MusicFavoritesPanelProps> = ({
             />
           ))}
         </div>
+      )}
+
+      {importOpen && (
+        <Suspense fallback={null}>
+          <MusicPlaylistImportSheet
+            open={importOpen}
+            onClose={() => setImportOpen(false)}
+            theme={theme}
+            activeSourceId={activeSourceId}
+            existingFavorites={favorites}
+          />
+        </Suspense>
       )}
     </div>
   );

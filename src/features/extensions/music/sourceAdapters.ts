@@ -18,6 +18,7 @@ import {
   formatKuwoLrclistToLrc,
   type FetchLyricOptions,
 } from './lyricFetchers';
+import { normalizeTrackText } from './musicFormatters';
 import type { LxPlatformCode, MusicQuality, MusicSourceConfig, MusicTrack } from './types';
 
 export {
@@ -38,6 +39,72 @@ export interface ResolvedAudioStream {
   headers?: Record<string, string>;
   quality: MusicQuality;
   ext: string;
+  /** 若触发了跨平台静默换源兜底，记录实际命中的平台与曲目 */
+  matchedPlatform?: LxPlatformCode;
+  matchedTrack?: MusicTrack;
+}
+
+const CROSS_PLATFORM_PRIORITY: LxPlatformCode[] = ['kw', 'wy', 'tx', 'kg', 'mg'];
+
+function splitArtistTokens(artist: string): string[] {
+  return String(artist || '')
+    .split(/[/,&、，]|feat\.?|ft\.?/i)
+    .map((s) => normalizeTrackText(s))
+    .filter((s) => s.length >= 1);
+}
+
+/** 严格评估跨平台候选曲目匹配度，拒收无关翻唱误配 */
+export function pickBestCrossPlatformMatch(
+  target: MusicTrack,
+  candidates: MusicTrack[],
+): MusicTrack | null {
+  const targetTitle = normalizeTrackText(target.title);
+  if (!targetTitle || candidates.length === 0) return null;
+  const targetArtists = splitArtistTokens(target.artist);
+
+  let best: MusicTrack | null = null;
+  let bestScore = 0;
+
+  for (const cand of candidates) {
+    const candTitle = normalizeTrackText(cand.title);
+    if (!candTitle) continue;
+    let score = 0;
+
+    const exactTitle = candTitle === targetTitle;
+    const partialTitle =
+      !exactTitle &&
+      targetTitle.length >= 2 &&
+      candTitle.length >= 2 &&
+      (candTitle.includes(targetTitle) || targetTitle.includes(candTitle));
+
+    if (exactTitle) score += 60;
+    else if (partialTitle) score += 30;
+    else continue;
+
+    const candArtists = splitArtistTokens(cand.artist);
+    const artistMatched =
+      targetArtists.length > 0 &&
+      candArtists.some((ca) =>
+        targetArtists.some((ta) => ca === ta || (ca.length >= 2 && ta.length >= 2 && (ca.includes(ta) || ta.includes(ca)))),
+      );
+    if (artistMatched) score += 40;
+
+    if (target.durationSec && cand.durationSec) {
+      const diff = Math.abs(target.durationSec - cand.durationSec);
+      if (diff <= 12) score += 10;
+      else if (diff > 60) score -= 20;
+    }
+
+    // 已知歌手时必须同时命中歌手，杜绝同名无关翻唱误配；未知艺人仅放行精准歌名且时长无冲突项
+    const hasKnownArtist =
+      targetArtists.length > 0 && targetArtists.some((a) => a !== '未知艺人' && a !== 'unknown');
+    const qualified = hasKnownArtist ? artistMatched && score >= 70 : exactTitle && score >= 60;
+    if (qualified && score > bestScore) {
+      bestScore = score;
+      best = cand;
+    }
+  }
+  return best;
 }
 
 /** 统一曲目搜索入口（支持洛雪脚本 / Subsonic / 自定义 HTTP 接口） */
@@ -202,53 +269,96 @@ export async function resolveTrackStream(
     };
   }
 
-  // lx_script：通过隔离沙箱调用 action: 'musicUrl'，音质逐级回退
+  // lx_script：通过隔离沙箱调用 action: 'musicUrl'，音质逐级回退 + 跨平台静默换源兜底
   if (!source.scriptCode) throw new Error('洛雪音源脚本缺失');
   const sandbox = await getOrBootLxSandbox(source.id, source.scriptCode);
-  const supported = getSupportedQualities(source, track.platform);
-  const order = buildQualityFallbackOrder(preferredQuality, supported);
+
+  const tryResolveOnPlatform = async (
+    targetTrack: MusicTrack,
+    plat: LxPlatformCode,
+  ): Promise<ResolvedAudioStream> => {
+    const supported = getSupportedQualities(source, plat);
+    const order = buildQualityFallbackOrder(preferredQuality, supported);
+    let errMsg = '音源未能解析播放链接';
+    for (const q of order) {
+      try {
+        const result = await sandbox.invokeRequest<unknown>({
+          source: plat,
+          action: 'musicUrl',
+          info: {
+            type: q,
+            musicInfo: {
+              ...(targetTrack.extra || {}),
+              id: targetTrack.rawId,
+              songmid: targetTrack.extra?.songmid ?? targetTrack.rawId,
+              hash: targetTrack.extra?.hash ?? targetTrack.rawId,
+              name: targetTrack.title,
+              singer: targetTrack.artist,
+              albumName: targetTrack.album || '',
+            },
+          },
+        });
+        const urlStr =
+          typeof result === 'string'
+            ? result
+            : result && typeof result === 'object' && typeof (result as any).url === 'string'
+              ? String((result as any).url)
+              : '';
+        const safe = normalizeMusicHttpsUrl(urlStr);
+        if (safe) {
+          const hdrs =
+            result && typeof result === 'object' && (result as any).headers && typeof (result as any).headers === 'object'
+              ? ((result as any).headers as Record<string, string>)
+              : undefined;
+          return {
+            url: safe,
+            headers: hdrs,
+            quality: q,
+            ext: inferExtFromUrl(safe, q),
+          };
+        }
+      } catch (e) {
+        errMsg = e instanceof Error ? e.message : String(e);
+      }
+    }
+    throw new Error(errMsg);
+  };
 
   let lastErr = '音源未能解析播放链接';
-  for (const q of order) {
+  const effectiveLxSources =
+    source.lxSources && Object.keys(source.lxSources).length > 0 ? source.lxSources : sandbox.sources;
+  const declaredKeys = effectiveLxSources ? (Object.keys(effectiveLxSources) as LxPlatformCode[]) : [];
+  const primarySupported = declaredKeys.length === 0 || declaredKeys.includes(track.platform);
+
+  if (primarySupported) {
     try {
-      const result = await sandbox.invokeRequest<unknown>({
-        source: track.platform,
-        action: 'musicUrl',
-        info: {
-          type: q,
-          musicInfo: {
-            ...(track.extra || {}),
-            id: track.rawId,
-            songmid: track.extra?.songmid ?? track.rawId,
-            hash: track.extra?.hash ?? track.rawId,
-            name: track.title,
-            singer: track.artist,
-            albumName: track.album || '',
-          },
-        },
-      });
-      const urlStr =
-        typeof result === 'string'
-          ? result
-          : result && typeof result === 'object' && typeof (result as any).url === 'string'
-            ? String((result as any).url)
-            : '';
-      const safe = normalizeMusicHttpsUrl(urlStr);
-      if (safe) {
-        const hdrs =
-          result && typeof result === 'object' && (result as any).headers && typeof (result as any).headers === 'object'
-            ? ((result as any).headers as Record<string, string>)
-            : undefined;
-        return {
-          url: safe,
-          headers: hdrs,
-          quality: q,
-          ext: inferExtFromUrl(safe, q),
-        };
-      }
+      return await tryResolveOnPlatform(track, track.platform);
     } catch (e) {
       lastErr = e instanceof Error ? e.message : String(e);
     }
   }
+
+  // 原平台不可用或当前音源未声明该平台：自动在同音源其他公开平台静默按「歌名 + 歌手」换源
+  const fallbackPlatforms = CROSS_PLATFORM_PRIORITY.filter(
+    (p) => p !== track.platform && declaredKeys.includes(p),
+  ).slice(0, 2);
+
+  const searchKeyword = `${track.title} ${track.artist && track.artist !== '未知艺人' ? track.artist : ''}`.trim();
+  for (const fbPlat of fallbackPlatforms) {
+    try {
+      const candidates = await searchPublicMetadataForPlatform(searchKeyword, source.id, fbPlat);
+      const best = pickBestCrossPlatformMatch(track, candidates);
+      if (!best) continue;
+      const stream = await tryResolveOnPlatform(best, fbPlat);
+      return {
+        ...stream,
+        matchedPlatform: fbPlat,
+        matchedTrack: best,
+      };
+    } catch {
+      // 尝试下一个兜底平台
+    }
+  }
+
   throw new Error(lastErr);
 }

@@ -16,6 +16,7 @@ import {
   clearUpcomingQueue,
   DEFAULT_DESKTOP_LYRIC_CONFIG,
   enqueuePlayNext,
+  importFavoriteTracks,
   musicStore,
   patchDesktopLyric,
   removeFromQueue,
@@ -29,12 +30,18 @@ import {
   normalizeMusicHttpsUrl,
 } from '../../src/features/extensions/music/nativeMusicBridge';
 import {
+  fetchExternalPlaylist,
+  parsePlaylistInput,
+} from '../../src/features/extensions/music/playlistImporter';
+import {
   buildQualityFallbackOrder,
   decodeBase64Utf8,
   decodeHtmlEntities,
   fillUrlTemplate,
   formatKuwoLrclistToLrc,
   md5Hex,
+  pickBestCrossPlatformMatch,
+  resolveTrackStream,
 } from '../../src/features/extensions/music/sourceAdapters';
 import { listBackupSlices } from '../../src/shared/storage/registry';
 import { handleDeepLink, resetUIStore, uiStore } from '../../src/shared/store/uiStore';
@@ -385,5 +392,263 @@ describe('music extension core', () => {
     ]);
     expect(JSON.stringify(synced)).not.toContain('secretmd5');
     expect(JSON.stringify(synced)).not.toContain('pass');
+  });
+
+  it('parsePlaylistInput 兼容 QQ/网易云分享文案、短链、长链与纯数字 ID 并拦截本地 SSRF 地址', () => {
+    expect(
+      parsePlaylistInput('分享歌单《静夜伴眠》https://c6.y.qq.com/base/fcgi-bin/u?__=AbCd123 @QQ音乐'),
+    ).toEqual({
+      platform: 'tx',
+      shortUrl: 'https://c6.y.qq.com/base/fcgi-bin/u?__=AbCd123',
+    });
+
+    expect(parsePlaylistInput('https://y.qq.com/n/ryqq/playlist/7234567890')).toEqual({
+      platform: 'tx',
+      id: '7234567890',
+    });
+
+    expect(parsePlaylistInput('https://i.y.qq.com/n2/m/share/details/taoge.html?id=7234567890&hostUin=0')).toEqual({
+      platform: 'tx',
+      id: '7234567890',
+    });
+
+    expect(parsePlaylistInput('https://music.163.com/#/playlist?id=24381616')).toEqual({
+      platform: 'wy',
+      id: '24381616',
+    });
+
+    expect(parsePlaylistInput('分享歌单 https://163cn.tv/xyz999 @网易云音乐')).toEqual({
+      platform: 'wy',
+      shortUrl: 'https://163cn.tv/xyz999',
+    });
+
+    expect(parsePlaylistInput('88881234')).toEqual({ platform: 'tx', id: '88881234' });
+    expect(parsePlaylistInput('88881234', 'wy')).toEqual({ platform: 'wy', id: '88881234' });
+    expect(parsePlaylistInput('http://127.0.0.1/playlist/12345')).toBeNull();
+  });
+
+  it('fetchExternalPlaylist 免登录解析 QQ JSONP/短链、私密错误提示与网易云 v6+v3 分批补全', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    // 1. QQ 短链重定向 + JSONP 歌单详情
+    fetchSpy.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('c6.y.qq.com')) {
+        return {
+          status: 200,
+          url: 'https://i.y.qq.com/n2/m/share/details/taoge.html?id=90012345',
+          headers: new Headers(),
+          text: async () => '<html>ok</html>',
+        } as unknown as Response;
+      }
+      if (url.includes('fcg_ucc_getcdinfo_byids_cp.fcg') && url.includes('90012345')) {
+        const body = `jsonCallback(${JSON.stringify({
+          cdlist: [
+            {
+              dissname: '深夜枕边曲',
+              nickname: '小鲸鱼',
+              logo: 'http://p.qpic.cn/music_cover/abc/300',
+              total_song_num: 1,
+              songlist: [
+                {
+                  mid: '0039MnYb0qxYhV',
+                  id: 97773,
+                  name: '晴天',
+                  singer: [{ name: '周杰伦' }],
+                  album: { name: '叶惠美', mid: '000MkMni19ClKG' },
+                  interval: 269,
+                },
+              ],
+            },
+          ],
+        })})`;
+        return new Response(body, { status: 200 });
+      }
+      if (url.includes('fcg_ucc_getcdinfo_byids_cp.fcg') && url.includes('99999999')) {
+        return new Response(JSON.stringify({ cdlist: [{ dissname: '私密', songlist: [] }] }), { status: 200 });
+      }
+      if (url.includes('u.y.qq.com/cgi-bin/musics.fcg')) {
+        return new Response(JSON.stringify({ req_0: { data: { songlist: [] } } }), { status: 200 });
+      }
+      if (url.includes('music.163.com/api/v6/playlist/detail')) {
+        return new Response(
+          JSON.stringify({
+            playlist: {
+              name: '助眠纯音集',
+              creator: { nickname: '极光编辑' },
+              coverImgUrl: 'http://p1.music.126.net/cover.jpg',
+              trackCount: 2,
+              tracks: [{ id: 101, name: '夜雨', ar: [{ name: '白噪音社' }], al: { name: '雨季' }, dt: 180000 }],
+              trackIds: [{ id: 101 }, { id: 202 }],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('music.163.com/api/v3/song/detail')) {
+        return new Response(
+          JSON.stringify({
+            songs: [{ id: 202, name: '海浪轻摇', ar: [{ name: '深海琴声' }], al: { name: '潮汐' }, dt: 210000 }],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const qqRes = await fetchExternalPlaylist('分享 https://c6.y.qq.com/base/fcgi-bin/u?__=test123', 'src_1');
+    expect(qqRes.platform).toBe('tx');
+    expect(qqRes.name).toBe('深夜枕边曲');
+    expect(qqRes.coverUrl).toBe('https://p.qpic.cn/music_cover/abc/300');
+    expect(qqRes.tracks).toHaveLength(1);
+    expect(qqRes.tracks[0]).toMatchObject({
+      id: 'src_1:tx:0039MnYb0qxYhV',
+      title: '晴天',
+      artist: '周杰伦',
+      durationSec: 269,
+    });
+    expect(qqRes.tracks[0].extra?.songmid).toBe('0039MnYb0qxYhV');
+
+    // 2. QQ 私密空歌单抛出明确中文指引
+    await expect(fetchExternalPlaylist('99999999', 'src_1')).rejects.toThrow(/设为私密/);
+
+    // 3. 网易云自动调用 v3/song/detail 补全 trackIds 剩余歌曲
+    const wyRes = await fetchExternalPlaylist('https://music.163.com/#/playlist?id=24381616', 'src_1');
+    expect(wyRes.platform).toBe('wy');
+    expect(wyRes.name).toBe('助眠纯音集');
+    expect(wyRes.tracks.map((t) => t.title)).toEqual(['夜雨', '海浪轻摇']);
+
+    fetchSpy.mockRestore();
+  });
+
+  it('pickBestCrossPlatformMatch 严格拒收无关翻唱，且 lx_script 原平台不可用时静默跨平台换源', async () => {
+    const target = {
+      id: 'lx_fb:tx:mid1',
+      rawId: 'mid1',
+      sourceId: 'lx_fb',
+      platform: 'tx' as const,
+      title: '晴天',
+      artist: '周杰伦',
+      durationSec: 269,
+    };
+
+    // 同名但歌手完全不匹配的翻唱必须被拒绝
+    expect(
+      pickBestCrossPlatformMatch(target, [
+        {
+          id: 'lx_fb:kw:bad1',
+          rawId: 'bad1',
+          sourceId: 'lx_fb',
+          platform: 'kw',
+          title: '晴天',
+          artist: '翻唱路人',
+          durationSec: 268,
+        },
+      ]),
+    ).toBeNull();
+
+    // 歌手与歌名匹配则精准命中
+    const matched = pickBestCrossPlatformMatch(target, [
+      {
+        id: 'lx_fb:kw:good1',
+        rawId: 'good1',
+        sourceId: 'lx_fb',
+        platform: 'kw',
+        title: '晴天 (专辑版)',
+        artist: '周杰伦',
+        durationSec: 270,
+      },
+    ]);
+    expect(matched?.rawId).toBe('good1');
+
+    // lx_script 仅声明 kw 平台时，播放 tx 收藏曲目应静默检索 kw 并解析直链
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          abslist: [
+            {
+              MUSICRID: 'MUSIC_778899',
+              SONGNAME: '晴天',
+              ARTIST: '周杰伦',
+              ALBUM: '叶惠美',
+              DURATION: '269',
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+
+    const kwOnlyScript = `
+      const { EVENT_NAMES, on, send } = globalThis.lx;
+      on(EVENT_NAMES.request, async ({ source, action, info }) => {
+        if (action === 'musicUrl' && source === 'kw') {
+          return 'https://kw.stream.example/' + info.musicInfo.id + '.mp3';
+        }
+        throw new Error('unsupported');
+      });
+      send(EVENT_NAMES.inited, {
+        sources: { kw: { name: '酷我', actions: ['musicUrl'], qualitys: ['128k', '320k'] } },
+      });
+    `;
+
+    const resolved = await resolveTrackStream(
+      {
+        id: 'lx_fb',
+        kind: 'lx_script',
+        name: '仅酷我音源',
+        enabled: true,
+        addedAt: 1,
+        scriptCode: kwOnlyScript,
+        lxSources: { kw: { name: '酷我', actions: ['musicUrl'], qualitys: ['128k', '320k'] } },
+      },
+      target,
+      '320k',
+    );
+    expect(resolved.url).toBe('https://kw.stream.example/778899.mp3');
+    expect(resolved.matchedPlatform).toBe('kw');
+    fetchSpy.mockRestore();
+  });
+
+  it('importFavoriteTracks 按 ID 与规范化歌名+歌手双重去重，并剥离凭据 URL（R04）', () => {
+    toggleFavoriteTrack({
+      id: 'src_a:wy:1',
+      rawId: '1',
+      sourceId: 'src_a',
+      platform: 'wy',
+      title: '月光水宫',
+      artist: '极光乐团',
+    });
+
+    const summary = importFavoriteTracks([
+      // 跨平台同名同歌手括号变体：应被判定为重复跳过
+      {
+        id: 'src_a:tx:qq1',
+        rawId: 'qq1',
+        sourceId: 'src_a',
+        platform: 'tx',
+        title: '月光水宫 (Live)',
+        artist: '极光乐团',
+      },
+      // 含敏感凭据查询参数的新曲目：应导入并剥离凭据 URL
+      {
+        id: 'src_a:tx:qq2',
+        rawId: 'qq2',
+        sourceId: 'src_a',
+        platform: 'tx',
+        title: '晚风来信',
+        artist: '林深见鹿',
+        coverUrl: 'https://nav.example.com/cover?id=2&t=secretmd5&s=salt',
+        directUrl: 'https://nav.example.com/stream?id=2&p=secretpass',
+      },
+    ]);
+
+    expect(summary).toEqual({ added: 1, skipped: 1 });
+    const favs = musicStore.getState().favorites;
+    expect(favs).toHaveLength(2);
+    const imported = favs.find((f) => f.title === '晚风来信');
+    expect(imported).toBeDefined();
+    expect(imported?.coverUrl).toBeUndefined();
+    expect(imported?.directUrl).toBeUndefined();
   });
 });

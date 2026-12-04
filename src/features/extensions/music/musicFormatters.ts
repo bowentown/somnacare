@@ -51,3 +51,17 @@ export function formatBytes(bytes: number): string {
 export function makeSourceId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 }
+
+/** 归一化「歌名 / 歌手」文本，用于歌单去重与跨平台换源候选匹配 */
+export function normalizeTrackText(input: string): string {
+  return String(input || '')
+    .toLowerCase()
+    .replace(/\([^)]*\)|（[^）]*）|\[[^\]]*]|【[^】]*】/g, '')
+    .replace(/[\s\-_·.,，。'"`~!@#$%^&*+=|\\/:;?<>《》「」]/g, '');
+}
+
+export function buildTrackDedupeKey(title: string, artist: string): string {
+  const t = normalizeTrackText(title);
+  const a = normalizeTrackText(artist);
+  return `${t}|${a}`;
+}

@@ -2,6 +2,7 @@ import { claimAudioFocus, onAudioFocusClaimed } from '../../../shared/utils/audi
 import { showToast } from '../../../shared/store/uiStore';
 import { mergeBilingualLrc } from './lrcParser';
 import { getOrBootLxSandbox } from './lxSandboxRunner';
+import { PLATFORM_LABELS } from './musicFormatters';
 import {
   musicBridgeCacheLyric,
   musicBridgeCacheTrack,
@@ -188,7 +189,7 @@ function resolveSourceForTrack(
   activeSourceId: string | null,
   track: MusicTrack,
 ): MusicSourceConfig | undefined {
-  return sources.find((s) => s.id === track.sourceId) ?? sources.find((s) => s.id === activeSourceId);
+  return sources.find((s) => s.id === track.sourceId) ?? sources.find((s) => s.id === activeSourceId) ?? sources[0];
 }
 
 /** 提前预热当前激活的洛雪沙箱 Worker（进入自由音乐页或收藏页时调用，消灭首次点歌冷启动等待） */
@@ -399,6 +400,10 @@ export async function playTrack(
         headers = stream.headers;
         putCachedStream(cacheKey, stream);
         currentStreamCacheKey = cacheKey;
+        if (stream.matchedPlatform && stream.matchedPlatform !== track.platform) {
+          const platName = PLATFORM_LABELS[stream.matchedPlatform] ?? stream.matchedPlatform.toUpperCase();
+          showToast(`原平台暂不可用，已自动切换至${platName}源播放`);
+        }
       }
     }
 

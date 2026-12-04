@@ -1,9 +1,9 @@
 import { expect, test } from '@playwright/test';
 
-/** 构造 0.25s 静音单声道 PCM WAV（零外部网络依赖，Web Audio / HTML5 Audio 可真解码播放） */
+/** 构造 3s 静音单声道 PCM WAV（零外部网络依赖，Web Audio / HTML5 Audio 可真解码播放且不会在步骤中途播完切歌） */
 function makeSilentWavBuffer(): Buffer {
   const sampleRate = 8000;
-  const numSamples = 2000;
+  const numSamples = 24000;
   const dataSize = numSamples * 2;
   const buf = Buffer.alloc(44 + dataSize);
   buf.write('RIFF', 0);
@@ -69,6 +69,40 @@ test('自由音乐全链路：导入洛雪音源 → 搜索 → 收藏 → 播�
     });
   });
 
+  await page.route('https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg**', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        cdlist: [
+          {
+            dissname: '静夜伴眠歌单',
+            nickname: '小鲸鱼',
+            total_song_num: 2,
+            songlist: [
+              {
+                mid: 'qq_dup_1',
+                id: 1001,
+                name: '月光水宫',
+                singer: [{ name: '极光乐团' }],
+                album: { name: '静夜集', mid: '' },
+                interval: 185,
+              },
+              {
+                mid: 'qq_new_2',
+                id: 1002,
+                name: '晚风来信',
+                singer: [{ name: '林深见鹿' }],
+                album: { name: '微光夜色', mid: '' },
+                interval: 224,
+              },
+            ],
+          },
+        ],
+      }),
+    });
+  });
+
   await page.goto('/');
   await page.waitForLoadState('domcontentloaded');
   await page.evaluate(() => {
@@ -112,6 +146,22 @@ test('自由音乐全链路：导入洛雪音源 → 搜索 → 收藏 → 播�
   await expect(page.getByText('星尘摇篮曲', { exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: '清空收藏筛选' }).click();
   await expect(page.getByText('星尘摇篮曲', { exact: true })).toBeVisible();
+
+  // 3b. 免登录导入 QQ 音乐外部歌单 → 预览自动去重并批量导入我的收藏
+  await page.getByRole('button', { name: '导入歌单' }).click();
+  const importDialog = page.getByRole('dialog', { name: '导入外部歌单面板' });
+  await expect(importDialog).toBeVisible({ timeout: 5000 });
+  await importDialog
+    .getByLabel('外部歌单分享链接或歌单 ID')
+    .fill('分享歌单《静夜伴眠》https://y.qq.com/n/ryqq/playlist/900123456 @QQ音乐');
+  await importDialog.getByRole('button', { name: '解析歌单' }).click();
+  await expect(importDialog.getByText('静夜伴眠歌单')).toBeVisible({ timeout: 6000 });
+  await expect(importDialog.getByText('已在收藏', { exact: true })).toBeVisible();
+  await expect(importDialog.getByText('晚风来信')).toBeVisible();
+  await importDialog.getByRole('button', { name: '导入选中 (1 首) 到我的收藏' }).click();
+  await expect(importDialog).toHaveCount(0);
+  await expect(page.getByRole('tab', { name: /收藏 \(3\)/ })).toBeVisible();
+  await expect(page.getByText('晚风来信', { exact: true })).toBeVisible();
 
   // 4. 点击播放 → 全局 Mini 胶囊条浮出，并将第二首插队到下一首播放
   await page.getByRole('button', { name: /月光水宫/ }).first().click();

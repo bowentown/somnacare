@@ -178,7 +178,7 @@ export const PetSubpage: React.FC = () => {
   };
 
   return (
-    <SubpageShell title="大肥鱼桌宠" subtitle="桌面悬浮陪伴、极简微光胶囊与深夜刷屏提醒" theme={theme}>
+    <SubpageShell title="大肥鱼桌宠" subtitle="桌面悬浮陪伴、2×2 琉璃晶盘与深夜刷屏提醒" theme={theme}>
       {/* 1. 大肥鱼桌宠主卡 */}
       <div className={`${theme.cardBg} rounded-[24px] border ${theme.cardBorder} surface-specular overflow-hidden`}>
         <div className="flex items-center justify-between gap-3 p-5">
@@ -194,7 +194,7 @@ export const PetSubpage: React.FC = () => {
               <p className="text-[10px] text-slate-400 truncate" aria-live="polite">
                 {petNative
                   ? petOn
-                    ? '常驻桌面 · 点她弹 音乐 / 护眼 / 跳广告 / 缩放 微光条（长按音乐切歌）'
+                    ? '常驻桌面 · 点她弹 2×2 琉璃晶盘（音乐 / 护眼 / 跳广告 / 缩放，长按音乐切歌）'
                     : '已关闭（也可在控制中心磁贴一键唤出）'
                   : '网页预览不可用，安装 APK 后生效'}
               </p>

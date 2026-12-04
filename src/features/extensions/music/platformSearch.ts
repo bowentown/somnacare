@@ -249,7 +249,7 @@ function sha1BytesFallback(input: Uint8Array): Uint8Array {
   return out;
 }
 
-async function computeTxSign(text: string): Promise<string> {
+export async function computeTxSign(text: string): Promise<string> {
   const bytes = new TextEncoder().encode(text);
   let hashBytes: Uint8Array;
   if (typeof crypto !== 'undefined' && crypto.subtle) {

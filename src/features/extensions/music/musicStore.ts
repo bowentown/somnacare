@@ -1,5 +1,6 @@
 import { createStore } from '../../../shared/store/createStore';
 import { registerBackupSlice } from '../../../shared/storage/registry';
+import { buildTrackDedupeKey } from './musicFormatters';
 import type {
   DesktopLyricConfig,
   LoopMode,
@@ -250,6 +251,47 @@ export function toggleFavoriteTrack(track: MusicTrack): boolean {
 
 export function isFavoriteTrack(trackId: string): boolean {
   return musicStore.getState().favorites.some((f) => f.id === trackId);
+}
+
+/** 批量导入外部歌单曲目至「我的收藏」（按 id 与归一化歌名+歌手双重去重 + R04 凭据脱敏，单次原子落盘） */
+export function importFavoriteTracks(tracks: MusicTrack[]): { added: number; skipped: number } {
+  let added = 0;
+  let skipped = 0;
+  if (!Array.isArray(tracks) || tracks.length === 0) return { added: 0, skipped: 0 };
+
+  musicStore.setState((prev) => {
+    const idSet = new Set(prev.favorites.map((f) => f.id));
+    const keySet = new Set(prev.favorites.map((f) => buildTrackDedupeKey(f.title, f.artist)));
+    const incoming: MusicTrack[] = [];
+    const now = Date.now();
+
+    for (let i = 0; i < tracks.length; i += 1) {
+      const raw = tracks[i];
+      if (!raw || !raw.id || !raw.title) continue;
+      const key = buildTrackDedupeKey(raw.title, raw.artist);
+      if (idSet.has(raw.id) || (key !== '|' && keySet.has(key))) {
+        skipped += 1;
+        continue;
+      }
+      idSet.add(raw.id);
+      if (key !== '|') keySet.add(key);
+      incoming.push({
+        ...raw,
+        coverUrl: stripCredentialUrl(raw.coverUrl),
+        directUrl: stripCredentialUrl(raw.directUrl),
+        addedAt: now - i,
+      });
+    }
+
+    added = incoming.length;
+    if (added === 0) return prev;
+    const favorites = [...incoming, ...prev.favorites];
+    const next: MusicStoreState = { ...prev, favorites };
+    persistMusicState(next);
+    return next;
+  });
+
+  return { added, skipped };
 }
 
 export function setMusicQuality(quality: MusicQuality): void {
