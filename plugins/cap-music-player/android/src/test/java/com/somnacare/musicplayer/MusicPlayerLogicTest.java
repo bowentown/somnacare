@@ -119,4 +119,26 @@ public class MusicPlayerLogicTest {
         assertEquals("capsule", MusicPlayerLogic.normalizeDesktopLyricStyle("CAPSULE"));
         assertEquals("stroke", MusicPlayerLogic.normalizeDesktopLyricStyle("other"));
     }
+
+    @Test
+    public void petMusicFavoriteNavigationAndBubbleFormattingWorkCleanly() {
+        java.util.List<MusicPlayerLogic.FavoriteRef> favs = java.util.Arrays.asList(
+                new MusicPlayerLogic.FavoriteRef("t1", "月光水宫", "极光", ""),
+                new MusicPlayerLogic.FavoriteRef("t2", "星尘摇篮曲", "深空", ""),
+                new MusicPlayerLogic.FavoriteRef("t3", "潮汐呼吸", "北境", "")
+        );
+        assertEquals(0, MusicPlayerLogic.findNextFavoriteIndex(favs, ""));
+        assertEquals(1, MusicPlayerLogic.findNextFavoriteIndex(favs, "t1"));
+        assertEquals(2, MusicPlayerLogic.findNextFavoriteIndex(favs, "t2"));
+        assertEquals(0, MusicPlayerLogic.findNextFavoriteIndex(favs, "t3"));
+        assertEquals(0, MusicPlayerLogic.findNextFavoriteIndex(favs, "unknown"));
+        assertEquals(-1, MusicPlayerLogic.findNextFavoriteIndex(java.util.Collections.emptyList(), "t1"));
+
+        assertEquals("♪ 月光水宫", MusicPlayerLogic.formatPetMusicBubble("月光水宫"));
+        assertEquals("♪ 正在播放收藏歌曲", MusicPlayerLogic.formatPetMusicBubble("   "));
+        String longBubble = MusicPlayerLogic.formatPetMusicBubble("这是一首名字非常非常非常长的极光助眠摇篮曲目");
+        assertTrue(longBubble.startsWith("♪ "));
+        assertTrue(longBubble.endsWith("…"));
+        assertTrue(longBubble.length() <= 20);
+    }
 }

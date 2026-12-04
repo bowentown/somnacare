@@ -369,7 +369,7 @@ export const AdSkipSubpage: React.FC = () => {
         {adSkipNative && adSkipOpen && (
           <div className="px-5 pb-5 pt-3 border-t border-white/[0.06] space-y-2.5">
             <p className="text-[10px] text-slate-400 leading-relaxed">
-              只识别「跳过」控件，不读取输入内容。下拉控制中心可添加「广告跳过」磁贴，或点大肥鱼悬浮窗扇形菜单秒停/恢复。
+              只识别「跳过」控件，不读取输入内容。下拉控制中心可添加「广告跳过」磁贴，或点大肥鱼悬浮窗微光条秒停/恢复。
             </p>
             <p className="text-[10px] text-slate-400 leading-relaxed">
               重启/更新/省电清理后可能被关；点上方开关或下方按钮恢复。

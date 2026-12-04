@@ -76,16 +76,30 @@ public class PetOverlayService extends Service {
     private static final int COLLAPSED_W_DP = 104;
     private static final int COLLAPSED_H_DP = 122;
     private static final int MINI_DP = 44;
-    private static final int FAN_BTN_DP = 48;
+    private static final int PILL_SLOT_DP = 32;
+    private static final int PILL_GAP_DP = 4;
+    private static final int PILL_PAD_DP = 3;
+    private static final int PILL_SHADOW_PAD_DP = 4;
     private static final long BUBBLE_MS = 7000;
     private static final long FEEDBACK_MS = 3200;
+    private static final long MUSIC_BUBBLE_MS = 2500;
+    private static final long FAN_AUTO_HIDE_MS = 3800;
     private static final long DOCK_ANIM_MS = 180;
+
+    private static final String ACTION_MUSIC_STATE_CHANGED = "com.somnacare.MUSIC_STATE_CHANGED";
+    private static final String ACTION_PET_TOGGLE_FAVORITES = "com.somnacare.musicplayer.PET_TOGGLE_FAVORITES";
+    private static final String ACTION_PET_NEXT_TRACK = "com.somnacare.musicplayer.PET_NEXT_TRACK";
+    private static final String MUSIC_SERVICE_CLASS = "com.somnacare.musicplayer.MusicPlaybackService";
+    private static final int COLOR_ICON_IDLE = 0xCCDAE6F8;
+    private static final int COLOR_EYE_ACTIVE = 0xFFF5C26B;
+    private static final int COLOR_ADSKIP_ACTIVE = 0xFF6EE7B7;
 
     private WindowManager wm;
     private FrameLayout petRoot;
     private FrameLayout fanRoot;
     private FrameLayout closingFan;
     private WindowManager.LayoutParams fanLp;
+    private FrameLayout musicBtn;
     private FrameLayout eyeBtn;
     private FrameLayout adSkipBtn;
     private WhaleGirlView whale;
@@ -150,6 +164,43 @@ public class PetOverlayService extends Service {
             bubbleController.showBubble(nowActive
                     ? "跳广告重新给你开好啦～烦人的开屏本鱼替你按！"
                     : "跳广告先暂停咯，这下不怕误触啦，鱼片。", FEEDBACK_MS);
+        }
+    };
+
+    private final Runnable fanAutoHide = () -> {
+        if (fanShown) hideFan();
+    };
+
+    private final BroadcastReceiver musicStateReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context c, Intent i) {
+            if (i == null || !ACTION_MUSIC_STATE_CHANGED.equals(i.getAction())) return;
+            updateMusicButton();
+            String event = i.getStringExtra("event");
+            if (event == null || event.isEmpty()) return;
+            if ("started".equals(event) || "next".equals(event)) {
+                String title = i.getStringExtra("title");
+                if (whale != null) whale.cheer();
+                if (bubbleController != null) {
+                    bubbleController.showBubble(formatPetMusicBubble(title), MUSIC_BUBBLE_MS);
+                }
+            } else if ("emptyFavorites".equals(event)) {
+                hideFan();
+                if (bubbleController != null) {
+                    bubbleController.showBubble("还没收藏歌曲呢，带你去自由音乐挑几首～", 2800);
+                }
+                getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                        .edit().putString(K_PENDING_TAB, "settings/music").apply();
+                launchApp();
+            } else if ("needWakeApp".equals(event)) {
+                hideFan();
+                if (bubbleController != null) {
+                    bubbleController.showBubble("正在唤醒音源为你播放收藏…", MUSIC_BUBBLE_MS);
+                }
+                getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                        .edit().putString(K_PENDING_TAB, "settings/music?autoplay=favorites").apply();
+                launchApp();
+            }
         }
     };
 
@@ -220,7 +271,7 @@ public class PetOverlayService extends Service {
             }
         });
         ensureChannel();
-        startForegroundCompat("点大肥鱼看消息 · 开护眼");
+        startForegroundCompat("点大肥鱼听收藏 · 开护眼");
         try {
             android.hardware.display.DisplayManager dm =
                     (android.hardware.display.DisplayManager) getSystemService(DISPLAY_SERVICE);
@@ -230,10 +281,13 @@ public class PetOverlayService extends Service {
         IntentFilter f = new IntentFilter();
         f.addAction(Intent.ACTION_SCREEN_OFF);
         f.addAction(Intent.ACTION_SCREEN_ON);
+        IntentFilter mf = new IntentFilter(ACTION_MUSIC_STATE_CHANGED);
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(screenReceiver, f, Context.RECEIVER_NOT_EXPORTED);
+            registerReceiver(musicStateReceiver, mf, Context.RECEIVER_NOT_EXPORTED);
         } else {
             registerReceiver(screenReceiver, f);
+            registerReceiver(musicStateReceiver, mf);
         }
     }
 
@@ -339,6 +393,7 @@ public class PetOverlayService extends Service {
                 clampToScreen(petParams);
                 safeUpdate(petRoot, petParams);
                 if (fanShown) {
+                    updateMusicButton();
                     updateEyeButton();
                     updateAdSkipButton();
                 }
@@ -686,7 +741,14 @@ public class PetOverlayService extends Service {
         anim.start();
     }
 
-    // ================= 按钮窗（4 键对称弧形扇面） =================
+    // ================= 极简竖向微光胶囊条（38dp 窄胶囊 · 4 枚统一线性图标） =================
+
+    private void resetFanAutoHide() {
+        main.removeCallbacks(fanAutoHide);
+        if (fanShown) {
+            main.postDelayed(fanAutoHide, FAN_AUTO_HIDE_MS);
+        }
+    }
 
     private void showFan() {
         if (fanShown) return;
@@ -715,32 +777,52 @@ public class PetOverlayService extends Service {
                     PixelFormat.TRANSLUCENT);
             fanLp.gravity = Gravity.TOP | Gravity.START;
             fanLp.windowAnimations = 0;
-            fanLp.setTitle("大肥鱼按钮");
+            fanLp.setTitle("大肥鱼微光条");
 
             v.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
                     View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
             fanW = v.getMeasuredWidth();
             fanH = v.getMeasuredHeight();
             placeBeside(fanW, fanH);
-            java.util.ArrayList<View> btns = new java.util.ArrayList<>();
-            for (int i = 0; i < v.getChildCount(); i++) btns.add(v.getChildAt(i));
-            for (View b : btns) {
-                b.setAlpha(0f);
-                b.setScaleX(0.2f);
-                b.setScaleY(0.2f);
+
+            View pill = v.getChildCount() > 0 ? v.getChildAt(0) : v;
+            pill.setPivotX(fanOnRight ? 0f : Math.max(1f, fanW - dp(PILL_SHADOW_PAD_DP * 2)));
+            pill.setPivotY(Math.max(1f, (fanH - dp(PILL_SHADOW_PAD_DP * 2)) / 2f));
+            pill.setAlpha(0f);
+            pill.setScaleX(0.76f);
+            pill.setScaleY(0.84f);
+            pill.setTranslationX(fanOnRight ? -dp(8) : dp(8));
+
+            java.util.ArrayList<View> slots = new java.util.ArrayList<>();
+            if (pill instanceof LinearLayout) {
+                LinearLayout ll = (LinearLayout) pill;
+                for (int i = 0; i < ll.getChildCount(); i++) {
+                    View child = ll.getChildAt(i);
+                    child.setAlpha(0f);
+                    child.setScaleX(0.78f);
+                    child.setScaleY(0.78f);
+                    slots.add(child);
+                }
             }
+
             PetOverlayGuard.apply(v);
             wm.addView(v, fanLp);
             fanRoot = v;
             fanShown = true;
 
-            for (int i = 0; i < btns.size(); i++) {
-                View b = btns.get(i);
-                b.animate().withLayer().alpha(1f).scaleX(1f).scaleY(1f).setStartDelay(i * 45L)
-                        .setDuration(200)
-                        .setInterpolator(new android.view.animation.OvershootInterpolator(1.6f))
+            pill.animate().withLayer()
+                    .alpha(1f).scaleX(1f).scaleY(1f).translationX(0f)
+                    .setDuration(180)
+                    .setInterpolator(new android.view.animation.OvershootInterpolator(1.25f))
+                    .start();
+            for (int i = 0; i < slots.size(); i++) {
+                slots.get(i).animate().withLayer()
+                        .alpha(1f).scaleX(1f).scaleY(1f)
+                        .setStartDelay(20L + i * 24L)
+                        .setDuration(150)
                         .start();
             }
+            resetFanAutoHide();
         } catch (Exception e) {
             if (v != null) {
                 try { wm.removeViewImmediate(v); } catch (Exception ignored) { }
@@ -760,14 +842,20 @@ public class PetOverlayService extends Service {
     }
 
     private void hideFan() {
+        main.removeCallbacks(fanAutoHide);
         final FrameLayout v = fanRoot;
         fanRoot = null;
         fanShown = false;
+        musicBtn = null;
+        eyeBtn = null;
+        adSkipBtn = null;
         if (v == null) return;
         flushClosingFan();
         closingFan = v;
         try {
-            v.animate().withLayer().alpha(0f).scaleX(0.6f).scaleY(0.6f).setDuration(120)
+            v.animate().withLayer()
+                    .alpha(0f).scaleX(0.84f).scaleY(0.88f)
+                    .setDuration(120)
                     .withEndAction(() -> {
                         if (closingFan == v) closingFan = null;
                         try { wm.removeViewImmediate(v); } catch (Exception ignored) { }
@@ -781,134 +869,201 @@ public class PetOverlayService extends Service {
 
     private FrameLayout buildFan() {
         FrameLayout wrap = new FrameLayout(this);
-        int offSide = dp(14);
-        int gapY = dp(9);
-        int btn = dp(FAN_BTN_DP);
-        int wrapW = btn + offSide;
-        int wrapH = btn * 4 + gapY * 3;
-        wrap.setPadding(0, 0, 0, 0);
+        int shadowPad = dp(PILL_SHADOW_PAD_DP);
+        wrap.setPadding(shadowPad, shadowPad, shadowPad, shadowPad);
+        wrap.setClipToPadding(false);
 
-        int nearX = fanOnRight ? 0 : offSide;
-        int farX = fanOnRight ? offSide : 0;
+        LinearLayout pill = new LinearLayout(this);
+        pill.setOrientation(LinearLayout.VERTICAL);
+        pill.setGravity(Gravity.CENTER_HORIZONTAL);
+        int pad = dp(PILL_PAD_DP);
+        pill.setPadding(pad, pad, pad, pad);
 
-        View b1 = fanButton(true, "看播报", v -> {
-            hideFan();
-            if (bubbleController != null) {
-                bubbleController.showBubble(bubbleController.nextSayLine(), BUBBLE_MS);
-            }
-        });
-        FrameLayout.LayoutParams p1 = new FrameLayout.LayoutParams(btn, btn, Gravity.TOP | Gravity.START);
-        p1.leftMargin = nearX;
-        p1.topMargin = 0;
-        wrap.addView(b1, p1);
+        GradientDrawable pillBg = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xE80E1525, 0xF0090E1B}
+        );
+        pillBg.setCornerRadius(dp((PILL_SLOT_DP + PILL_PAD_DP * 2) / 2f));
+        pillBg.setStroke(Math.max(1, dp(0.75f)), 0x26FFFFFF);
+        pill.setBackground(pillBg);
+        if (Build.VERSION.SDK_INT >= 21) {
+            pill.setElevation(dp(6));
+        }
 
-        eyeBtn = fanButton(false, "护眼滤镜", v -> {
+        int slotPx = dp(PILL_SLOT_DP);
+        int gapPx = dp(PILL_GAP_DP);
+
+        // 1. 音乐快捷播放键（单击播/停收藏歌单，播放中长按切下一首）
+        musicBtn = pillSlot(
+                R.drawable.pet_ic_music,
+                "播放或暂停收藏音乐，长按切下一首",
+                v -> {
+                    resetFanAutoHide();
+                    triggerPetMusic(ACTION_PET_TOGGLE_FAVORITES);
+                },
+                v -> {
+                    v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+                    resetFanAutoHide();
+                    triggerPetMusic(ACTION_PET_NEXT_TRACK);
+                    return true;
+                }
+        );
+        pill.addView(musicBtn, new LinearLayout.LayoutParams(slotPx, slotPx));
+        updateMusicButton();
+
+        // 2. 护眼滤镜开关
+        eyeBtn = pillSlot(R.drawable.pet_ic_eye, "护眼滤镜", v -> {
+            resetFanAutoHide();
             eyeStateBeforeClick = isEyeCareActive();
             toggleEyeCare();
             if (whale != null) whale.cheer();
             eyeSerialAtClick = bubbleController != null ? bubbleController.getSerial() : 0;
             main.removeCallbacks(eyeFeedback);
             main.postDelayed(eyeFeedback, 600);
-        });
-        FrameLayout.LayoutParams p2 = new FrameLayout.LayoutParams(btn, btn, Gravity.TOP | Gravity.START);
-        p2.leftMargin = farX;
-        p2.topMargin = btn + gapY;
-        wrap.addView(eyeBtn, p2);
+        }, null);
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(slotPx, slotPx);
+        lp2.topMargin = gapPx;
+        pill.addView(eyeBtn, lp2);
+        updateEyeButton();
 
-        adSkipBtn = fanButton(R.drawable.pet_ic_adskip, "跳广告开关", v -> {
+        // 3. 跳广告开关（闪电盾牌图标）
+        adSkipBtn = pillSlot(R.drawable.pet_ic_adskip, "跳广告开关", v -> {
+            resetFanAutoHide();
             adSkipStateBeforeClick = isAdSkipActive();
             toggleAdSkip();
             if (whale != null) whale.cheer();
             adSkipSerialAtClick = bubbleController != null ? bubbleController.getSerial() : 0;
             main.removeCallbacks(adSkipFeedback);
             main.postDelayed(adSkipFeedback, 380);
-        });
-        FrameLayout.LayoutParams p3 = new FrameLayout.LayoutParams(btn, btn, Gravity.TOP | Gravity.START);
-        p3.leftMargin = farX;
-        p3.topMargin = (btn + gapY) * 2;
-        wrap.addView(adSkipBtn, p3);
+        }, null);
+        LinearLayout.LayoutParams lp3 = new LinearLayout.LayoutParams(slotPx, slotPx);
+        lp3.topMargin = gapPx;
+        pill.addView(adSkipBtn, lp3);
+        updateAdSkipButton();
 
-        View b4 = minimized
-                ? fanButton(R.drawable.pet_ic_restore, "还原大小", v -> restore())
-                : fanButton(R.drawable.pet_ic_minimize, "最小化", v -> minimize());
-        FrameLayout.LayoutParams p4 = new FrameLayout.LayoutParams(btn, btn, Gravity.TOP | Gravity.START);
-        p4.leftMargin = nearX;
-        p4.topMargin = (btn + gapY) * 3;
-        wrap.addView(b4, p4);
+        // 4. 最小化 / 还原大小
+        FrameLayout sizeBtn = minimized
+                ? pillSlot(R.drawable.pet_ic_restore, "还原大小", v -> restore(), null)
+                : pillSlot(R.drawable.pet_ic_minimize, "最小化", v -> minimize(), null);
+        LinearLayout.LayoutParams lp4 = new LinearLayout.LayoutParams(slotPx, slotPx);
+        lp4.topMargin = gapPx;
+        pill.addView(sizeBtn, lp4);
 
-        wrap.setLayoutParams(new FrameLayout.LayoutParams(wrapW, wrapH));
+        wrap.addView(pill, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+        ));
         return wrap;
     }
 
-    private FrameLayout fanButton(boolean chatIcon, String desc, View.OnClickListener click) {
-        return fanButton(chatIcon ? R.drawable.pet_ic_chat : R.drawable.pet_ic_eye, desc, click);
-    }
-
-    private FrameLayout fanButton(int iconRes, String desc, View.OnClickListener click) {
+    private FrameLayout pillSlot(
+            int iconRes,
+            String desc,
+            View.OnClickListener click,
+            View.OnLongClickListener longClick
+    ) {
         FrameLayout btn = new FrameLayout(this);
-        GradientDrawable g = new GradientDrawable();
-        g.setShape(GradientDrawable.OVAL);
-        g.setColor(0xF0162036);
-        g.setStroke(dp(1), 0x667FD8FF);
-        btn.setBackground(g);
+        btn.setContentDescription(desc);
+        btn.setClickable(true);
+        btn.setOnTouchListener((v, ev) -> {
+            int act = ev.getActionMasked();
+            if (act == MotionEvent.ACTION_DOWN) {
+                v.animate().scaleX(0.86f).scaleY(0.86f).setDuration(70).start();
+            } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                v.animate().scaleX(1f).scaleY(1f).setDuration(120).start();
+            }
+            return false;
+        });
         btn.setOnClickListener(v -> {
             v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
             click.onClick(v);
         });
-        btn.setContentDescription(desc);
+        if (longClick != null) {
+            btn.setLongClickable(true);
+            btn.setOnLongClickListener(longClick);
+        }
 
         ImageView iv = new ImageView(this);
+        iv.setTag("pet_slot_icon");
         iv.setImageResource(iconRes);
-        int pad = dp(12);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        int pad = dp(7.5f);
         iv.setPadding(pad, pad, pad, pad);
+        iv.setColorFilter(COLOR_ICON_IDLE);
         btn.addView(iv, new FrameLayout.LayoutParams(-1, -1));
-
-        if (iconRes == R.drawable.pet_ic_eye) {
-            View dot = new View(this);
-            dot.setTag("pet_eye_dot");
-            GradientDrawable dg = new GradientDrawable();
-            dg.setShape(GradientDrawable.OVAL);
-            dg.setColor(isEyeCareActive() ? 0xFFB9822B : 0xFF37B87B);
-            dot.setBackground(dg);
-            FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(dp(7), dp(7),
-                    Gravity.TOP | Gravity.END);
-            dlp.rightMargin = dp(6);
-            dlp.topMargin = dp(6);
-            btn.addView(dot, dlp);
-        } else if (iconRes == R.drawable.pet_ic_adskip) {
-            View dot = new View(this);
-            dot.setTag("pet_adskip_dot");
-            GradientDrawable dg = new GradientDrawable();
-            dg.setShape(GradientDrawable.OVAL);
-            dg.setColor(isAdSkipActive() ? 0xFF37B87B : 0xFF64748B);
-            dot.setBackground(dg);
-            FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(dp(7), dp(7),
-                    Gravity.TOP | Gravity.END);
-            dlp.rightMargin = dp(6);
-            dlp.topMargin = dp(6);
-            btn.addView(dot, dlp);
-        }
         return btn;
     }
 
+    private void applySlotStyle(FrameLayout slot, boolean active, int activeColor) {
+        if (slot == null) return;
+        View iconV = slot.findViewWithTag("pet_slot_icon");
+        if (active) {
+            int halo = (activeColor & 0x00FFFFFF) | 0x33000000;
+            GradientDrawable glow = new GradientDrawable();
+            glow.setShape(GradientDrawable.OVAL);
+            glow.setColor(halo);
+            slot.setBackground(glow);
+            if (iconV instanceof ImageView) {
+                ((ImageView) iconV).setColorFilter(activeColor);
+            }
+        } else {
+            slot.setBackground(null);
+            if (iconV instanceof ImageView) {
+                ((ImageView) iconV).setColorFilter(COLOR_ICON_IDLE);
+            }
+        }
+    }
+
+    private void updateMusicButton() {
+        applySlotStyle(musicBtn, isMusicPlaying(), resolveMusicAccentColor());
+    }
+
     private void updateEyeButton() {
-        if (eyeBtn == null || !fanShown) return;
-        View dot = eyeBtn.findViewWithTag("pet_eye_dot");
-        if (dot == null) return;
-        GradientDrawable dg = new GradientDrawable();
-        dg.setShape(GradientDrawable.OVAL);
-        dg.setColor(isEyeCareActive() ? 0xFFB9822B : 0xFF37B87B);
-        dot.setBackground(dg);
+        applySlotStyle(eyeBtn, isEyeCareActive(), COLOR_EYE_ACTIVE);
     }
 
     private void updateAdSkipButton() {
-        if (adSkipBtn == null || !fanShown) return;
-        View dot = adSkipBtn.findViewWithTag("pet_adskip_dot");
-        if (dot == null) return;
-        GradientDrawable dg = new GradientDrawable();
-        dg.setShape(GradientDrawable.OVAL);
-        dg.setColor(isAdSkipActive() ? 0xFF37B87B : 0xFF64748B);
-        dot.setBackground(dg);
+        applySlotStyle(adSkipBtn, isAdSkipActive(), COLOR_ADSKIP_ACTIVE);
+    }
+
+    private boolean isMusicPlaying() {
+        try {
+            String st = getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("music_status", "idle");
+            return "playing".equals(st) || "loading".equals(st);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private int resolveMusicAccentColor() {
+        try {
+            String hex = getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("music_accent_hex", "#818cf8");
+            if (hex != null && hex.startsWith("#")) {
+                return android.graphics.Color.parseColor(hex);
+            }
+        } catch (Exception ignored) {
+            /* fallback */
+        }
+        return 0xFF818CF8;
+    }
+
+    private void triggerPetMusic(String action) {
+        try {
+            Intent i = new Intent(action);
+            i.setClassName(getPackageName(), MUSIC_SERVICE_CLASS);
+            startService(i);
+        } catch (Exception ignored) {
+            /* ignore */
+        }
+    }
+
+    private static String formatPetMusicBubble(String title) {
+        String clean = title != null ? title.trim() : "";
+        if (clean.isEmpty()) return "♪ 正在播放收藏歌曲";
+        if (clean.length() > 18) {
+            clean = clean.substring(0, 17) + "…";
+        }
+        return "♪ " + clean;
     }
 
     private void minimize() {
@@ -1251,6 +1406,7 @@ public class PetOverlayService extends Service {
         if (stimulusMonitor != null) stimulusMonitor.destroy();
         main.removeCallbacks(eyeFeedback);
         main.removeCallbacks(adSkipFeedback);
+        main.removeCallbacks(fanAutoHide);
         main.removeCallbacks(longPressBuzz);
         hideZonePicker();
         try {
@@ -1260,6 +1416,7 @@ public class PetOverlayService extends Service {
         } catch (Exception ignored) {
         }
         try { unregisterReceiver(screenReceiver); } catch (Exception ignored) { }
+        try { unregisterReceiver(musicStateReceiver); } catch (Exception ignored) { }
         WhaleGirlView.recycleBitmapMap(pendingSkinBitmaps);
         pendingSkinBitmaps = null;
         pendingSkinBitmapsFor = null;

@@ -231,16 +231,21 @@ export function handleDeepLink(rawRoute: string): boolean {
     case 'settings/widgets':
     case 'settings/data':
     case 'settings/extensions':
+    case 'settings/music': {
+      const params: Record<string, unknown> = {};
+      if (qs.get('autoCheck')) params.autoCheck = Date.now();
+      if (qs.get('autoplay')) params.autoplay = qs.get('autoplay');
       uiStore.setState({
         activeTab: 'settings',
         subpageStack: [
           {
             id: path as SubpageId,
-            params: qs.get('autoCheck') ? { autoCheck: Date.now() } : undefined,
+            params: Object.keys(params).length > 0 ? params : undefined,
           },
         ],
       });
       return true;
+    }
     default:
       return false;
   }

@@ -1,6 +1,7 @@
-import React, { lazy, Suspense } from 'react';
+import React, { lazy, Suspense, useEffect } from 'react';
 import { Loader2, Music2, Pause, Play, SkipForward, X } from 'lucide-react';
 import type { ThemeConfig } from '../../../shared/theme/themeStyles';
+import { isNativePlatform } from '../../../shared/native/nativeBridge';
 import { useUIStore } from '../../../shared/store/uiStore';
 import { tapTick } from '../../../shared/utils/haptics';
 import { setPlayerSheetOpen, useMusicStore } from './musicStore';
@@ -35,6 +36,7 @@ export const MiniMusicBar: React.FC<MiniMusicBarProps> = React.memo(function Min
   hidden = false,
 }) {
   const currentTrack = useMusicStore((s) => s.currentTrack);
+  const favorites = useMusicStore((s) => s.favorites);
   const status = useMusicStore((s) => s.status);
   const positionMs = useMusicStore((s) => s.positionMs);
   const durationMs = useMusicStore((s) => s.durationMs);
@@ -43,6 +45,12 @@ export const MiniMusicBar: React.FC<MiniMusicBarProps> = React.memo(function Min
   const queueSheetOpen = useMusicStore((s) => s.queueSheetOpen);
   const desktopLyricSheetOpen = useMusicStore((s) => s.desktopLyricSheetOpen);
   const hasSubpage = useUIStore((s) => s.subpageStack.length > 0);
+
+  // 原生端静默同步脱敏收藏清单与主题强调色，并预注册桌宠远程播控监听（按需懒加载，不占主包体）
+  useEffect(() => {
+    if (!isNativePlatform()) return;
+    void loadController().then((m) => m.syncFavoritesManifestToNative(theme.accentHex));
+  }, [favorites, theme.accentHex]);
 
   if (!currentTrack && !playerSheetOpen && !queueSheetOpen && !desktopLyricSheetOpen) {
     return null;

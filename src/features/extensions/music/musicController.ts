@@ -20,15 +20,18 @@ import {
   musicBridgeSetLyrics,
   musicBridgeSetSleepTimer,
   musicBridgeStop,
+  musicBridgeSyncFavorites,
   subscribeDesktopLyricEvents,
   subscribeMusicEvents,
   type DesktopLyricConfigPatch,
   type DesktopLyricStatusResult,
+  type NativeFavoriteSummary,
 } from './nativeMusicBridge';
 import {
   enqueuePlayNext,
   musicStore,
   patchDesktopLyric,
+  sanitizeTrackForBackup,
   setLyricOffsetMs,
   setMusicQuality,
   setShowTranslation,
@@ -266,6 +269,8 @@ function ensureControllerInitialized(): void {
         desiredPlaying = false;
         musicStore.setState({ sleepTimerEndAt: null, sleepTimerMinutes: null });
         showToast('助眠音乐已按定时淡出停止');
+      } else if (act.action === 'playFavorites') {
+        void playFavoritePlaylist();
       }
     },
   );
@@ -704,6 +709,34 @@ export function playNextInQueue(track: MusicTrack): void {
   ensureControllerInitialized();
   enqueuePlayNext(track);
   showToast(`已将「${track.title}」设为下一首播放`);
+}
+
+/** 播放收藏歌单（供悬浮桌宠一键音乐键及冷唤醒自动播放调用） */
+export async function playFavoritePlaylist(): Promise<void> {
+  ensureControllerInitialized();
+  const { favorites } = musicStore.getState();
+  if (favorites.length === 0) {
+    showToast('还没有收藏的歌曲，先去自由音乐搜索添加几首吧');
+    return;
+  }
+  await playTrack(favorites[0], favorites);
+}
+
+/** 将脱敏收藏摘要与当前主题强调色同步至原生共享偏好（严守 R04 不含任何凭据） */
+export async function syncFavoritesManifestToNative(accentHex?: string): Promise<NativeFavoriteSummary[]> {
+  ensureControllerInitialized();
+  const { favorites } = musicStore.getState();
+  const clean: NativeFavoriteSummary[] = favorites.map((t) => {
+    const safe = sanitizeTrackForBackup(t);
+    return {
+      id: safe.id,
+      title: safe.title,
+      artist: safe.artist,
+      ...(safe.coverUrl ? { coverUrl: safe.coverUrl } : {}),
+    };
+  });
+  await musicBridgeSyncFavorites(clean, accentHex);
+  return clean;
 }
 
 /** 仅供单测清理内存直链与歌词热缓存 */

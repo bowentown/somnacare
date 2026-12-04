@@ -7,7 +7,9 @@ import {
 import { bootLxSandbox, parseLxScriptMeta } from '../../src/features/extensions/music/lxSandboxRunner';
 import {
   __resetMusicControllerCacheForTest,
+  playFavoritePlaylist,
   playTrack,
+  syncFavoritesManifestToNative,
 } from '../../src/features/extensions/music/musicController';
 import {
   addOrUpdateSource,
@@ -35,6 +37,7 @@ import {
   md5Hex,
 } from '../../src/features/extensions/music/sourceAdapters';
 import { listBackupSlices } from '../../src/shared/storage/registry';
+import { handleDeepLink, resetUIStore, uiStore } from '../../src/shared/store/uiStore';
 import { claimAudioFocus, onAudioFocusClaimed } from '../../src/shared/utils/audioFocusBus';
 
 describe('music extension core', () => {
@@ -333,5 +336,54 @@ describe('music extension core', () => {
     expect(st.lyrics).toEqual([{ timeSec: 1, text: 'Silent night', translation: '静谧之夜' }]);
     expect(fetchSpy).not.toHaveBeenCalled();
     fetchSpy.mockRestore();
+  });
+
+  it('桌宠音乐联动：handleDeepLink 直达自由音乐、脱敏同步收藏清单（防 R04 凭据泄露）与一键播收藏', async () => {
+    resetUIStore();
+    expect(handleDeepLink('settings/music')).toBe(true);
+    expect(uiStore.getState().activeTab).toBe('settings');
+    expect(uiStore.getState().subpageStack[0]).toEqual({ id: 'settings/music', params: undefined });
+
+    expect(handleDeepLink('settings/music?autoplay=favorites')).toBe(true);
+    expect(uiStore.getState().subpageStack[0]).toEqual({
+      id: 'settings/music',
+      params: { autoplay: 'favorites' },
+    });
+
+    // 空收藏调用 playFavoritePlaylist 给出温和提示且不报错
+    await playFavoritePlaylist();
+    expect(uiStore.getState().toastMessage).toContain('还没有收藏');
+
+    // 脱敏清单同步必须剥离含鉴权参数的 coverUrl，仅保留安全字段
+    musicStore.setState({
+      favorites: [
+        {
+          id: 'sub:custom:s1',
+          rawId: 's1',
+          sourceId: 'sub',
+          platform: 'custom',
+          title: '私服夜曲',
+          artist: '晚风',
+          coverUrl: 'https://nav.example.com/rest/getCoverArt.view?id=1&t=secretmd5&s=salt',
+          directUrl: 'https://nav.example.com/rest/stream.view?id=1&p=pass',
+        },
+        {
+          id: 'wy:wy:2',
+          rawId: '2',
+          sourceId: 'wy',
+          platform: 'wy',
+          title: '月光水宫',
+          artist: '极光乐团',
+          coverUrl: 'https://cdn.example.com/moon.jpg',
+        },
+      ],
+    });
+    const synced = await syncFavoritesManifestToNative('#818cf8');
+    expect(synced).toEqual([
+      { id: 'sub:custom:s1', title: '私服夜曲', artist: '晚风' },
+      { id: 'wy:wy:2', title: '月光水宫', artist: '极光乐团', coverUrl: 'https://cdn.example.com/moon.jpg' },
+    ]);
+    expect(JSON.stringify(synced)).not.toContain('secretmd5');
+    expect(JSON.stringify(synced)).not.toContain('pass');
   });
 });

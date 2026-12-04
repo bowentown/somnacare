@@ -7,6 +7,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -62,6 +63,18 @@ public final class MusicPlaybackService extends Service {
     public static final String ACTION_SET_DESKTOP_LYRIC_CONFIG = "com.somnacare.musicplayer.SET_DESKTOP_LYRIC_CONFIG";
     public static final String ACTION_TOGGLE_LYRIC_LOCK = "com.somnacare.musicplayer.TOGGLE_LYRIC_LOCK";
     public static final String ACTION_APP_VISIBILITY = "com.somnacare.musicplayer.APP_VISIBILITY";
+    public static final String ACTION_PET_TOGGLE_FAVORITES = "com.somnacare.musicplayer.PET_TOGGLE_FAVORITES";
+    public static final String ACTION_PET_NEXT_TRACK = "com.somnacare.musicplayer.PET_NEXT_TRACK";
+    public static final String BROADCAST_MUSIC_STATE = "com.somnacare.MUSIC_STATE_CHANGED";
+
+    static final String SHARED_PREFS = "somnacare_prefs";
+    static final String K_MUSIC_STATUS = "music_status";
+    static final String K_MUSIC_TITLE = "music_title";
+    static final String K_MUSIC_ARTIST = "music_artist";
+    static final String K_MUSIC_TRACK_ID = "music_track_id";
+    static final String K_MUSIC_FAVS_JSON = "music_favorites_json";
+    static final String K_MUSIC_FAVS_COUNT = "music_favorites_count";
+    static final String K_MUSIC_ACCENT_HEX = "music_accent_hex";
 
     private static final String CHANNEL_ID = "somnacare_music_playback";
     private static final int NOTIF_ID = 41088;
@@ -92,6 +105,7 @@ public final class MusicPlaybackService extends Service {
     private AudioFocusRequest focusRequest;
     private PowerManager powerManager;
     private DesktopLyricOverlay desktopLyric;
+    private MusicCacheStore cacheStore;
 
     private String currentTrackId = "";
     private String currentTitle = "极光睡眠 · 自由音乐";
@@ -106,7 +120,19 @@ public final class MusicPlaybackService extends Service {
     private boolean isForeground = false;
     private long activePlaySeq = 0L;
     private boolean desiredPlaying = false;
+    private long pendingPetBubbleUntilMs = 0L;
     private int tickCounter = 0;
+
+    private void armPetBubble() {
+        pendingPetBubbleUntilMs = android.os.SystemClock.elapsedRealtime() + 12_000L;
+    }
+
+    private boolean consumePetBubble() {
+        boolean active = pendingPetBubbleUntilMs > 0L
+                && android.os.SystemClock.elapsedRealtime() <= pendingPetBubbleUntilMs;
+        pendingPetBubbleUntilMs = 0L;
+        return active;
+    }
 
     private final Runnable ticker = new Runnable() {
         @Override
@@ -158,6 +184,7 @@ public final class MusicPlaybackService extends Service {
         sInstance = this;
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         powerManager = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        cacheStore = new MusicCacheStore(this);
         desktopLyric = new DesktopLyricOverlay(this, new DesktopLyricOverlay.Listener() {
             @Override
             public void onControlAction(String action) {
@@ -192,6 +219,9 @@ public final class MusicPlaybackService extends Service {
         }
         releasePlayer();
         abandonFocus();
+        status = "idle";
+        currentTrackId = "";
+        syncPetSharedState(null);
         if (mediaSession != null) {
             mediaSession.setActive(false);
             mediaSession.release();
@@ -308,6 +338,12 @@ public final class MusicPlaybackService extends Service {
             case ACTION_PREV:
                 emitAction("prev");
                 break;
+            case ACTION_PET_TOGGLE_FAVORITES:
+                handlePetToggleFavorites();
+                break;
+            case ACTION_PET_NEXT_TRACK:
+                handlePetNextTrack();
+                break;
             case ACTION_STOP:
                 stopInternal();
                 break;
@@ -423,6 +459,7 @@ public final class MusicPlaybackService extends Service {
                 updateMediaSessionState();
                 promoteForeground();
                 emitState(null);
+                syncPetSharedState(consumePetBubble() ? "started" : null);
                 handler.removeCallbacks(ticker);
                 handler.postDelayed(ticker, 250L);
             });
@@ -431,9 +468,11 @@ public final class MusicPlaybackService extends Service {
                 if (player != completed) return;
                 handler.removeCallbacks(ticker);
                 status = "paused";
+                pendingPetBubbleUntilMs = 0L;
                 if (desktopLyric != null) desktopLyric.setPlayingState(false, currentTitle, currentArtist);
                 updateMediaSessionState();
                 emitState(null);
+                syncPetSharedState(null);
                 emitAction("ended");
             });
 
@@ -441,9 +480,11 @@ public final class MusicPlaybackService extends Service {
                 if (player != ep) return true;
                 handler.removeCallbacks(ticker);
                 status = "error";
+                pendingPetBubbleUntilMs = 0L;
                 if (desktopLyric != null) desktopLyric.setPlayingState(false, currentTitle, currentArtist);
                 updateMediaSessionState();
                 emitState("音频流解码或加载失败 (" + what + "/" + extra + ")");
+                syncPetSharedState(null);
                 return true;
             });
 
@@ -550,6 +591,7 @@ public final class MusicPlaybackService extends Service {
 
     private void pauseInternal() {
         desiredPlaying = false;
+        pendingPetBubbleUntilMs = 0L;
         handler.removeCallbacks(ticker);
         if (player != null) {
             try {
@@ -564,6 +606,7 @@ public final class MusicPlaybackService extends Service {
             updateMediaSessionState();
             promoteForeground();
             emitState(null);
+            syncPetSharedState("paused");
         }
     }
 
@@ -582,12 +625,15 @@ public final class MusicPlaybackService extends Service {
             updateMediaSessionState();
             promoteForeground();
             emitState(null);
+            syncPetSharedState(consumePetBubble() ? "started" : null);
             handler.removeCallbacks(ticker);
             handler.postDelayed(ticker, 250L);
         } catch (Exception e) {
             desiredPlaying = false;
+            pendingPetBubbleUntilMs = 0L;
             status = "error";
             emitState("恢复播放失败");
+            syncPetSharedState(null);
         }
     }
 
@@ -604,6 +650,7 @@ public final class MusicPlaybackService extends Service {
 
     private void stopInternal() {
         desiredPlaying = false;
+        pendingPetBubbleUntilMs = 0L;
         activePlaySeq++;
         handler.removeCallbacks(ticker);
         sleepTimerEndAt = 0L;
@@ -613,14 +660,225 @@ public final class MusicPlaybackService extends Service {
         releasePlayer();
         abandonFocus();
         status = "idle";
+        currentTrackId = "";
         durationMs = 0;
         updateMediaSessionState();
         emitState(null);
+        syncPetSharedState(null);
         if (isForeground) {
             stopForeground(STOP_FOREGROUND_REMOVE);
             isForeground = false;
         }
         stopSelf();
+    }
+
+    // ================= 悬浮桌宠一键收藏播控与脱敏离线兜底 =================
+
+    private void syncPetSharedState(String event) {
+        try {
+            getSharedPreferences(SHARED_PREFS, Context.MODE_PRIVATE).edit()
+                    .putString(K_MUSIC_STATUS, status)
+                    .putString(K_MUSIC_TITLE, currentTitle != null ? currentTitle : "")
+                    .putString(K_MUSIC_ARTIST, currentArtist != null ? currentArtist : "")
+                    .putString(K_MUSIC_TRACK_ID, currentTrackId != null ? currentTrackId : "")
+                    .apply();
+            Intent b = new Intent(BROADCAST_MUSIC_STATE);
+            b.setPackage(getPackageName());
+            b.putExtra("status", status);
+            b.putExtra("title", currentTitle != null ? currentTitle : "");
+            b.putExtra("artist", currentArtist != null ? currentArtist : "");
+            if (event != null && !event.isEmpty()) {
+                b.putExtra("event", event);
+            }
+            sendBroadcast(b);
+        } catch (Exception ignored) {
+            /* ignore */
+        }
+    }
+
+    private List<MusicPlayerLogic.FavoriteRef> loadSavedFavorites() {
+        List<MusicPlayerLogic.FavoriteRef> out = new ArrayList<>();
+        try {
+            SharedPreferences sp = getSharedPreferences(SHARED_PREFS, Context.MODE_PRIVATE);
+            String raw = sp.getString(K_MUSIC_FAVS_JSON, "[]");
+            if (raw == null || raw.trim().isEmpty()) return out;
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                String id = o.optString("id", "").trim();
+                String title = o.optString("title", "").trim();
+                if (id.isEmpty() || title.isEmpty()) continue;
+                out.add(new MusicPlayerLogic.FavoriteRef(
+                        id,
+                        title,
+                        o.optString("artist", ""),
+                        o.optString("coverUrl", "")
+                ));
+            }
+        } catch (Exception ignored) {
+            /* ignore */
+        }
+        return out;
+    }
+
+    private void handlePetToggleFavorites() {
+        if ("playing".equals(status) || ("loading".equals(status) && desiredPlaying)) {
+            pauseInternal();
+            return;
+        }
+        if (player != null && "paused".equals(status) && currentTrackId != null && !currentTrackId.isEmpty()) {
+            armPetBubble();
+            resumeInternal();
+            return;
+        }
+
+        List<MusicPlayerLogic.FavoriteRef> favs = loadSavedFavorites();
+        int favCount = getSharedPreferences(SHARED_PREFS, Context.MODE_PRIVATE)
+                .getInt(K_MUSIC_FAVS_COUNT, favs.size());
+
+        if (favCount <= 0 && favs.isEmpty()) {
+            syncPetSharedState("emptyFavorites");
+            if (!isForeground) stopSelf();
+            return;
+        }
+
+        if (sCallback != null) {
+            armPetBubble();
+            emitAction("playFavorites");
+            return;
+        }
+
+        if (tryPlayNextCachedFavorite(favs, "")) {
+            return;
+        }
+        syncPetSharedState("needWakeApp");
+        if (!isForeground) stopSelf();
+    }
+
+    private void handlePetNextTrack() {
+        List<MusicPlayerLogic.FavoriteRef> favs = loadSavedFavorites();
+        int favCount = getSharedPreferences(SHARED_PREFS, Context.MODE_PRIVATE)
+                .getInt(K_MUSIC_FAVS_COUNT, favs.size());
+
+        if (sCallback != null) {
+            boolean hasCurrent = currentTrackId != null && !currentTrackId.isEmpty();
+            if (!hasCurrent && favCount <= 0 && favs.isEmpty()) {
+                syncPetSharedState("emptyFavorites");
+                if (!isForeground) stopSelf();
+                return;
+            }
+            armPetBubble();
+            emitAction(hasCurrent ? "next" : "playFavorites");
+            return;
+        }
+
+        if (favs.isEmpty()) {
+            syncPetSharedState("emptyFavorites");
+            if (!isForeground) stopSelf();
+            return;
+        }
+        if (tryPlayNextCachedFavorite(favs, currentTrackId)) {
+            return;
+        }
+        syncPetSharedState("needWakeApp");
+        if (!isForeground) stopSelf();
+    }
+
+    private boolean tryPlayNextCachedFavorite(List<MusicPlayerLogic.FavoriteRef> favs, String fromTrackId) {
+        if (cacheStore == null || favs == null || favs.isEmpty()) return false;
+        int startIdx = MusicPlayerLogic.findNextFavoriteIndex(favs, fromTrackId);
+        if (startIdx < 0) return false;
+        int n = favs.size();
+        for (int step = 0; step < n; step++) {
+            MusicPlayerLogic.FavoriteRef ref = favs.get((startIdx + step) % n);
+            if (ref == null || ref.id.isEmpty()) continue;
+            File cached = cacheStore.findCachedFile(ref.id);
+            if (cached != null && cached.isFile() && cached.length() > 0) {
+                armPetBubble();
+                startPlayback(ref.id, ref.title, ref.artist, "", ref.coverUrl, cached.getAbsolutePath(), null);
+                loadLocalOfflineLyricsForDesktop(ref.id);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void loadLocalOfflineLyricsForDesktop(String trackId) {
+        if (cacheStore == null || desktopLyric == null || trackId == null || trackId.isEmpty()) return;
+        try {
+            String payload = cacheStore.readCachedLyric(trackId);
+            if (payload == null || payload.trim().isEmpty()) return;
+            String mainLrc = payload;
+            String transLrc = "";
+            if (payload.trim().startsWith("{")) {
+                JSONObject obj = new JSONObject(payload);
+                mainLrc = obj.optString("main", "");
+                transLrc = obj.optString("translation", "");
+            }
+            List<MusicPlayerLogic.LyricEntry> entries = parseRawLrcWithTranslation(mainLrc, transLrc);
+            if (!entries.isEmpty()) {
+                desktopLyric.setLyrics(entries, 0L);
+                desktopLyric.updatePosition(getCurrentPositionMs());
+            }
+        } catch (Exception ignored) {
+            /* ignore */
+        }
+    }
+
+    private static List<MusicPlayerLogic.LyricEntry> parseRawLrcWithTranslation(String mainLrc, String transLrc) {
+        List<MusicPlayerLogic.LyricEntry> main = parseRawLrcLines(mainLrc);
+        if (main.isEmpty() || transLrc == null || transLrc.trim().isEmpty()) return main;
+        List<MusicPlayerLogic.LyricEntry> trans = parseRawLrcLines(transLrc);
+        if (trans.isEmpty()) return main;
+        List<MusicPlayerLogic.LyricEntry> merged = new ArrayList<>(main.size());
+        for (MusicPlayerLogic.LyricEntry m : main) {
+            String bestTr = "";
+            long bestDiff = 351L;
+            for (MusicPlayerLogic.LyricEntry t : trans) {
+                long diff = Math.abs(t.timeMs - m.timeMs);
+                if (diff < bestDiff) {
+                    bestDiff = diff;
+                    bestTr = t.text;
+                }
+            }
+            if (bestTr.equals(m.text)) bestTr = "";
+            merged.add(new MusicPlayerLogic.LyricEntry(m.timeMs, m.text, bestTr));
+        }
+        return merged;
+    }
+
+    private static List<MusicPlayerLogic.LyricEntry> parseRawLrcLines(String raw) {
+        List<MusicPlayerLogic.LyricEntry> out = new ArrayList<>();
+        if (raw == null || raw.trim().isEmpty()) return out;
+        String[] rows = raw.split("\\r?\\n");
+        java.util.regex.Pattern pat = java.util.regex.Pattern.compile("\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?]");
+        for (String row : rows) {
+            java.util.regex.Matcher m = pat.matcher(row);
+            List<Long> times = new ArrayList<>();
+            int lastEnd = 0;
+            while (m.find()) {
+                long min = Long.parseLong(m.group(1));
+                long sec = Long.parseLong(m.group(2));
+                String frac = m.group(3);
+                long ms = 0L;
+                if (frac != null) {
+                    if (frac.length() == 1) ms = Long.parseLong(frac) * 100L;
+                    else if (frac.length() == 2) ms = Long.parseLong(frac) * 10L;
+                    else ms = Long.parseLong(frac.substring(0, 3));
+                }
+                times.add((min * 60L + sec) * 1000L + ms);
+                lastEnd = m.end();
+            }
+            if (times.isEmpty()) continue;
+            String text = row.substring(lastEnd).trim();
+            if (text.isEmpty()) continue;
+            for (Long ts : times) {
+                out.add(new MusicPlayerLogic.LyricEntry(ts, text, ""));
+            }
+        }
+        Collections.sort(out, (a, b) -> Long.compare(a.timeMs, b.timeMs));
+        return out;
     }
 
     private void releasePlayer() {

@@ -37,7 +37,14 @@ export interface MusicStateEvent {
 }
 
 export interface MusicActionEvent {
-  action: 'next' | 'prev' | 'ended' | 'sleepTimerEnded';
+  action: 'next' | 'prev' | 'ended' | 'sleepTimerEnded' | 'playFavorites';
+}
+
+export interface NativeFavoriteSummary {
+  id: string;
+  title: string;
+  artist: string;
+  coverUrl?: string;
 }
 
 export interface DesktopLyricEvent extends DesktopLyricConfig {
@@ -82,6 +89,10 @@ interface NativeMusicPluginApi {
   removeCachedTrack(opts: { trackId: string }): Promise<{ removed: boolean }>;
   listCachedTracks(): Promise<{ items: CachedTrackInfo[]; totalBytes: number }>;
   clearCache(): Promise<{ ok: boolean }>;
+  syncFavoritesManifest?(opts: {
+    favorites: NativeFavoriteSummary[];
+    accentHex?: string;
+  }): Promise<{ ok: boolean; count: number }>;
   addListener?(
     eventName: 'musicState' | 'musicAction' | 'desktopLyricChanged',
     listener: (data: any) => void,
@@ -579,4 +590,18 @@ export async function musicBridgeReadCachedLyric(trackId: string): Promise<strin
     }
   }
   return webLyricCache.get(trackId) ?? '';
+}
+
+export async function musicBridgeSyncFavorites(
+  favorites: NativeFavoriteSummary[],
+  accentHex?: string,
+): Promise<void> {
+  const plugin = getNativeMusic();
+  if (plugin && typeof plugin.syncFavoritesManifest === 'function') {
+    try {
+      await plugin.syncFavoritesManifest({ favorites, accentHex });
+    } catch {
+      /* ignore */
+    }
+  }
 }

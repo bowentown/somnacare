@@ -239,4 +239,42 @@ public final class MusicPlayerLogic {
     public static String normalizeDesktopLyricStyle(String style) {
         return "capsule".equalsIgnoreCase(style) ? "capsule" : "stroke";
     }
+
+    /** 脱敏收藏曲目摘要（仅含展示与离线缓存索引字段，不含任何鉴权凭据） */
+    public static final class FavoriteRef {
+        public final String id;
+        public final String title;
+        public final String artist;
+        public final String coverUrl;
+
+        public FavoriteRef(String id, String title, String artist, String coverUrl) {
+            this.id = id != null ? id : "";
+            this.title = title != null ? title : "";
+            this.artist = artist != null ? artist : "";
+            this.coverUrl = coverUrl != null ? coverUrl : "";
+        }
+    }
+
+    /** 收藏清单循环下一首索引；空列表返回 -1 */
+    public static int findNextFavoriteIndex(List<FavoriteRef> favorites, String currentTrackId) {
+        if (favorites == null || favorites.isEmpty()) return -1;
+        if (currentTrackId == null || currentTrackId.isEmpty()) return 0;
+        for (int i = 0; i < favorites.size(); i++) {
+            FavoriteRef ref = favorites.get(i);
+            if (ref != null && currentTrackId.equals(ref.id)) {
+                return (i + 1) % favorites.size();
+            }
+        }
+        return 0;
+    }
+
+    /** 桌宠播放轻气泡格式化（简洁展示 ♪ 歌名，超长截断避免气泡撑宽） */
+    public static String formatPetMusicBubble(String title) {
+        String clean = title != null ? title.trim() : "";
+        if (clean.isEmpty()) return "♪ 正在播放收藏歌曲";
+        if (clean.length() > 18) {
+            clean = clean.substring(0, 17) + "…";
+        }
+        return "♪ " + clean;
+    }
 }

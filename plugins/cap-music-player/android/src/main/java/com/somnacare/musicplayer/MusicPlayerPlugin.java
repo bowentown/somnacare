@@ -2,6 +2,7 @@ package com.somnacare.musicplayer;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
@@ -12,6 +13,9 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 import java.io.File;
 import java.util.HashMap;
@@ -440,5 +444,47 @@ public class MusicPlayerPlugin extends Plugin {
     public void clearCache(PluginCall call) {
         if (cacheStore != null) cacheStore.clearAll();
         call.resolve(new JSObject().put("ok", true));
+    }
+
+    /** 同步脱敏收藏摘要与主题强调色至共享偏好，供悬浮桌宠后台播控与离线兜底直读 */
+    @PluginMethod
+    public void syncFavoritesManifest(PluginCall call) {
+        try {
+            JSArray raw = call.getArray("favorites");
+            String accentHex = call.getString("accentHex");
+            JSONArray clean = new JSONArray();
+            if (raw != null) {
+                int cap = Math.min(raw.length(), 120);
+                for (int i = 0; i < cap; i++) {
+                    JSONObject src = raw.optJSONObject(i);
+                    if (src == null) continue;
+                    String id = src.optString("id", "").trim();
+                    String title = src.optString("title", "").trim();
+                    if (id.isEmpty() || title.isEmpty()) continue;
+                    JSONObject item = new JSONObject();
+                    item.put("id", id);
+                    item.put("title", title);
+                    item.put("artist", src.optString("artist", ""));
+                    String cover = MusicPlayerLogic.normalizeHttpsUrl(src.optString("coverUrl", ""));
+                    if (cover != null) item.put("coverUrl", cover);
+                    clean.put(item);
+                }
+            }
+            SharedPreferences.Editor ed = getContext()
+                    .getSharedPreferences(MusicPlaybackService.SHARED_PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(MusicPlaybackService.K_MUSIC_FAVS_JSON, clean.toString())
+                    .putInt(MusicPlaybackService.K_MUSIC_FAVS_COUNT, clean.length());
+            if (accentHex != null && accentHex.trim().startsWith("#")) {
+                ed.putString(MusicPlaybackService.K_MUSIC_ACCENT_HEX, accentHex.trim());
+            }
+            ed.apply();
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("count", clean.length());
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.resolve(new JSObject().put("ok", false).put("count", 0));
+        }
     }
 }

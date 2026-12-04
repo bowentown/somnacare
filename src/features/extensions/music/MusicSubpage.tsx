@@ -1,9 +1,14 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Captions, Lock } from 'lucide-react';
 import { getCurrentTheme, useProfileStore } from '../../../shared/store/profileStore';
+import { useUIStore } from '../../../shared/store/uiStore';
 import { SubpageShell } from '../../../shared/ui/SubpageShell';
 import { tapTick } from '../../../shared/utils/haptics';
-import { prewarmActiveSource, refreshOfflineCacheIndex } from './musicController';
+import {
+  playFavoritePlaylist,
+  prewarmActiveSource,
+  refreshOfflineCacheIndex,
+} from './musicController';
 import { MusicFavoritesPanel } from './MusicFavoritesPanel';
 import { MusicSearchPanel } from './MusicSearchPanel';
 import { MusicSourcesPanel } from './MusicSourcesPanel';
@@ -32,12 +37,28 @@ export const MusicSubpage: React.FC = () => {
   const cachedMap = useMusicStore((s) => s.cachedMap);
   const cachingIds = useMusicStore((s) => s.cachingIds);
   const desktopLyric = useMusicStore((s) => s.desktopLyric);
+  const subpageStack = useUIStore((s) => s.subpageStack);
+  const autoplayConsumedRef = useRef(false);
 
   const [tab, setTab] = useState<MusicTabKey>(() => (sources.length > 0 ? 'search' : 'sources'));
 
   useEffect(() => {
     void refreshOfflineCacheIndex();
   }, []);
+
+  // 冷后台经由悬浮桌宠音乐键唤醒时，自动切至收藏栏并开播收藏歌单
+  useEffect(() => {
+    const top = subpageStack[subpageStack.length - 1];
+    if (
+      !autoplayConsumedRef.current &&
+      top?.id === 'settings/music' &&
+      top.params?.autoplay === 'favorites'
+    ) {
+      autoplayConsumedRef.current = true;
+      setTab('favorites');
+      void playFavoritePlaylist();
+    }
+  }, [subpageStack]);
 
   // 打开自由音乐页或切换音源时静默预热洛雪沙箱，消除首次播放收藏曲目的冷启动延迟
   useEffect(() => {
