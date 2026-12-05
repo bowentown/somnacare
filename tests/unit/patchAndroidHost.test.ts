@@ -50,6 +50,8 @@ describe('patch-android-host 宿主结构化补丁', () => {
       expect(manifestAfter).toContain('android:allowBackup="false"');
       expect(manifestAfter).toContain('android:dataExtractionRules="@xml/data_extraction_rules"');
       expect(manifestAfter).toContain('android:usesCleartextTraffic="false"');
+      expect(manifestAfter).toContain('xmlns:tools="http://schemas.android.com/tools"');
+      expect(manifestAfter).toContain('tools:overrideLibrary="androidx.javascriptengine"');
       expect(manifestAfter).not.toContain('android:allowBackup="true"');
 
       const filePathsAfter = readFileSync(join(dir, 'app/src/main/res/xml/file_paths.xml'), 'utf-8');

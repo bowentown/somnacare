@@ -1,5 +1,5 @@
 import { nativePlugin } from '../../../shared/native/nativeBridge';
-import type { CachedTrackInfo, DesktopLyricConfig, PlaybackStatus } from './types';
+import type { CachedTrackInfo, DesktopLyricConfig, LoopMode, MusicQuality, PlaybackStatus } from './types';
 
 export interface MusicHttpRequestOpts {
   url: string;
@@ -37,7 +37,8 @@ export interface MusicStateEvent {
 }
 
 export interface MusicActionEvent {
-  action: 'next' | 'prev' | 'ended' | 'sleepTimerEnded' | 'playFavorites';
+  action: 'next' | 'prev' | 'ended' | 'sleepTimerEnded' | 'playFavorites' | 'trackChanged';
+  trackId?: string;
 }
 
 export interface NativeFavoriteSummary {
@@ -45,6 +46,18 @@ export interface NativeFavoriteSummary {
   title: string;
   artist: string;
   coverUrl?: string;
+}
+
+export interface NativeQueueTrackItem {
+  id: string;
+  rawId: string;
+  sourceId: string;
+  platform: string;
+  title: string;
+  artist: string;
+  album?: string;
+  coverUrl?: string;
+  extra?: Record<string, unknown>;
 }
 
 export interface DesktopLyricEvent extends DesktopLyricConfig {
@@ -93,6 +106,23 @@ interface NativeMusicPluginApi {
     favorites: NativeFavoriteSummary[];
     accentHex?: string;
   }): Promise<{ ok: boolean; count: number }>;
+  syncPlaybackQueue?(opts: {
+    queue: NativeQueueTrackItem[];
+    loopMode: LoopMode;
+    quality: MusicQuality;
+    autoCache: boolean;
+  }): Promise<{ ok: boolean; count: number }>;
+  syncLxScript?(opts: {
+    sourceId: string;
+    scriptCode: string;
+  }): Promise<{ ok: boolean }>;
+  preloadNextTrack?(opts: {
+    trackId: string;
+    url: string;
+    headers?: Record<string, string>;
+    ext?: string;
+  }): Promise<{ ok: boolean }>;
+  setAutoCache?(opts: { enabled: boolean }): Promise<{ ok: boolean; enabled?: boolean }>;
   addListener?(
     eventName: 'musicState' | 'musicAction' | 'desktopLyricChanged',
     listener: (data: any) => void,
@@ -604,4 +634,91 @@ export async function musicBridgeSyncFavorites(
       /* ignore */
     }
   }
+}
+
+export async function musicBridgeGetStatus(): Promise<MusicStateEvent | null> {
+  const plugin = getNativeMusic();
+  if (plugin && typeof plugin.getStatus === 'function') {
+    try {
+      return await plugin.getStatus();
+    } catch {
+      return null;
+    }
+  }
+  return {
+    status: webStatus,
+    trackId: webTrackId,
+    positionMs: webAudio ? Math.round((webAudio.currentTime || 0) * 1000) : 0,
+    durationMs:
+      webAudio && Number.isFinite(webAudio.duration) && webAudio.duration > 0
+        ? Math.round(webAudio.duration * 1000)
+        : 0,
+    sleepTimerEndAt: webSleepEndAt,
+  };
+}
+
+export async function musicBridgeSyncQueue(opts: {
+  queue: NativeQueueTrackItem[];
+  loopMode: LoopMode;
+  quality: MusicQuality;
+  autoCache: boolean;
+}): Promise<void> {
+  const plugin = getNativeMusic();
+  if (plugin && typeof plugin.syncPlaybackQueue === 'function') {
+    try {
+      await plugin.syncPlaybackQueue(opts);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+export async function musicBridgeSyncLxScript(opts: {
+  sourceId: string;
+  scriptCode: string;
+}): Promise<void> {
+  const plugin = getNativeMusic();
+  if (plugin && typeof plugin.syncLxScript === 'function') {
+    try {
+      await plugin.syncLxScript(opts);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+export async function musicBridgePreloadNext(opts: {
+  trackId: string;
+  url: string;
+  headers?: Record<string, string>;
+  ext?: string;
+}): Promise<void> {
+  const plugin = getNativeMusic();
+  if (plugin && typeof plugin.preloadNextTrack === 'function') {
+    try {
+      await plugin.preloadNextTrack(opts);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+export async function musicBridgeSetAutoCache(enabled: boolean): Promise<void> {
+  const plugin = getNativeMusic();
+  if (plugin && typeof plugin.setAutoCache === 'function') {
+    try {
+      await plugin.setAutoCache({ enabled });
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+/** 仅供单测主动注入状态/动作事件，验证 500ms 心跳与原生后台切歌回调 */
+export function __emitMusicStateForTest(ev: MusicStateEvent): void {
+  for (const fn of stateListeners) fn(ev);
+}
+
+export function __emitMusicActionForTest(ev: MusicActionEvent): void {
+  for (const fn of actionListeners) fn(ev);
 }

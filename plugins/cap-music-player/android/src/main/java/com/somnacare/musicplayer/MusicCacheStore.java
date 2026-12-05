@@ -21,6 +21,7 @@ import java.util.Map;
 public final class MusicCacheStore {
     private static final String CACHE_DIR_NAME = "music_cache";
     private static final long MAX_TRACK_BYTES = 80L * 1024L * 1024L; // 单首上限 80 MB
+    public static final long DEFAULT_MAX_CACHE_BYTES = 500L * 1024L * 1024L; // 离线缓存池 500 MB LRU 自动淘汰上限
     private static final int MAX_LYRIC_BYTES = 256 * 1024; // 单首歌词 256 KB 上限
     private static final int MAX_REDIRECTS = 5;
 
@@ -59,6 +60,9 @@ public final class MusicCacheStore {
         String prefix = key + ".";
         for (File f : files) {
             if (f.isFile() && f.getName().startsWith(prefix) && !f.getName().endsWith(".part") && f.length() > 0) {
+                // 命中缓存时续期 mtime，确保常听收藏在 500MB LRU 淘汰中始终优先保留
+                //noinspection ResultOfMethodCallIgnored
+                f.setLastModified(System.currentTimeMillis());
                 return f;
             }
         }
@@ -136,6 +140,7 @@ public final class MusicCacheStore {
                     part.delete();
                     throw new IOException("缓存文件原子提交失败");
                 }
+                enforceLruLimit(DEFAULT_MAX_CACHE_BYTES, key);
                 return new CachedItem(key, target.getAbsolutePath(), total);
             } catch (IOException e) {
                 if (part.exists()) {
@@ -226,6 +231,26 @@ public final class MusicCacheStore {
             list.add(new CachedItem(key, f.getAbsolutePath(), f.length()));
         }
         return list;
+    }
+
+    /** 超过容量上限时按最久未播放顺序自动清理旧缓存音频与配套歌词 */
+    public int enforceLruLimit(long maxBytes, String protectedTrackKey) {
+        File[] files = cacheDir.listFiles();
+        if (files == null || files.length == 0) return 0;
+        List<MusicPlayerLogic.CacheEntryMeta> metas = new ArrayList<>();
+        for (File f : files) {
+            if (!f.isFile() || f.getName().endsWith(".part") || f.length() <= 0) continue;
+            String name = f.getName();
+            int dot = name.lastIndexOf('.');
+            String key = dot > 0 ? name.substring(0, dot) : name;
+            metas.add(new MusicPlayerLogic.CacheEntryMeta(key, f.length(), f.lastModified()));
+        }
+        List<String> toEvict = MusicPlayerLogic.selectLruEvictionKeys(metas, maxBytes, protectedTrackKey);
+        int evicted = 0;
+        for (String key : toEvict) {
+            if (remove(key)) evicted++;
+        }
+        return evicted;
     }
 
     public void clearAll() {

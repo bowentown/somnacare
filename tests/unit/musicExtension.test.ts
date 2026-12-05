@@ -11,6 +11,8 @@ import {
   playFavoritePlaylist,
   playTrack,
   syncFavoritesManifestToNative,
+  syncPlaybackStateFromNative,
+  toggleAutoCacheEnabled,
 } from '../../src/features/extensions/music/musicController';
 import {
   addOrUpdateSource,
@@ -30,6 +32,8 @@ import {
   toggleFavoriteTrack,
 } from '../../src/features/extensions/music/musicStore';
 import {
+  __emitMusicActionForTest,
+  __emitMusicStateForTest,
   musicBridgeCacheLyric,
   musicBridgeClearCache,
   normalizeMusicHttpsUrl,
@@ -68,6 +72,7 @@ describe('music extension core', () => {
       durationMs: 0,
       quality: '320k',
       loopMode: 'list',
+      autoCacheEnabled: true,
       sleepTimerEndAt: null,
       sleepTimerMinutes: null,
       lyrics: [],
@@ -727,6 +732,101 @@ describe('music extension core', () => {
     expect(batchRes).toEqual({ cached: 1, skipped: 1, failed: 0, cancelled: false });
     expect(musicStore.getState().batchCacheProgress).toBeNull();
     expect(musicStore.getState().cachedMap['s:wy:b']).toBeGreaterThan(0);
+    fetchSpy.mockRestore();
+  });
+
+  it('修复 500ms 进度重置死循环：连续播放心跳不重置预解析定时器，下一首仅预解析一次', async () => {
+    vi.useFakeTimers();
+    try {
+      const t1 = { id: 'pf:wy:1', rawId: '1', sourceId: 'pf', platform: 'wy' as const, title: '第一首', artist: '极光' };
+      const t2 = { id: 'pf:wy:2', rawId: '2', sourceId: 'pf', platform: 'wy' as const, title: '第二首', artist: '极光' };
+      addOrUpdateSource({
+        id: 'pf',
+        kind: 'custom_http',
+        name: '预解析测试源',
+        enabled: true,
+        addedAt: 1,
+        playUrlTemplate: 'https://api.example.com/stream/{id}',
+      });
+
+      const resolvedIds: string[] = [];
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = String(input);
+        const m = url.match(/\/stream\/(\d+)/);
+        if (m) resolvedIds.push(m[1]);
+        return new Response(JSON.stringify({ url: `https://cdn.example.com/${m?.[1] ?? '0'}.mp3` }), { status: 200 });
+      });
+
+      await playTrack(t1, [t1, t2]);
+      expect(resolvedIds).toEqual(['1']);
+
+      // 模拟原生服务每 500ms 持续推送 playing 心跳（旧版本在此反复 clearTimeout 导致永不触发预解析）
+      for (let i = 1; i <= 6; i += 1) {
+        __emitMusicStateForTest({
+          status: 'playing',
+          trackId: t1.id,
+          positionMs: i * 500,
+          durationMs: 180_000,
+          sleepTimerEndAt: 0,
+        });
+        await vi.advanceTimersByTimeAsync(500);
+      }
+
+      // 经过 3000ms（> 1500ms 预解析延迟）后，第二首应被精确预解析一次
+      expect(resolvedIds.filter((id) => id === '2')).toHaveLength(1);
+
+      // 模拟原生服务在息屏后台无缝切歌并回传 trackChanged 事件
+      __emitMusicActionForTest({ action: 'trackChanged', trackId: t2.id });
+      expect(musicStore.getState().currentTrack?.id).toBe(t2.id);
+      expect(musicStore.getState().recentTracks[0]?.id).toBe(t2.id);
+      fetchSpy.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('听过自动缓存默认开启、支持切换并随全量备份往返，且原生后台切歌可同步接管曲目', async () => {
+    expect(musicStore.getState().autoCacheEnabled).toBe(true);
+    await toggleAutoCacheEnabled(false);
+    expect(musicStore.getState().autoCacheEnabled).toBe(false);
+
+    const slice = listBackupSlices().find((s) => s.id === 'music_extension');
+    const exported = slice!.exportSlice() as any;
+    expect(exported.autoCacheEnabled).toBe(false);
+
+    await toggleAutoCacheEnabled(true);
+    expect(musicStore.getState().autoCacheEnabled).toBe(true);
+    slice!.importSlice(exported);
+    expect(musicStore.getState().autoCacheEnabled).toBe(false);
+
+    // 模拟原生后台已无缝切至队列第二首，回到前台调用 syncPlaybackStateFromNative 后立即同步接管
+    const t1 = { id: 'bg:wy:1', rawId: '1', sourceId: 'bg', platform: 'wy' as const, title: '月色', artist: '甲' };
+    const t2 = { id: 'bg:wy:2', rawId: '2', sourceId: 'bg', platform: 'wy' as const, title: '晨光', artist: '乙' };
+    addOrUpdateSource({
+      id: 'bg',
+      kind: 'custom_http',
+      name: '后台切歌源',
+      enabled: true,
+      addedAt: 1,
+      playUrlTemplate: 'https://api.example.com/bg/{id}',
+    });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/bg/')) {
+        return new Response(JSON.stringify({ url: 'https://cdn.example.com/bg.mp3' }), { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    await playTrack(t1, [t1, t2]);
+    expect(musicStore.getState().currentTrack?.id).toBe('bg:wy:1');
+
+    // Web 降级环境下 getStatus 返回当前曲目；先模拟 store 被切回 t1 而底层仍在 t2
+    await playTrack(t2, [t1, t2]);
+    musicStore.setState({ currentTrack: t1 });
+    await syncPlaybackStateFromNative();
+    expect(musicStore.getState().currentTrack?.id).toBe('bg:wy:2');
+    expect(musicStore.getState().recentTracks[0]?.id).toBe('bg:wy:2');
     fetchSpy.mockRestore();
   });
 });

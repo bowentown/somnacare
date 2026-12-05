@@ -140,6 +140,15 @@ test('自由音乐全链路：导入洛雪音源 → 搜索 → 收藏 → 播�
   await page.getByRole('tab', { name: /收藏 \(2\)/ }).click();
   await expect(page.getByText('月光水宫', { exact: true })).toBeVisible();
 
+  // 核验「听过自动缓存（500MB LRU）」默认开启并可自由切换
+  const autoCacheSwitch = page.getByRole('switch', { name: '听过自动缓存' });
+  await expect(autoCacheSwitch).toBeVisible();
+  await expect(autoCacheSwitch).toHaveAttribute('aria-checked', 'true');
+  await autoCacheSwitch.click();
+  await expect(autoCacheSwitch).toHaveAttribute('aria-checked', 'false');
+  await autoCacheSwitch.click();
+  await expect(autoCacheSwitch).toHaveAttribute('aria-checked', 'true');
+
   const favFilter = page.getByLabel('筛选收藏曲目');
   await favFilter.fill('水宫');
   await expect(page.getByText('月光水宫', { exact: true })).toBeVisible();

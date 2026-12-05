@@ -141,4 +141,34 @@ public class MusicPlayerLogicTest {
         assertTrue(longBubble.endsWith("…"));
         assertTrue(longBubble.length() <= 20);
     }
+
+    @Test
+    public void qualityFallbackQueueNavigationAndLruEvictionBehaveDeterministically() {
+        assertEquals(
+                java.util.Arrays.asList("320k", "128k"),
+                MusicPlayerLogic.buildQualityFallbackOrder("flac", java.util.Arrays.asList("128k", "320k"))
+        );
+        assertEquals(
+                java.util.Arrays.asList("flac", "320k", "128k"),
+                MusicPlayerLogic.buildQualityFallbackOrder("flac", java.util.Collections.emptyList())
+        );
+
+        // 单曲循环自动播完留在当前首；手动切下一首推进到下一首
+        assertEquals(1, MusicPlayerLogic.pickNextQueueIndex(3, 1, "single", true, 0));
+        assertEquals(2, MusicPlayerLogic.pickNextQueueIndex(3, 1, "single", false, 0));
+        assertEquals(0, MusicPlayerLogic.pickNextQueueIndex(3, 2, "list", true, 0));
+        int shuffled = MusicPlayerLogic.pickNextQueueIndex(3, 1, "shuffle", true, 7);
+        assertTrue(shuffled >= 0 && shuffled < 3 && shuffled != 1);
+        assertEquals(2, MusicPlayerLogic.pickPrevQueueIndex(3, 0));
+
+        // 500MB LRU 自动淘汰：先删最旧，严禁淘汰受保护的当前曲目
+        java.util.List<MusicPlayerLogic.CacheEntryMeta> metas = java.util.Arrays.asList(
+                new MusicPlayerLogic.CacheEntryMeta("oldest", 200L, 1000L),
+                new MusicPlayerLogic.CacheEntryMeta("playing_protected", 200L, 500L),
+                new MusicPlayerLogic.CacheEntryMeta("mid", 200L, 2000L),
+                new MusicPlayerLogic.CacheEntryMeta("newest", 200L, 3000L)
+        );
+        java.util.List<String> evicted = MusicPlayerLogic.selectLruEvictionKeys(metas, 500L, "playing_protected");
+        assertEquals(java.util.Arrays.asList("oldest", "mid"), evicted);
+    }
 }

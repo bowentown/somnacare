@@ -277,4 +277,96 @@ public final class MusicPlayerLogic {
         }
         return "♪ " + clean;
     }
+
+    /** 按目标音质构造逐级降级顺序（高音质不可用时平滑退回 320k / 128k） */
+    public static List<String> buildQualityFallbackOrder(String preferred, List<String> supported) {
+        String pref = preferred != null ? preferred.trim().toLowerCase(Locale.ROOT) : "320k";
+        List<String> base;
+        if ("flac".equals(pref)) {
+            base = Arrays.asList("flac", "320k", "128k");
+        } else if ("128k".equals(pref)) {
+            base = Arrays.asList("128k", "320k");
+        } else {
+            base = Arrays.asList("320k", "128k", "flac");
+        }
+        if (supported == null || supported.isEmpty()) {
+            return base;
+        }
+        Set<String> allowed = new HashSet<>();
+        for (String s : supported) {
+            if (s != null) allowed.add(s.trim().toLowerCase(Locale.ROOT));
+        }
+        java.util.ArrayList<String> filtered = new java.util.ArrayList<>();
+        for (String q : base) {
+            if (allowed.contains(q)) filtered.add(q);
+        }
+        return filtered.isEmpty() ? base : filtered;
+    }
+
+    /** 原生有序队列下一首索引计算（支持列表循环 / 单曲循环 / 随机播放） */
+    public static int pickNextQueueIndex(int size, int currentIdx, String loopMode, boolean autoAdvance, int randomNonNeg) {
+        if (size <= 0) return -1;
+        if (size == 1) return 0;
+        int cur = (currentIdx >= 0 && currentIdx < size) ? currentIdx : -1;
+        if (autoAdvance && "single".equalsIgnoreCase(loopMode)) {
+            return cur >= 0 ? cur : 0;
+        }
+        if ("shuffle".equalsIgnoreCase(loopMode)) {
+            int safe = Math.abs(randomNonNeg == Integer.MIN_VALUE ? 0 : randomNonNeg);
+            if (cur < 0) return safe % size;
+            int step = 1 + (safe % (size - 1));
+            return (cur + step) % size;
+        }
+        return cur < 0 ? 0 : ((cur + 1) % size);
+    }
+
+    /** 原生有序队列上一首索引计算 */
+    public static int pickPrevQueueIndex(int size, int currentIdx) {
+        if (size <= 0) return -1;
+        if (size == 1) return 0;
+        int cur = (currentIdx >= 0 && currentIdx < size) ? currentIdx : 0;
+        return (cur - 1 + size) % size;
+    }
+
+    /** 离线缓存 LRU 条目元信息（供 500MB 自动淘汰纯逻辑计算） */
+    public static final class CacheEntryMeta {
+        public final String key;
+        public final long sizeBytes;
+        public final long lastModifiedMs;
+
+        public CacheEntryMeta(String key, long sizeBytes, long lastModifiedMs) {
+            this.key = key != null ? key : "";
+            this.sizeBytes = Math.max(0L, sizeBytes);
+            this.lastModifiedMs = lastModifiedMs;
+        }
+    }
+
+    /**
+     * 计算超出容量上限时需要按 LRU 淘汰的缓存键列表（按最近访问时间从旧到新排序，保护当前/刚写入曲目）。
+     */
+    public static List<String> selectLruEvictionKeys(List<CacheEntryMeta> entries, long maxBytes, String protectedKey) {
+        if (entries == null || entries.isEmpty() || maxBytes <= 0L) {
+            return Collections.emptyList();
+        }
+        long total = 0L;
+        for (CacheEntryMeta e : entries) {
+            if (e != null) total += e.sizeBytes;
+        }
+        if (total <= maxBytes) {
+            return Collections.emptyList();
+        }
+        java.util.ArrayList<CacheEntryMeta> sorted = new java.util.ArrayList<>();
+        for (CacheEntryMeta e : entries) {
+            if (e != null && !e.key.isEmpty()) sorted.add(e);
+        }
+        Collections.sort(sorted, (a, b) -> Long.compare(a.lastModifiedMs, b.lastModifiedMs));
+        java.util.ArrayList<String> evict = new java.util.ArrayList<>();
+        for (CacheEntryMeta e : sorted) {
+            if (total <= maxBytes) break;
+            if (protectedKey != null && protectedKey.equals(e.key)) continue;
+            evict.add(e.key);
+            total -= e.sizeBytes;
+        }
+        return evict;
+    }
 }

@@ -63,6 +63,14 @@ public class MusicPlayerPlugin extends Plugin {
             }
 
             @Override
+            public void onTrackChanged(String trackId) {
+                JSObject payload = new JSObject();
+                payload.put("action", "trackChanged");
+                payload.put("trackId", trackId != null ? trackId : "");
+                notifyListeners("musicAction", payload);
+            }
+
+            @Override
             public void onDesktopLyricChanged(boolean enabled, boolean locked, boolean twoLines, String style, int fontSp, boolean showTrans) {
                 JSObject payload = new JSObject();
                 payload.put("enabled", enabled);
@@ -486,5 +494,161 @@ public class MusicPlayerPlugin extends Plugin {
         } catch (Exception e) {
             call.resolve(new JSObject().put("ok", false).put("count", 0));
         }
+    }
+
+    /** 同步脱敏待播队列与循环/音质/自动缓存策略，供后台 0ms 无缝接力与原生 V8 独立切歌使用 */
+    @PluginMethod
+    public void syncPlaybackQueue(PluginCall call) {
+        try {
+            JSArray raw = call.getArray("queue");
+            String loopMode = call.getString("loopMode");
+            String quality = call.getString("quality");
+            Boolean autoCache = call.getBoolean("autoCache");
+
+            JSONArray clean = new JSONArray();
+            if (raw != null) {
+                int cap = Math.min(raw.length(), 300);
+                for (int i = 0; i < cap; i++) {
+                    JSONObject src = raw.optJSONObject(i);
+                    if (src == null) continue;
+                    String id = src.optString("id", "").trim();
+                    String title = src.optString("title", "").trim();
+                    if (id.isEmpty() || title.isEmpty()) continue;
+                    JSONObject item = new JSONObject();
+                    item.put("id", id);
+                    item.put("rawId", src.optString("rawId", ""));
+                    item.put("sourceId", src.optString("sourceId", ""));
+                    item.put("platform", src.optString("platform", ""));
+                    item.put("title", title);
+                    item.put("artist", src.optString("artist", ""));
+                    item.put("album", src.optString("album", ""));
+                    String cover = MusicPlayerLogic.normalizeHttpsUrl(src.optString("coverUrl", ""));
+                    if (cover != null) item.put("coverUrl", cover);
+                    JSONObject rawExtra = src.optJSONObject("extra");
+                    if (rawExtra != null) {
+                        JSONObject safeExtra = new JSONObject();
+                        Iterator<String> keys = rawExtra.keys();
+                        while (keys.hasNext()) {
+                            String k = keys.next();
+                            if (k == null) continue;
+                            String lower = k.toLowerCase(java.util.Locale.ROOT);
+                            if (lower.contains("token") || lower.contains("pass")
+                                    || lower.contains("secret") || lower.contains("auth")
+                                    || lower.contains("cookie")) {
+                                continue;
+                            }
+                            Object v = rawExtra.opt(k);
+                            if (v != null && v != JSONObject.NULL) {
+                                safeExtra.put(k, v);
+                            }
+                        }
+                        if (safeExtra.length() > 0) {
+                            item.put("extra", safeExtra);
+                        }
+                    }
+                    clean.put(item);
+                }
+            }
+
+            String queueJson = clean.toString();
+            SharedPreferences.Editor ed = getContext()
+                    .getSharedPreferences(MusicPlaybackService.SHARED_PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(MusicPlaybackService.K_MUSIC_QUEUE_JSON, queueJson);
+            if (loopMode != null && !loopMode.isEmpty()) {
+                ed.putString(MusicPlaybackService.K_MUSIC_LOOP_MODE, loopMode);
+            }
+            if (quality != null && !quality.isEmpty()) {
+                ed.putString(MusicPlaybackService.K_MUSIC_QUALITY, quality);
+            }
+            if (autoCache != null) {
+                ed.putBoolean(MusicPlaybackService.K_MUSIC_AUTO_CACHE, autoCache.booleanValue());
+            }
+            ed.apply();
+
+            if (MusicPlaybackService.getInstance() != null) {
+                Intent intent = new Intent(getContext(), MusicPlaybackService.class);
+                intent.setAction(MusicPlaybackService.ACTION_SYNC_QUEUE);
+                intent.putExtra("queueJson", queueJson);
+                if (loopMode != null) intent.putExtra("loopMode", loopMode);
+                if (quality != null) intent.putExtra("quality", quality);
+                if (autoCache != null) intent.putExtra("autoCache", autoCache.booleanValue());
+                sendServiceIntent(intent, false);
+            }
+
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("count", clean.length());
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.resolve(new JSObject().put("ok", false).put("count", 0));
+        }
+    }
+
+    /** 同步当前激活的洛雪自定义音源脚本至原生私密偏好与后台 V8 引擎（脱离 WebView 生命周期） */
+    @PluginMethod
+    public void syncLxScript(PluginCall call) {
+        try {
+            String sourceId = call.getString("sourceId", "");
+            String scriptCode = call.getString("scriptCode", "");
+            String safeSourceId = sourceId != null ? sourceId : "";
+            String safeCode = scriptCode != null ? scriptCode : "";
+
+            getContext().getSharedPreferences(MusicPlaybackService.SHARED_PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(MusicPlaybackService.K_MUSIC_LX_SOURCE_ID, safeSourceId)
+                    .putString(MusicPlaybackService.K_MUSIC_LX_SCRIPT, safeCode)
+                    .apply();
+
+            if (MusicPlaybackService.getInstance() != null) {
+                Intent intent = new Intent(getContext(), MusicPlaybackService.class);
+                intent.setAction(MusicPlaybackService.ACTION_SYNC_LX_SCRIPT);
+                intent.putExtra("sourceId", safeSourceId);
+                intent.putExtra("scriptCode", safeCode);
+                sendServiceIntent(intent, false);
+            }
+            call.resolve(new JSObject().put("ok", true));
+        } catch (Exception e) {
+            call.resolve(new JSObject().put("ok", false));
+        }
+    }
+
+    /** 将前端预解析好的下一首直链推送至原生服务，提前触发 MediaPlayer.setNextMediaPlayer 0ms 无缝接力 */
+    @PluginMethod
+    public void preloadNextTrack(PluginCall call) {
+        String trackId = call.getString("trackId", "");
+        String url = call.getString("url", "");
+        String ext = call.getString("ext", "mp3");
+        HashMap<String, String> headers = extractHeaders(call.getObject("headers"));
+        if (MusicPlaybackService.getInstance() != null
+                && trackId != null && !trackId.isEmpty()
+                && url != null && !url.isEmpty()) {
+            Intent intent = new Intent(getContext(), MusicPlaybackService.class);
+            intent.setAction(MusicPlaybackService.ACTION_PRELOAD_NEXT);
+            intent.putExtra("trackId", trackId);
+            intent.putExtra("url", url);
+            intent.putExtra("ext", ext != null ? ext : "mp3");
+            intent.putExtra("headers", headers);
+            sendServiceIntent(intent, false);
+        }
+        call.resolve(new JSObject().put("ok", true));
+    }
+
+    /** 开关「听过自动缓存（500MB LRU 自动淘汰）」策略 */
+    @PluginMethod
+    public void setAutoCache(PluginCall call) {
+        Boolean enabled = call.getBoolean("enabled", true);
+        boolean val = enabled == null || enabled.booleanValue();
+        getContext().getSharedPreferences(MusicPlaybackService.SHARED_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(MusicPlaybackService.K_MUSIC_AUTO_CACHE, val)
+                .apply();
+        if (MusicPlaybackService.getInstance() != null) {
+            Intent intent = new Intent(getContext(), MusicPlaybackService.class);
+            intent.setAction(MusicPlaybackService.ACTION_SET_AUTO_CACHE);
+            intent.putExtra("enabled", val);
+            sendServiceIntent(intent, false);
+        }
+        call.resolve(new JSObject().put("ok", true).put("enabled", val));
     }
 }

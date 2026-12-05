@@ -28,6 +28,7 @@ interface PersistedMusicData {
   recentTracks?: MusicTrack[];
   quality: MusicQuality;
   loopMode: LoopMode;
+  autoCacheEnabled?: boolean;
   showTranslation?: boolean;
   desktopLyric?: DesktopLyricConfig;
 }
@@ -56,6 +57,7 @@ function loadPersisted(): Required<PersistedMusicData> {
     recentTracks: [],
     quality: '320k',
     loopMode: 'list',
+    autoCacheEnabled: true,
     showTranslation: true,
     desktopLyric: { ...DEFAULT_DESKTOP_LYRIC_CONFIG },
   };
@@ -81,9 +83,20 @@ function loadPersisted(): Required<PersistedMusicData> {
       parsed.loopMode === 'list' || parsed.loopMode === 'single' || parsed.loopMode === 'shuffle'
         ? parsed.loopMode
         : 'list';
+    const autoCacheEnabled = parsed.autoCacheEnabled === undefined ? true : Boolean(parsed.autoCacheEnabled);
     const showTranslation = parsed.showTranslation === undefined ? true : Boolean(parsed.showTranslation);
     const desktopLyric = sanitizeDesktopLyricConfig(parsed.desktopLyric);
-    return { sources, activeSourceId, favorites, recentTracks, quality, loopMode, showTranslation, desktopLyric };
+    return {
+      sources,
+      activeSourceId,
+      favorites,
+      recentTracks,
+      quality,
+      loopMode,
+      autoCacheEnabled,
+      showTranslation,
+      desktopLyric,
+    };
   } catch {
     return empty;
   }
@@ -121,6 +134,7 @@ function persistMusicState(state: MusicStoreState): void {
       recentTracks: state.recentTracks,
       quality: state.quality,
       loopMode: state.loopMode,
+      autoCacheEnabled: state.autoCacheEnabled,
       showTranslation: state.showTranslation,
       desktopLyric: state.desktopLyric,
     };
@@ -144,6 +158,7 @@ const initialMusicState: MusicStoreState = {
   durationMs: 0,
   quality: persisted.quality,
   loopMode: persisted.loopMode,
+  autoCacheEnabled: persisted.autoCacheEnabled,
   sleepTimerEndAt: null,
   sleepTimerMinutes: null,
   lyrics: [],
@@ -356,6 +371,15 @@ export function setMusicQuality(quality: MusicQuality): void {
   });
 }
 
+export function setAutoCacheEnabled(enabled: boolean): void {
+  musicStore.setState((prev) => {
+    if (prev.autoCacheEnabled === enabled) return prev;
+    const next: MusicStoreState = { ...prev, autoCacheEnabled: enabled };
+    persistMusicState(next);
+    return next;
+  });
+}
+
 export function cycleLoopMode(): LoopMode {
   const order: LoopMode[] = ['list', 'single', 'shuffle'];
   let result: LoopMode = 'list';
@@ -446,7 +470,8 @@ registerBackupSlice({
       st.sources.length === 0 &&
       st.favorites.length === 0 &&
       st.recentTracks.length === 0 &&
-      !st.desktopLyric.enabled
+      !st.desktopLyric.enabled &&
+      st.autoCacheEnabled
     ) {
       return undefined;
     }
@@ -463,6 +488,7 @@ registerBackupSlice({
       recentTracks: st.recentTracks.map(sanitizeTrackForBackup),
       quality: st.quality,
       loopMode: st.loopMode,
+      autoCacheEnabled: st.autoCacheEnabled,
       showTranslation: st.showTranslation,
       desktopLyric: st.desktopLyric,
     };
@@ -507,6 +533,8 @@ registerBackupSlice({
         obj.loopMode === 'list' || obj.loopMode === 'single' || obj.loopMode === 'shuffle'
           ? obj.loopMode
           : current.loopMode,
+      autoCacheEnabled:
+        obj.autoCacheEnabled === undefined ? current.autoCacheEnabled : Boolean(obj.autoCacheEnabled),
       showTranslation:
         obj.showTranslation === undefined ? current.showTranslation : Boolean(obj.showTranslation),
       desktopLyric:

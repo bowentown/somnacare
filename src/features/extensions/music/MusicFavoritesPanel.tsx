@@ -3,6 +3,7 @@ import {
   Check,
   CheckSquare,
   Download,
+  HardDrive,
   Heart,
   History,
   Link2,
@@ -21,6 +22,7 @@ import {
   cancelBatchOfflineCache,
   clearAllOfflineMusicCache,
   playTrack,
+  toggleAutoCacheEnabled,
 } from './musicController';
 import { formatBytes, formatDuration } from './musicFormatters';
 import { clearRecentTracks, removeFavoriteTracks, useMusicStore } from './musicStore';
@@ -59,6 +61,7 @@ export const MusicFavoritesPanel: React.FC<MusicFavoritesPanelProps> = ({
   const activeSourceId = useMusicStore((s) => s.activeSourceId);
   const recentTracks = useMusicStore((s) => s.recentTracks);
   const batchProgress = useMusicStore((s) => s.batchCacheProgress);
+  const autoCacheEnabled = useMusicStore((s) => s.autoCacheEnabled);
 
   const totalCacheInfo = useMemo(() => {
     const entries = Object.values(cachedMap);
@@ -263,50 +266,85 @@ export const MusicFavoritesPanel: React.FC<MusicFavoritesPanelProps> = ({
 
       {subView === 'favorites' ? (
         <>
-          {/* 顶部统计与快捷动作卡 */}
-          <div className={`rounded-[20px] border ${theme.cardBorder} ${theme.cardBg} p-3.5 flex items-center justify-between gap-2 flex-wrap`}>
-            <div className="space-y-0.5">
-              <p className={`text-[13px] font-semibold ${theme.textPrimary}`}>
-                已收藏 {favorites.length} 首曲目
-              </p>
-              <p className={`text-[11px] ${theme.textMuted}`}>
-                离线缓存 {totalCacheInfo.count} 首 · {formatBytes(totalCacheInfo.bytes)}
-              </p>
-            </div>
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <button
-                type="button"
-                onClick={() => {
-                  tapTick();
-                  setImportOpen(true);
-                }}
-                className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[11px] font-medium border ${theme.cardBorder} bg-white/[0.04] ${theme.textSecondary} hover:text-white active:scale-95 transition-transform cursor-pointer`}
-              >
-                <Link2 className="w-3 h-3" />
-                <span>导入歌单</span>
-              </button>
-              {totalCacheInfo.count > 0 && (
-                <button
-                  type="button"
-                  onClick={() => void handleClearCache()}
-                  className={`px-3 py-1.5 rounded-full text-[11px] font-medium border ${theme.cardBorder} bg-white/[0.04] ${theme.textSecondary} cursor-pointer`}
-                >
-                  清空缓存
-                </button>
-              )}
-              {filteredFavorites.length > 0 && !manageMode && (
+          {/* 顶部统计、快捷动作与听过自动缓存策略卡 */}
+          <div className={`rounded-[20px] border ${theme.cardBorder} ${theme.cardBg} p-3.5 space-y-3`}>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="space-y-0.5">
+                <p className={`text-[13px] font-semibold ${theme.textPrimary}`}>
+                  已收藏 {favorites.length} 首曲目
+                </p>
+                <p className={`text-[11px] ${theme.textMuted}`}>
+                  离线缓存 {totalCacheInfo.count} 首 · {formatBytes(totalCacheInfo.bytes)}
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <button
                   type="button"
                   onClick={() => {
                     tapTick();
-                    void playTrack(filteredFavorites[0], filteredFavorites);
+                    setImportOpen(true);
                   }}
-                  className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[11.5px] font-semibold ${theme.accentBg} ${theme.accentFg} active:scale-95 transition-transform cursor-pointer`}
+                  className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[11px] font-medium border ${theme.cardBorder} bg-white/[0.04] ${theme.textSecondary} hover:text-white active:scale-95 transition-transform cursor-pointer`}
                 >
-                  <Play className="w-3.5 h-3.5" />
-                  <span>播放全部</span>
+                  <Link2 className="w-3 h-3" />
+                  <span>导入歌单</span>
                 </button>
-              )}
+                {totalCacheInfo.count > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleClearCache()}
+                    className={`px-3 py-1.5 rounded-full text-[11px] font-medium border ${theme.cardBorder} bg-white/[0.04] ${theme.textSecondary} cursor-pointer`}
+                  >
+                    清空缓存
+                  </button>
+                )}
+                {filteredFavorites.length > 0 && !manageMode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      tapTick();
+                      void playTrack(filteredFavorites[0], filteredFavorites);
+                    }}
+                    className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-[11.5px] font-semibold ${theme.accentBg} ${theme.accentFg} active:scale-95 transition-transform cursor-pointer`}
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    <span>播放全部</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="border-t border-white/[0.06] pt-2.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <HardDrive className={`w-3.5 h-3.5 shrink-0 ${theme.accentText}`} />
+                <div className="min-w-0">
+                  <p className={`text-[12px] font-medium ${theme.textPrimary}`}>听过自动缓存</p>
+                  <p className={`text-[10.5px] truncate ${theme.textMuted}`}>
+                    上限 500MB · 自动淘汰最久未听，重播秒切
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoCacheEnabled}
+                aria-label="听过自动缓存"
+                onClick={() => {
+                  tapTick();
+                  void toggleAutoCacheEnabled(!autoCacheEnabled);
+                }}
+                className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer"
+                style={{
+                  backgroundColor: autoCacheEnabled ? theme.accentHex : 'rgba(255,255,255,0.14)',
+                }}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`inline-block h-4.5 w-4.5 rounded-full bg-white shadow transition-transform ${
+                    autoCacheEnabled ? 'translate-x-[22px]' : 'translate-x-[3px]'
+                  }`}
+                />
+              </button>
             </div>
           </div>
 

@@ -106,6 +106,7 @@ export interface MusicStoreState {
   durationMs: number;
   quality: MusicQuality;
   loopMode: LoopMode;
+  autoCacheEnabled: boolean;
   sleepTimerEndAt: number | null;
   sleepTimerMinutes: number | null;
   lyrics: LyricLine[];
