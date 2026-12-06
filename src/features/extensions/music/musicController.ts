@@ -87,6 +87,7 @@ let batchCacheCancelled = false;
 let batchCacheRunning = false;
 let lastSyncedQueueSig = '';
 let lastSyncedLxSig = '';
+let inflightNativeSync: Promise<void> = Promise.resolve();
 
 function makeStreamCacheKey(sourceId: string, track: MusicTrack, quality: MusicQuality): string {
   return `${sourceId}|${track.platform}|${track.rawId}|${quality}`;
@@ -186,9 +187,10 @@ function pickNextTrackInQueue(st: ReturnType<typeof musicStore.getState>): Music
   return candidate && candidate.id !== st.currentTrack?.id ? candidate : null;
 }
 
-/** 将脱敏待播队列、循环/音质/自动缓存策略与当前激活洛雪脚本同步至原生后台引擎（仅变化时跨桥） */
-export function syncNativePlaybackEngine(force = false): void {
+/** 将脱敏待播队列、循环/音质/自动缓存策略与当前激活洛雪脚本同步至原生后台引擎（仅变化时跨桥，返回可 await 同步句柄消除冷启动竞态） */
+export function syncNativePlaybackEngine(force = false): Promise<void> {
   const st = musicStore.getState();
+  const tasks: Array<Promise<void>> = [];
   const cleanQueue: NativeQueueTrackItem[] = st.queue.slice(0, 300).map((t) => {
     const safe = sanitizeTrackForBackup(t);
     return {
@@ -208,12 +210,14 @@ export function syncNativePlaybackEngine(force = false): void {
     .join(',')}`;
   if (force || queueSig !== lastSyncedQueueSig) {
     lastSyncedQueueSig = queueSig;
-    void musicBridgeSyncQueue({
-      queue: cleanQueue,
-      loopMode: st.loopMode,
-      quality: st.quality,
-      autoCache: st.autoCacheEnabled,
-    });
+    tasks.push(
+      musicBridgeSyncQueue({
+        queue: cleanQueue,
+        loopMode: st.loopMode,
+        quality: st.quality,
+        autoCache: st.autoCacheEnabled,
+      }),
+    );
   }
 
   const activeSrc = st.sources.find((s) => s.id === st.activeSourceId) ?? st.sources[0];
@@ -222,8 +226,17 @@ export function syncNativePlaybackEngine(force = false): void {
   const lxSig = `${lxSourceId}|${lxScriptCode.length}|${lxScriptCode.slice(0, 24)}|${lxScriptCode.slice(-24)}`;
   if (force || lxSig !== lastSyncedLxSig) {
     lastSyncedLxSig = lxSig;
-    void musicBridgeSyncLxScript({ sourceId: lxSourceId, scriptCode: lxScriptCode });
+    tasks.push(musicBridgeSyncLxScript({ sourceId: lxSourceId, scriptCode: lxScriptCode }));
   }
+
+  if (tasks.length > 0) {
+    const prev = inflightNativeSync;
+    inflightNativeSync = prev
+      .catch(() => undefined)
+      .then(() => Promise.all(tasks))
+      .then(() => undefined);
+  }
+  return inflightNativeSync;
 }
 
 /** 稳定播放 1.5 秒后静默预解析队列下一首直链并推给原生预备（同一播放代次仅触发一次，修复 500ms 进度重置 Bug） */
@@ -610,11 +623,11 @@ export async function playTrack(
       }
     }
 
+    await syncNativePlaybackEngine(false);
     if (seq !== playSeq || !desiredPlaying) return;
 
     handedOffSeq = seq;
     recordRecentTrack(track);
-    syncNativePlaybackEngine(false);
     // 音频最高优先级先移交原生播放器起播，随后再并发拉取歌词（避免歌词请求抢占线程/带宽拖慢起播）
     const playPromise = musicBridgePlay({
       trackId: track.id,
@@ -1055,6 +1068,7 @@ export function __resetMusicControllerCacheForTest(): void {
   plannedShuffleNextId = '';
   lastSyncedQueueSig = '';
   lastSyncedLxSig = '';
+  inflightNativeSync = Promise.resolve();
   streamUrlCache.clear();
   lyricCache.clear();
   inflightPrefetch.clear();

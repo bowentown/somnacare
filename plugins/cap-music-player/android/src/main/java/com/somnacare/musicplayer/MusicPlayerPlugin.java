@@ -376,6 +376,7 @@ public class MusicPlayerPlugin extends Plugin {
             ret.put("positionMs", svc.getCurrentPositionMs());
             ret.put("durationMs", svc.getDurationMs());
             ret.put("sleepTimerEndAt", svc.getSleepTimerEndAt());
+            ret.put("engineDiagnostic", svc.getEngineDiagnostic());
         }
         call.resolve(ret);
     }
@@ -613,7 +614,7 @@ public class MusicPlayerPlugin extends Plugin {
         }
     }
 
-    /** 将前端预解析好的下一首直链推送至原生服务，提前触发 MediaPlayer.setNextMediaPlayer 0ms 无缝接力 */
+    /** 将前端预解析好的下一首直链推送至原生服务，提前触发本地预下载与 ExoPlayer 0ms 无缝接力 */
     @PluginMethod
     public void preloadNextTrack(PluginCall call) {
         String trackId = call.getString("trackId", "");

@@ -39,6 +39,7 @@ public final class MusicCacheStore {
 
     private final File cacheDir;
     private final File lyricsDir;
+    private final File prefetchDir;
 
     public MusicCacheStore(Context context) {
         this.cacheDir = new File(context.getFilesDir(), CACHE_DIR_NAME);
@@ -50,6 +51,11 @@ public final class MusicCacheStore {
         if (!this.lyricsDir.exists()) {
             //noinspection ResultOfMethodCallIgnored
             this.lyricsDir.mkdirs();
+        }
+        this.prefetchDir = new File(this.cacheDir, "prefetch");
+        if (!this.prefetchDir.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            this.prefetchDir.mkdirs();
         }
     }
 
@@ -69,19 +75,76 @@ public final class MusicCacheStore {
         return null;
     }
 
-    public CachedItem downloadToCache(String trackId, String rawUrl, Map<String, String> rawHeaders, String ext) throws IOException {
-        String currentUrl = MusicPlayerLogic.normalizeHttpsUrl(rawUrl);
-        if (currentUrl == null) {
-            throw new IOException("仅允许缓存合法 HTTPS 音频链接");
+    /** 查找临时滚动预下载槽中的下一首本地音频（不计入用户永久缓存列表） */
+    public File findPrefetchedFile(String trackId) {
+        String key = MusicPlayerLogic.sanitizeCacheKey(trackId);
+        File[] files = prefetchDir.listFiles();
+        if (files == null) return null;
+        String prefix = key + ".";
+        for (File f : files) {
+            if (f.isFile() && f.getName().startsWith(prefix) && !f.getName().endsWith(".part") && f.length() > 0) {
+                return f;
+            }
         }
+        return null;
+    }
+
+    /** 清理临时滚动预下载目录（单槽位滚存，零额外空间累积） */
+    public void clearPrefetchDir() {
+        File[] files = prefetchDir.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if (f.isFile()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
+            }
+        }
+    }
+
+    /** 当关闭永久自动缓存时，将下一首临时预下载至单槽位本地文件，确保曲终 0ms 零网络依赖无缝接力 */
+    public File downloadToRollingPrefetch(
+            String trackId,
+            String rawUrl,
+            Map<String, String> rawHeaders,
+            String ext
+    ) throws IOException {
+        File existing = findPrefetchedFile(trackId);
+        if (existing != null) return existing;
+        clearPrefetchDir();
+        String key = MusicPlayerLogic.sanitizeCacheKey(trackId);
+        String safeExt = MusicPlayerLogic.sanitizeExt(ext);
+        File target = new File(prefetchDir, key + "." + safeExt);
+        File part = new File(prefetchDir, key + "." + safeExt + ".part");
+        downloadStreamAtomically(rawUrl, rawHeaders, target, part);
+        return target;
+    }
+
+    public CachedItem downloadToCache(String trackId, String rawUrl, Map<String, String> rawHeaders, String ext) throws IOException {
         String key = MusicPlayerLogic.sanitizeCacheKey(trackId);
         String safeExt = MusicPlayerLogic.sanitizeExt(ext);
         File target = new File(cacheDir, key + "." + safeExt);
         File part = new File(cacheDir, key + "." + safeExt + ".part");
-        Map<String, String> headers = MusicPlayerLogic.sanitizeHeaders(rawHeaders);
 
         // 先清除同曲目旧格式缓存
         remove(trackId);
+
+        long total = downloadStreamAtomically(rawUrl, rawHeaders, target, part);
+        enforceLruLimit(DEFAULT_MAX_CACHE_BYTES, key);
+        return new CachedItem(key, target.getAbsolutePath(), total);
+    }
+
+    private long downloadStreamAtomically(
+            String rawUrl,
+            Map<String, String> rawHeaders,
+            File target,
+            File part
+    ) throws IOException {
+        String currentUrl = MusicPlayerLogic.normalizeHttpsUrl(rawUrl);
+        if (currentUrl == null) {
+            throw new IOException("仅允许缓存合法 HTTPS 音频链接");
+        }
+        Map<String, String> headers = MusicPlayerLogic.sanitizeHeaders(rawHeaders);
 
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
             HttpURLConnection conn = null;
@@ -113,6 +176,16 @@ public final class MusicCacheStore {
                 if (code < 200 || code >= 300) {
                     throw new IOException("音频下载失败（HTTP " + code + "）");
                 }
+                String contentType = conn.getContentType();
+                if (contentType != null) {
+                    String ctLower = contentType.toLowerCase(java.util.Locale.ROOT);
+                    if (ctLower.startsWith("text/")
+                            || ctLower.contains("html")
+                            || ctLower.contains("json")
+                            || ctLower.contains("xml")) {
+                        throw new IOException("响应内容非音频流（" + contentType + "）");
+                    }
+                }
                 long total = 0;
                 try (InputStream is = conn.getInputStream(); FileOutputStream fos = new FileOutputStream(part)) {
                     byte[] buf = new byte[16384];
@@ -126,10 +199,10 @@ public final class MusicCacheStore {
                     }
                     fos.flush();
                 }
-                if (total <= 0) {
+                if (total < 4096) {
                     //noinspection ResultOfMethodCallIgnored
                     part.delete();
-                    throw new IOException("下载的音频内容为空");
+                    throw new IOException("下载的音频内容过小或无效");
                 }
                 if (target.exists()) {
                     //noinspection ResultOfMethodCallIgnored
@@ -140,8 +213,7 @@ public final class MusicCacheStore {
                     part.delete();
                     throw new IOException("缓存文件原子提交失败");
                 }
-                enforceLruLimit(DEFAULT_MAX_CACHE_BYTES, key);
-                return new CachedItem(key, target.getAbsolutePath(), total);
+                return total;
             } catch (IOException e) {
                 if (part.exists()) {
                     //noinspection ResultOfMethodCallIgnored
@@ -234,7 +306,7 @@ public final class MusicCacheStore {
     }
 
     /** 超过容量上限时按最久未播放顺序自动清理旧缓存音频与配套歌词 */
-    public int enforceLruLimit(long maxBytes, String protectedTrackKey) {
+    public synchronized int enforceLruLimit(long maxBytes, String protectedTrackKey) {
         File[] files = cacheDir.listFiles();
         if (files == null || files.length == 0) return 0;
         List<MusicPlayerLogic.CacheEntryMeta> metas = new ArrayList<>();
@@ -272,5 +344,6 @@ public final class MusicCacheStore {
                 }
             }
         }
+        clearPrefetchDir();
     }
 }

@@ -829,4 +829,63 @@ describe('music extension core', () => {
     expect(musicStore.getState().recentTracks[0]?.id).toBe('bg:wy:2');
     fetchSpy.mockRestore();
   });
+
+  it('起播前严格等待原生队列与洛雪脚本同步落盘完成，消除冷启动竞态', async () => {
+    const events: string[] = [];
+    const prevCap = (globalThis as any).Capacitor;
+    const prevWindow = (globalThis as any).window;
+    const mockPlugin = {
+      syncPlaybackQueue: vi.fn(async () => {
+        await new Promise((r) => setTimeout(r, 15));
+        events.push('syncQueueDone');
+        return { ok: true, count: 2 };
+      }),
+      syncLxScript: vi.fn(async () => {
+        await new Promise((r) => setTimeout(r, 15));
+        events.push('syncLxDone');
+        return { ok: true };
+      }),
+      play: vi.fn(async () => {
+        events.push('playCalled');
+        return { ok: true, fromCache: true };
+      }),
+      setLyrics: vi.fn(async () => ({ ok: true })),
+      readCachedLyric: vi.fn(async () => ({ payload: '' })),
+      addListener: vi.fn(async () => ({ remove: async () => {} })),
+    };
+
+    try {
+      (globalThis as any).window = (globalThis as any).window || {};
+      (globalThis as any).window.Capacitor = {
+        isNativePlatform: () => true,
+        Plugins: { MusicPlayer: mockPlugin },
+      };
+
+      const t1 = { id: 'race:wy:1', rawId: '1', sourceId: 'race', platform: 'wy' as const, title: '曲一', artist: '甲' };
+      const t2 = { id: 'race:wy:2', rawId: '2', sourceId: 'race', platform: 'wy' as const, title: '曲二', artist: '乙' };
+      addOrUpdateSource({
+        id: 'race',
+        kind: 'lx_script',
+        name: '竞态验证源',
+        enabled: true,
+        addedAt: 1,
+        scriptCode: '/* mock lx */',
+      });
+      musicStore.setState({ cachedMap: { [t1.id]: 10240 } });
+
+      await playTrack(t1, [t1, t2]);
+      const playIdx = events.indexOf('playCalled');
+      expect(playIdx).toBeGreaterThan(-1);
+      expect(events.indexOf('syncQueueDone')).toBeGreaterThan(-1);
+      expect(events.indexOf('syncQueueDone')).toBeLessThan(playIdx);
+      expect(events.indexOf('syncLxDone')).toBeGreaterThan(-1);
+      expect(events.indexOf('syncLxDone')).toBeLessThan(playIdx);
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as any).window;
+      } else {
+        (globalThis as any).window.Capacitor = prevCap;
+      }
+    }
+  });
 });

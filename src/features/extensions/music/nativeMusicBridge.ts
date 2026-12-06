@@ -34,6 +34,7 @@ export interface MusicStateEvent {
   durationMs: number;
   sleepTimerEndAt: number;
   error?: string;
+  engineDiagnostic?: string;
 }
 
 export interface MusicActionEvent {

@@ -369,4 +369,93 @@ public final class MusicPlayerLogic {
         }
         return evict;
     }
+
+    /** 归一化曲目名/歌手名（去括号版本后缀、标点与空白），供原生后台跨平台换源严格匹配 */
+    public static String normalizeTrackText(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().toLowerCase(Locale.ROOT);
+        s = s.replaceAll("[（(][^）)]*[）)]", " ");
+        s = s.replaceAll("[\\[【][^\\]】]*[\\]】]", " ");
+        s = s.replaceAll("[\\p{Punct}\\s·•—–-]+", "");
+        return s;
+    }
+
+    private static List<String> splitArtistTokens(String raw) {
+        java.util.ArrayList<String> out = new java.util.ArrayList<>();
+        if (raw == null || raw.trim().isEmpty()) return out;
+        String[] parts = raw.split("[/,&、，]|(?i)feat\\.?|(?i)ft\\.?");
+        for (String p : parts) {
+            String n = normalizeTrackText(p);
+            if (!n.isEmpty()) out.add(n);
+        }
+        return out;
+    }
+
+    /** 跨平台换源候选曲目摘要 */
+    public static final class CrossPlatformCandidate {
+        public final String title;
+        public final String artist;
+
+        public CrossPlatformCandidate(String title, String artist) {
+            this.title = title != null ? title : "";
+            this.artist = artist != null ? artist : "";
+        }
+    }
+
+    /** 严格挑选跨平台换源最佳候选下标（已知歌手时必须同时命中歌手，拒收同名翻唱）；无合格项返回 -1 */
+    public static int pickBestCrossPlatformIndex(
+            String targetTitle,
+            String targetArtist,
+            List<CrossPlatformCandidate> candidates
+    ) {
+        String normTargetTitle = normalizeTrackText(targetTitle);
+        if (normTargetTitle.isEmpty() || candidates == null || candidates.isEmpty()) return -1;
+        List<String> targetArtists = splitArtistTokens(targetArtist);
+        boolean hasKnownArtist = false;
+        for (String ta : targetArtists) {
+            if (!"未知艺人".equals(ta) && !"unknown".equals(ta)) {
+                hasKnownArtist = true;
+                break;
+            }
+        }
+
+        int bestIdx = -1;
+        int bestScore = 0;
+        for (int i = 0; i < candidates.size(); i++) {
+            CrossPlatformCandidate cand = candidates.get(i);
+            if (cand == null) continue;
+            String normCandTitle = normalizeTrackText(cand.title);
+            if (normCandTitle.isEmpty()) continue;
+
+            boolean exactTitle = normCandTitle.equals(normTargetTitle);
+            boolean partialTitle = !exactTitle
+                    && normTargetTitle.length() >= 2
+                    && normCandTitle.length() >= 2
+                    && (normCandTitle.contains(normTargetTitle) || normTargetTitle.contains(normCandTitle));
+            int score = 0;
+            if (exactTitle) score += 60;
+            else if (partialTitle) score += 30;
+            else continue;
+
+            List<String> candArtists = splitArtistTokens(cand.artist);
+            boolean artistMatched = false;
+            for (String ca : candArtists) {
+                for (String ta : targetArtists) {
+                    if (ca.equals(ta) || (ca.length() >= 2 && ta.length() >= 2 && (ca.contains(ta) || ta.contains(ca)))) {
+                        artistMatched = true;
+                        break;
+                    }
+                }
+                if (artistMatched) break;
+            }
+            if (artistMatched) score += 40;
+
+            boolean qualified = hasKnownArtist ? (artistMatched && score >= 70) : (exactTitle && score >= 60);
+            if (qualified && score > bestScore) {
+                bestScore = score;
+                bestIdx = i;
+            }
+        }
+        return bestIdx;
+    }
 }

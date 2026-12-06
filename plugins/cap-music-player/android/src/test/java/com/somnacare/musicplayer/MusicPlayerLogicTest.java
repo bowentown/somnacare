@@ -170,5 +170,17 @@ public class MusicPlayerLogicTest {
         );
         java.util.List<String> evicted = MusicPlayerLogic.selectLruEvictionKeys(metas, 500L, "playing_protected");
         assertEquals(java.util.Arrays.asList("oldest", "mid"), evicted);
+
+        // 原生跨平台换源严格拒收翻唱，精准命中同歌手括号变体
+        java.util.List<MusicPlayerLogic.CrossPlatformCandidate> cands = java.util.Arrays.asList(
+                new MusicPlayerLogic.CrossPlatformCandidate("晴天", "翻唱路人"),
+                new MusicPlayerLogic.CrossPlatformCandidate("晴天 (Live 版)", "周杰伦")
+        );
+        assertEquals(1, MusicPlayerLogic.pickBestCrossPlatformIndex("晴天", "周杰伦", cands));
+        assertEquals(-1, MusicPlayerLogic.pickBestCrossPlatformIndex(
+                "晴天",
+                "周杰伦",
+                java.util.Collections.singletonList(new MusicPlayerLogic.CrossPlatformCandidate("晴天", "无关歌手"))
+        ));
     }
 }

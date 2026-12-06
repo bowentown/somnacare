@@ -93,24 +93,11 @@ export function patchHostManifest(manifest: string): string {
     attrs = `${attrs}\n        android:usesCleartextTraffic="false"`;
   }
 
-  let next = manifest.replace(appTagRe, `<application${attrs}>`);
-
-  // 兼容 minSdk=24 宿主合并 androidx.javascriptengine（API 26+，代码侧严格按 SDK_INT>=26 保护）
-  if (!next.includes('xmlns:tools=')) {
-    next = next.replace(/<manifest\b([^>]*)>/, '<manifest$1 xmlns:tools="http://schemas.android.com/tools">');
-  }
-  if (!next.includes('tools:overrideLibrary="androidx.javascriptengine"')) {
-    next = next.replace(
-      /<application\b/,
-      '<uses-sdk tools:overrideLibrary="androidx.javascriptengine" />\n    <application',
-    );
-  }
-
+  const next = manifest.replace(appTagRe, `<application${attrs}>`);
   if (
     !next.includes('android:allowBackup="false"')
     || !next.includes('android:dataExtractionRules="@xml/data_extraction_rules"')
     || !next.includes('android:usesCleartextTraffic="false"')
-    || !next.includes('tools:overrideLibrary="androidx.javascriptengine"')
   ) {
     throw new Error('AndroidManifest.xml 安全属性加固断言失败');
   }

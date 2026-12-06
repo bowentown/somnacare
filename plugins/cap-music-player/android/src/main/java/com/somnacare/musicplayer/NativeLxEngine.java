@@ -1,15 +1,15 @@
 package com.somnacare.musicplayer;
 
-import android.content.Context;
-import android.os.Build;
-
-import androidx.javascriptengine.JavaScriptConsoleCallback;
-import androidx.javascriptengine.JavaScriptIsolate;
-import androidx.javascriptengine.JavaScriptSandbox;
+import com.whl.quickjs.android.QuickJSLoader;
+import com.whl.quickjs.wrapper.JSCallFunction;
+import com.whl.quickjs.wrapper.JSObject;
+import com.whl.quickjs.wrapper.QuickJSContext;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -21,23 +21,27 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * 原生独立进程 V8 洛雪音源沙箱引擎（基于 AndroidX JavaScriptEngine）：
- * - 运行在独立 V8 Isolate 进程，彻底脱离 Activity / WebView 生命周期与后台冻结；
- * - 完整实现洛雪 globalThis.lx（EVENT_NAMES / on / send / request / utils.buffer / crypto），
- *   内置纯 JS UTF-8 与 Base64 编解码，不依赖任何浏览器 DOM/Web API；
- * - 所有 lx.request 经受控 MusicHttpClient（仅 HTTPS + SSRF 拦截 + 4MB 上限）在原生线程池执行；
- * - 不支持 JavaScriptSandbox 的老旧机型静默返回 null，由调用方优雅回退预载槽/WebView。
+ * 进程内原生 QuickJS 洛雪音源沙箱引擎：
+ * - 直接运行在 MusicPlaybackService 前台服务自身进程内（100% 脱离 WebView / 外部隔离进程），
+ *   彻底免疫国产 ROM（ColorOS / OriginOS / HyperOS）熄屏冻结外部 WebView 沙箱进程，兼容全部 Android 7–16 机型；
+ * - 完整支持 ES2023 async/await + Promise 自动微任务排空，完整实现洛雪 globalThis.lx（EVENT_NAMES / on / send /
+ *   request / utils.buffer / utils.crypto.{randomBytes, md5}）与纯 JS UTF-8 / Base64 / URLSearchParams / setTimeout 垫片；
+ * - 所有 lx.request 经受控 MusicHttpClient（仅 HTTPS + SSRF 拦截 + 4MB 上限）并发执行，零 Binder IPC 延迟。
  */
 public final class NativeLxEngine {
-    private static final String MSG_PREFIX = "__SOMNA_LX_MSG__:";
     private static final int BOOT_TIMEOUT_MS = 9000;
+    private static final int QJS_MAX_STACK_BYTES = 512 * 1024;
+    private static final int QJS_MEMORY_LIMIT_BYTES = 32 * 1024 * 1024;
+    private static volatile boolean sLibLoaded = false;
 
     public static final class ResolvedStream {
         public final String url;
@@ -55,7 +59,6 @@ public final class NativeLxEngine {
 
     private static final String BOOTSTRAP_JS =
             "(function(){\n"
-            + "  var PREFIX = '__SOMNA_LX_MSG__:';\n"
             + "  var EVENT_NAMES = { request: 'request', inited: 'inited', updateAlert: 'updateAlert' };\n"
             + "  var handlers = {};\n"
             + "  var pendingHttp = {};\n"
@@ -63,7 +66,9 @@ public final class NativeLxEngine {
             + "  var timers = {};\n"
             + "  var timerSeq = 0;\n"
             + "  var B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';\n"
-            + "  function emit(obj) { console.log(PREFIX + JSON.stringify(obj)); }\n"
+            + "  if (typeof globalThis.self === 'undefined') globalThis.self = globalThis;\n"
+            + "  if (typeof globalThis.window === 'undefined') globalThis.window = globalThis;\n"
+            + "  function emit(obj) { globalThis.__somnaEmit(JSON.stringify(obj)); }\n"
             + "  function utf8Encode(str) {\n"
             + "    var s = String(str == null ? '' : str);\n"
             + "    var out = [];\n"
@@ -147,6 +152,17 @@ public final class NativeLxEngine {
             + "    if (enc === 'hex') return toHex(bytes);\n"
             + "    return utf8Decode(bytes);\n"
             + "  }\n"
+            + "  function encodeForm(obj) {\n"
+            + "    if (typeof obj === 'string') return obj;\n"
+            + "    if (!obj || typeof obj !== 'object') return '';\n"
+            + "    var parts = [];\n"
+            + "    for (var k in obj) {\n"
+            + "      if (Object.prototype.hasOwnProperty.call(obj, k) && obj[k] != null) {\n"
+            + "        parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(String(obj[k])));\n"
+            + "      }\n"
+            + "    }\n"
+            + "    return parts.join('&');\n"
+            + "  }\n"
             + "  if (typeof globalThis.btoa !== 'function') {\n"
             + "    globalThis.btoa = function(s) {\n"
             + "      var a = new Uint8Array(s.length);\n"
@@ -168,6 +184,51 @@ public final class NativeLxEngine {
             + "  if (typeof globalThis.TextDecoder !== 'function') {\n"
             + "    globalThis.TextDecoder = function(){};\n"
             + "    globalThis.TextDecoder.prototype.decode = utf8Decode;\n"
+            + "  }\n"
+            + "  if (typeof globalThis.URLSearchParams !== 'function') {\n"
+            + "    globalThis.URLSearchParams = function(init) {\n"
+            + "      this._entries = [];\n"
+            + "      if (typeof init === 'string') {\n"
+            + "        var raw = init.charAt(0) === '?' ? init.slice(1) : init;\n"
+            + "        if (raw) {\n"
+            + "          var segs = raw.split('&');\n"
+            + "          for (var i = 0; i < segs.length; i++) {\n"
+            + "            var idx = segs[i].indexOf('=');\n"
+            + "            var k = idx >= 0 ? segs[i].slice(0, idx) : segs[i];\n"
+            + "            var v = idx >= 0 ? segs[i].slice(idx + 1) : '';\n"
+            + "            this._entries.push([decodeURIComponent(k.replace(/\\+/g, ' ')), decodeURIComponent(v.replace(/\\+/g, ' '))]);\n"
+            + "          }\n"
+            + "        }\n"
+            + "      } else if (init && typeof init === 'object') {\n"
+            + "        for (var key in init) {\n"
+            + "          if (Object.prototype.hasOwnProperty.call(init, key)) this._entries.push([String(key), String(init[key])]);\n"
+            + "        }\n"
+            + "      }\n"
+            + "    };\n"
+            + "    globalThis.URLSearchParams.prototype.append = function(k, v) { this._entries.push([String(k), String(v)]); };\n"
+            + "    globalThis.URLSearchParams.prototype.set = function(k, v) {\n"
+            + "      var ks = String(k), vs = String(v), replaced = false;\n"
+            + "      var next = [];\n"
+            + "      for (var i = 0; i < this._entries.length; i++) {\n"
+            + "        if (this._entries[i][0] === ks) {\n"
+            + "          if (!replaced) { next.push([ks, vs]); replaced = true; }\n"
+            + "        } else { next.push(this._entries[i]); }\n"
+            + "      }\n"
+            + "      if (!replaced) next.push([ks, vs]);\n"
+            + "      this._entries = next;\n"
+            + "    };\n"
+            + "    globalThis.URLSearchParams.prototype.get = function(k) {\n"
+            + "      var ks = String(k);\n"
+            + "      for (var i = 0; i < this._entries.length; i++) { if (this._entries[i][0] === ks) return this._entries[i][1]; }\n"
+            + "      return null;\n"
+            + "    };\n"
+            + "    globalThis.URLSearchParams.prototype.toString = function() {\n"
+            + "      var out = [];\n"
+            + "      for (var i = 0; i < this._entries.length; i++) {\n"
+            + "        out.push(encodeURIComponent(this._entries[i][0]) + '=' + encodeURIComponent(this._entries[i][1]));\n"
+            + "      }\n"
+            + "      return out.join('&');\n"
+            + "    };\n"
             + "  }\n"
             + "  if (typeof globalThis.setTimeout !== 'function') {\n"
             + "    globalThis.setTimeout = function(fn, ms) {\n"
@@ -200,13 +261,32 @@ public final class NativeLxEngine {
             + "      var cb = typeof options === 'function' ? options : callback;\n"
             + "      var id = ++httpSeq;\n"
             + "      pendingHttp[id] = cb;\n"
+            + "      var hdrs = {};\n"
+            + "      if (opts.headers && typeof opts.headers === 'object') {\n"
+            + "        for (var hk in opts.headers) {\n"
+            + "          if (Object.prototype.hasOwnProperty.call(opts.headers, hk) && opts.headers[hk] != null) {\n"
+            + "            hdrs[hk] = String(opts.headers[hk]);\n"
+            + "          }\n"
+            + "        }\n"
+            + "      }\n"
+            + "      var rawBody = '';\n"
+            + "      if (opts.body != null) {\n"
+            + "        rawBody = typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body);\n"
+            + "      } else if (opts.data != null) {\n"
+            + "        rawBody = typeof opts.data === 'string' ? opts.data : JSON.stringify(opts.data);\n"
+            + "      } else if (opts.form != null) {\n"
+            + "        rawBody = encodeForm(opts.form);\n"
+            + "        if (!hdrs['Content-Type'] && !hdrs['content-type']) {\n"
+            + "          hdrs['Content-Type'] = 'application/x-www-form-urlencoded';\n"
+            + "        }\n"
+            + "      }\n"
             + "      emit({\n"
             + "        kind: 'http_req', id: id,\n"
             + "        payload: {\n"
             + "          url: String(url || ''),\n"
             + "          method: String(opts.method || 'GET').toUpperCase(),\n"
-            + "          headers: opts.headers || {},\n"
-            + "          body: opts.body != null ? (typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body)) : '',\n"
+            + "          headers: hdrs,\n"
+            + "          body: rawBody,\n"
             + "          timeoutMs: Number(opts.timeout) || 12000\n"
             + "        }\n"
             + "      });\n"
@@ -215,6 +295,7 @@ public final class NativeLxEngine {
             + "    utils: {\n"
             + "      buffer: { from: bufFrom, bufToString: bufToString },\n"
             + "      crypto: {\n"
+            + "        md5: function(str) { return String(globalThis.__somnaMd5(String(str == null ? '' : str))); },\n"
             + "        randomBytes: function(size) {\n"
             + "          var a = new Uint8Array(size);\n"
             + "          for (var i = 0; i < size; i++) a[i] = Math.floor(Math.random() * 256);\n"
@@ -244,38 +325,65 @@ public final class NativeLxEngine {
             + "  'ok';\n"
             + "})();";
 
-    private final Context appContext;
+    private final ExecutorService jsThread = Executors.newSingleThreadExecutor();
     private final ExecutorService httpPool = Executors.newFixedThreadPool(4);
-    private final ExecutorService msgPool = Executors.newSingleThreadExecutor();
     private final ScheduledExecutorService timerPool = Executors.newSingleThreadScheduledExecutor();
     private final Object bootLock = new Object();
     private final AtomicInteger callSeq = new AtomicInteger(0);
+    private final AtomicLong ctxGen = new AtomicLong(0L);
     private final ConcurrentHashMap<Integer, CompletableFuture<JSONObject>> pendingCalls = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Integer, ScheduledFuture<?>> pendingTimers = new ConcurrentHashMap<>();
 
-    private JavaScriptSandbox sandbox;
-    private JavaScriptIsolate isolate;
-    private String activeScriptHash = "";
+    // 严格仅在 jsThread 单线程访问，满足 QuickJSContext.checkSameThread()
+    private QuickJSContext qjsCtx;
+    private volatile String activeScriptHash = "";
     private volatile Map<String, List<String>> declaredQualities = Collections.emptyMap();
     private volatile CompletableFuture<Boolean> initedFuture;
     private volatile boolean closed = false;
+    private volatile String lastDiagnostic = "quickjs:idle";
 
-    public NativeLxEngine(Context context) {
-        this.appContext = context.getApplicationContext();
-    }
+    public NativeLxEngine() {}
 
-    public boolean isSupported() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false;
+    private static synchronized boolean ensureNativeLibraryLoaded() {
+        if (sLibLoaded) return true;
         try {
-            return JavaScriptSandbox.isSupported();
+            QuickJSLoader.init();
+            sLibLoaded = true;
+            return true;
         } catch (Throwable ignored) {
             return false;
         }
     }
 
+    public boolean isSupported() {
+        return !closed && ensureNativeLibraryLoaded();
+    }
+
+    public String getLastDiagnostic() {
+        return lastDiagnostic;
+    }
+
+    public List<String> getDeclaredPlatforms() {
+        Map<String, List<String>> map = declaredQualities;
+        if (map == null || map.isEmpty()) return Collections.emptyList();
+        return new ArrayList<>(map.keySet());
+    }
+
+    /** 提前异步预热进程内 QuickJS 沙箱，消灭后台切歌时的冷启动等待 */
+    public void prewarmAsync(String scriptCode) {
+        if (closed || scriptCode == null || scriptCode.trim().isEmpty()) return;
+        httpPool.execute(() -> {
+            try {
+                ensureBooted(scriptCode);
+            } catch (Throwable ignored) {
+                /* 预热失败留给真实切歌时再报诊断 */
+            }
+        });
+    }
+
     /**
-     * 在原生独立 V8 进程里执行洛雪脚本，按音质优先级回退解析单曲 HTTPS 直链。
-     * 若当前设备不支持 JavaScriptSandbox 或解析失败，返回 null（不抛未捕获异常）。
+     * 在进程内 QuickJS 沙箱直接执行洛雪脚本，按音质优先级回退解析单曲 HTTPS 直链。
+     * 永不抛未捕获异常；失败时返回 null 并记录 lastDiagnostic。
      */
     public ResolvedStream resolveMusicUrl(
             String scriptCode,
@@ -285,12 +393,12 @@ public final class NativeLxEngine {
             int timeoutMs
     ) {
         if (closed || scriptCode == null || scriptCode.trim().isEmpty()) return null;
-        if (!isSupported()) return null;
         if (!ensureBooted(scriptCode)) return null;
 
         String plat = platform != null ? platform.trim().toLowerCase(Locale.ROOT) : "";
         List<String> supported = declaredQualities.get(plat);
         if (!declaredQualities.isEmpty() && (supported == null || supported.isEmpty())) {
+            lastDiagnostic = "quickjs:unsupported_platform:" + plat;
             return null;
         }
         List<String> order = MusicPlayerLogic.buildQualityFallbackOrder(preferredQuality, supported);
@@ -307,7 +415,11 @@ public final class NativeLxEngine {
                 reqPayload.put("info", info);
 
                 JSONObject msg = invokeRaw(reqPayload, perTryTimeout);
-                if (msg == null || msg.has("error") && !msg.isNull("error")) continue;
+                if (msg == null) continue;
+                if (msg.has("error") && !msg.isNull("error")) {
+                    lastDiagnostic = "quickjs:call_err:" + plat + ":" + q + ":" + msg.optString("error", "");
+                    continue;
+                }
 
                 Object rawResult = msg.opt("result");
                 String urlStr = "";
@@ -324,84 +436,123 @@ public final class NativeLxEngine {
                 }
                 String safeUrl = MusicPlayerLogic.normalizeHttpsUrl(urlStr);
                 if (safeUrl != null) {
+                    lastDiagnostic = "quickjs:ok:" + plat + ":" + q;
                     String ext = inferExtFromUrl(safeUrl, q);
                     return new ResolvedStream(safeUrl, headers, q, ext);
                 }
-            } catch (Exception ignored) {
-                // 自动尝试下一级音质
+            } catch (Exception e) {
+                lastDiagnostic = "quickjs:try_err:" + plat + ":" + q + ":" + (e.getMessage() != null ? e.getMessage() : "err");
             }
         }
         return null;
     }
 
     private boolean ensureBooted(String scriptCode) {
+        if (!ensureNativeLibraryLoaded()) {
+            lastDiagnostic = "quickjs:so_load_failed";
+            return false;
+        }
         String hash = scriptFingerprint(scriptCode);
         synchronized (bootLock) {
             if (closed) return false;
-            if (isolate != null && hash.equals(activeScriptHash)) {
+            if (hash.equals(activeScriptHash) && qjsCtx != null) {
                 return true;
             }
-            resetIsolateLocked();
-            try {
-                if (sandbox == null) {
-                    Future<JavaScriptSandbox> sbFuture = JavaScriptSandbox.createConnectedInstanceAsync(appContext);
-                    JavaScriptSandbox sb = sbFuture.get(6000, TimeUnit.MILLISECONDS);
-                    if (sb == null || !sb.isFeatureSupported(JavaScriptSandbox.JS_FEATURE_CONSOLE_MESSAGING)) {
-                        try { if (sb != null) sb.close(); } catch (Exception ignored) {}
-                        return false;
-                    }
-                    sandbox = sb;
-                }
-                JavaScriptIsolate iso = sandbox.createIsolate();
-                initedFuture = new CompletableFuture<>();
-                declaredQualities = Collections.emptyMap();
-                iso.setConsoleCallback(msgPool, new JavaScriptConsoleCallback() {
-                    @Override
-                    public void onConsoleMessage(JavaScriptConsoleCallback.ConsoleMessage message) {
-                        if (message != null) {
-                            handleConsoleMessage(iso, message.getMessage());
+
+            final CompletableFuture<Boolean> initFut = new CompletableFuture<>();
+            initedFuture = initFut;
+            declaredQualities = Collections.emptyMap();
+            final JSONObject metaJson = parseScriptMeta(scriptCode);
+            final long nextGen = ctxGen.incrementAndGet();
+
+            CompletableFuture<String> evalFut = new CompletableFuture<>();
+            jsThread.execute(() -> {
+                try {
+                    destroyContextOnJsThread();
+                    QuickJSContext ctx = QuickJSContext.create();
+                    ctx.setMaxStackSize(QJS_MAX_STACK_BYTES);
+                    ctx.setMemoryLimit(QJS_MEMORY_LIMIT_BYTES);
+                    ctx.setConsole(new QuickJSContext.Console() {
+                        @Override public void log(String info) {}
+                        @Override public void info(String info) {}
+                        @Override public void warn(String info) {}
+                        @Override public void error(String info) {}
+                    });
+
+                    JSObject global = ctx.getGlobalObject();
+                    global.setProperty("__somnaEmit", new JSCallFunction() {
+                        @Override
+                        public Object call(Object... args) {
+                            if (args != null && args.length > 0 && args[0] != null) {
+                                handleBridgeMessage(nextGen, String.valueOf(args[0]));
+                            }
+                            return null;
                         }
-                    }
-                });
+                    });
+                    global.setProperty("__somnaMd5", new JSCallFunction() {
+                        @Override
+                        public Object call(Object... args) {
+                            String raw = (args != null && args.length > 0 && args[0] != null)
+                                    ? String.valueOf(args[0])
+                                    : "";
+                            return md5Hex(raw);
+                        }
+                    });
 
-                iso.evaluateJavaScriptAsync(BOOTSTRAP_JS).get(5000, TimeUnit.MILLISECONDS);
-                iso.evaluateJavaScriptAsync(scriptCode + "\n;'loaded';").get(6000, TimeUnit.MILLISECONDS);
+                    ctx.evaluate(BOOTSTRAP_JS, "somna_bootstrap.js");
+                    ctx.evaluate("globalThis.lx.currentScriptInfo = " + metaJson.toString() + ";", "somna_meta.js");
+                    qjsCtx = ctx;
+                    ctx.evaluate(scriptCode + "\n;'loaded';", "lx_user_source.js");
+                    evalFut.complete("ok");
+                } catch (Throwable t) {
+                    destroyContextOnJsThread();
+                    evalFut.completeExceptionally(t);
+                }
+            });
 
-                Boolean ok = initedFuture.get(BOOT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            try {
+                evalFut.get(6000, TimeUnit.MILLISECONDS);
+                Boolean ok = initFut.get(BOOT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
                 if (!Boolean.TRUE.equals(ok)) {
-                    try { iso.close(); } catch (Exception ignored) {}
+                    resetContextAsync();
+                    lastDiagnostic = "quickjs:inited_false";
                     return false;
                 }
-                isolate = iso;
                 activeScriptHash = hash;
+                lastDiagnostic = "quickjs:ready:" + declaredQualities.keySet();
                 return true;
             } catch (Throwable t) {
-                resetAllLocked();
+                resetContextAsync();
+                lastDiagnostic = "quickjs:boot_failed:" + (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName());
                 return false;
             }
         }
     }
 
     private JSONObject invokeRaw(JSONObject reqPayload, int timeoutMs) throws Exception {
-        JavaScriptIsolate iso;
-        synchronized (bootLock) {
-            iso = isolate;
-        }
-        if (iso == null) return null;
-
+        final long gen = ctxGen.get();
         int id = callSeq.incrementAndGet();
         CompletableFuture<JSONObject> fut = new CompletableFuture<>();
         pendingCalls.put(id, fut);
         try {
-            String js = "globalThis.__lxInvoke(" + id + "," + jsQuote(reqPayload.toString()) + ");'ok';";
-            iso.evaluateJavaScriptAsync(js);
+            final String js = "globalThis.__lxInvoke(" + id + "," + jsQuote(reqPayload.toString()) + ");'ok';";
+            jsThread.execute(() -> {
+                if (closed || gen != ctxGen.get() || qjsCtx == null) {
+                    CompletableFuture<JSONObject> p = pendingCalls.remove(id);
+                    if (p != null) p.cancel(false);
+                    return;
+                }
+                try {
+                    qjsCtx.evaluate(js, "lx_invoke.js");
+                } catch (Throwable t) {
+                    CompletableFuture<JSONObject> p = pendingCalls.remove(id);
+                    if (p != null) p.completeExceptionally(t);
+                }
+            });
             return fut.get(timeoutMs, TimeUnit.MILLISECONDS);
         } catch (Exception e) {
-            // 若底层 Isolate 崩溃/断连，清空实例供下次自动重启
-            synchronized (bootLock) {
-                if (isolate == iso) {
-                    resetIsolateLocked();
-                }
+            if (!(e instanceof java.util.concurrent.TimeoutException)) {
+                resetContextAsync();
             }
             throw e;
         } finally {
@@ -409,9 +560,8 @@ public final class NativeLxEngine {
         }
     }
 
-    private void handleConsoleMessage(JavaScriptIsolate iso, String raw) {
-        if (raw == null || !raw.startsWith(MSG_PREFIX)) return;
-        String jsonStr = raw.substring(MSG_PREFIX.length());
+    private void handleBridgeMessage(long gen, String jsonStr) {
+        if (jsonStr == null || jsonStr.isEmpty() || gen != ctxGen.get()) return;
         try {
             JSONObject msg = new JSONObject(jsonStr);
             String kind = msg.optString("kind", "");
@@ -435,7 +585,7 @@ public final class NativeLxEngine {
                 final int reqId = msg.optInt("id", -1);
                 final JSONObject payload = msg.optJSONObject("payload");
                 if (reqId <= 0 || payload == null) return;
-                httpPool.execute(() -> dispatchNativeHttp(iso, reqId, payload));
+                httpPool.execute(() -> dispatchNativeHttp(gen, reqId, payload));
                 return;
             }
             if ("timer_set".equals(kind)) {
@@ -444,12 +594,15 @@ public final class NativeLxEngine {
                 if (tid <= 0 || closed) return;
                 ScheduledFuture<?> sf = timerPool.schedule(() -> {
                     pendingTimers.remove(tid);
-                    if (closed) return;
-                    try {
-                        iso.evaluateJavaScriptAsync("globalThis.__lxTimerFire(" + tid + ");'ok';");
-                    } catch (Exception ignored) {
-                        /* isolate 已关闭 */
-                    }
+                    if (closed || gen != ctxGen.get()) return;
+                    jsThread.execute(() -> {
+                        if (closed || gen != ctxGen.get() || qjsCtx == null) return;
+                        try {
+                            qjsCtx.evaluate("globalThis.__lxTimerFire(" + tid + ");'ok';", "lx_timer.js");
+                        } catch (Throwable ignored) {
+                            /* ignore */
+                        }
+                    });
                 }, delayMs, TimeUnit.MILLISECONDS);
                 pendingTimers.put(tid, sf);
                 return;
@@ -460,17 +613,18 @@ public final class NativeLxEngine {
                 if (sf != null) sf.cancel(false);
             }
         } catch (Exception ignored) {
-            /* 忽略脚本非协议日志 */
+            /* 忽略非协议消息 */
         }
     }
 
-    private void dispatchNativeHttp(JavaScriptIsolate iso, int reqId, JSONObject payload) {
+    private void dispatchNativeHttp(long gen, int reqId, JSONObject payload) {
         String url = payload.optString("url", "");
         String method = payload.optString("method", "GET");
         String body = payload.optString("body", "");
         int timeoutMs = payload.optInt("timeoutMs", 12000);
         Map<String, String> headers = jsonToStringMap(payload.optJSONObject("headers"));
 
+        final String callbackJs;
         try {
             MusicHttpClient.HttpResult res = MusicHttpClient.execute(
                     url,
@@ -483,22 +637,94 @@ public final class NativeLxEngine {
             for (Map.Entry<String, String> e : res.headers.entrySet()) {
                 respHeaders.put(e.getKey(), e.getValue());
             }
-            String callbackJs = "globalThis.__lxHttpRes("
+            callbackJs = "globalThis.__lxHttpRes("
                     + reqId + ","
                     + res.statusCode + ","
                     + respHeaders.toString() + ","
                     + jsQuote(res.body) + ",null);'ok';";
-            iso.evaluateJavaScriptAsync(callbackJs);
         } catch (Exception e) {
             String errMsg = e.getMessage() != null ? e.getMessage() : "HTTP 请求失败";
-            try {
-                String callbackJs = "globalThis.__lxHttpRes("
-                        + reqId + ",0,{},''," + jsQuote(errMsg) + ");'ok';";
-                iso.evaluateJavaScriptAsync(callbackJs);
-            } catch (Exception ignored) {
-                /* isolate 已关闭 */
-            }
+            callbackJs = "globalThis.__lxHttpRes("
+                    + reqId + ",0,{},''," + jsQuote(errMsg) + ");'ok';";
         }
+
+        if (closed || gen != ctxGen.get()) return;
+        jsThread.execute(() -> {
+            if (closed || gen != ctxGen.get() || qjsCtx == null) return;
+            try {
+                qjsCtx.evaluate(callbackJs, "lx_http_res.js");
+            } catch (Throwable ignored) {
+                /* 忽略回调异常 */
+            }
+        });
+    }
+
+    private void destroyContextOnJsThread() {
+        activeScriptHash = "";
+        declaredQualities = Collections.emptyMap();
+        if (qjsCtx != null) {
+            try {
+                qjsCtx.destroy();
+            } catch (Throwable ignored) {
+                /* ignore */
+            }
+            qjsCtx = null;
+        }
+        for (CompletableFuture<JSONObject> f : pendingCalls.values()) {
+            f.cancel(false);
+        }
+        pendingCalls.clear();
+        for (ScheduledFuture<?> sf : pendingTimers.values()) {
+            sf.cancel(false);
+        }
+        pendingTimers.clear();
+    }
+
+    private void resetContextAsync() {
+        ctxGen.incrementAndGet();
+        activeScriptHash = "";
+        if (!jsThread.isShutdown()) {
+            jsThread.execute(this::destroyContextOnJsThread);
+        }
+    }
+
+    public void close() {
+        closed = true;
+        ctxGen.incrementAndGet();
+        try {
+            if (!jsThread.isShutdown()) {
+                jsThread.submit(this::destroyContextOnJsThread).get(1500, TimeUnit.MILLISECONDS);
+            }
+        } catch (Exception ignored) {
+            /* ignore */
+        }
+        jsThread.shutdownNow();
+        httpPool.shutdownNow();
+        timerPool.shutdownNow();
+    }
+
+    private static JSONObject parseScriptMeta(String code) {
+        JSONObject meta = new JSONObject();
+        try {
+            meta.put("name", extractMetaTag(code, "name", "自定义洛雪音源"));
+            meta.put("description", extractMetaTag(code, "description", ""));
+            meta.put("version", extractMetaTag(code, "version", "1.0.0"));
+            meta.put("author", extractMetaTag(code, "author", ""));
+        } catch (Exception ignored) {
+            /* ignore */
+        }
+        return meta;
+    }
+
+    private static String extractMetaTag(String code, String tag, String fallback) {
+        if (code == null || code.isEmpty()) return fallback;
+        String head = code.length() > 2048 ? code.substring(0, 2048) : code;
+        Matcher m = Pattern.compile("@" + tag + "\\s+([^\\r\\n*]+)", Pattern.CASE_INSENSITIVE).matcher(head);
+        if (m.find()) {
+            String v = m.group(1).trim();
+            if (!v.isEmpty()) return v;
+        }
+        return fallback;
     }
 
     private static Map<String, List<String>> parseDeclaredQualities(JSONObject sourcesObj) {
@@ -562,6 +788,22 @@ public final class NativeLxEngine {
                 .replace("\u2029", "\\u2029");
     }
 
+    private static String md5Hex(String input) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("MD5");
+            byte[] digest = md.digest((input != null ? input : "").getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(32);
+            for (byte b : digest) {
+                int v = b & 0xff;
+                if (v < 16) sb.append('0');
+                sb.append(Integer.toHexString(v));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
     private static String scriptFingerprint(String code) {
         int h = 0x811c9dc5;
         for (int i = 0; i < code.length(); i++) {
@@ -569,40 +811,5 @@ public final class NativeLxEngine {
             h *= 0x01000193;
         }
         return code.length() + ":" + Integer.toHexString(h);
-    }
-
-    private void resetIsolateLocked() {
-        activeScriptHash = "";
-        declaredQualities = Collections.emptyMap();
-        if (isolate != null) {
-            try { isolate.close(); } catch (Exception ignored) {}
-            isolate = null;
-        }
-        for (CompletableFuture<JSONObject> f : pendingCalls.values()) {
-            f.cancel(false);
-        }
-        pendingCalls.clear();
-        for (ScheduledFuture<?> sf : pendingTimers.values()) {
-            sf.cancel(false);
-        }
-        pendingTimers.clear();
-    }
-
-    private void resetAllLocked() {
-        resetIsolateLocked();
-        if (sandbox != null) {
-            try { sandbox.close(); } catch (Exception ignored) {}
-            sandbox = null;
-        }
-    }
-
-    public void close() {
-        closed = true;
-        synchronized (bootLock) {
-            resetAllLocked();
-        }
-        httpPool.shutdownNow();
-        msgPool.shutdownNow();
-        timerPool.shutdownNow();
     }
 }
