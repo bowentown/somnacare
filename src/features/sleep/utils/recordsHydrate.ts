@@ -18,8 +18,12 @@ export interface RecordsHydrateResult {
   records: SleepRecord[];
   /** 迁移/重打分改变了数据 → 调用方需撤销首次写回跳过标记 */
   needsPersist: boolean;
-  /** 日期口径尚未落标 → 仅当数据落盘成功（或无需改盘）后再由 store 写标记 */
+  /** 日期口径尚未落标 → 仅当数据落盘成功（或无需改盘）后再由 store 迁影子档案并写标记 */
   needsDateMigrationMark?: boolean;
+  /** 评分口径尚未落标 → 仅当数据落盘成功（或无需改盘）后再由 store 写 v2 标记（R6） */
+  needsScoreMigrationMark?: boolean;
+  /** 本次迁移所采用的作息类型，供落盘成功后执行幂等影子档案迁移 */
+  migrationChronotype?: 'night' | 'day' | 'irregular';
   /** 第 72 轮跳过标记：数据从磁盘读出且未经迁移 → 首挂载不写回 */
   skipFirstPersist?: boolean;
   /** 磁盘数据不可解析（第 135 轮）：原始串已备份到
@@ -109,15 +113,17 @@ async function loadAndMigrateOnce(): Promise<RecordsHydrateResult> {
     if (c === 'day' || c === 'irregular') chronotype = c;
   } catch { /* ignore */ }
   const dateRes = maybeMigrateRecordDatesWithInfo(loaded, chronotype);
-  // 动态引 scoreMigration：仅补水时加载（懒 chunk），入口不再携带重打分实现
+  // 动态引 scoreMigration：仅补水时加载（懒 chunk），入口不再携带重打分实现；纯计算不提前置标（R6）
   const m = await import('./scoreMigration');
-  const scored = m.rescoreRecordsIfNeeded(dateRes.records, chronotype);
-  // 日期迁移或 v2 重打分任一改动了记录，均须持久化落盘（落盘成功后再由 store 提交日期迁移标记）
+  const scored = m.rescoreRecordsIfNeededWithInfo(dateRes.records, chronotype);
+  // 日期迁移或 v2 重打分任一改动了记录，均须持久化落盘（落盘成功后再由 store 提交日期与评分迁移标记）
   const needsPersist = dateRes.changed || scored.migrated;
   return {
     records: scored.records,
     needsPersist,
     needsDateMigrationMark: dateRes.needsMark,
+    needsScoreMigrationMark: scored.needsMark,
+    migrationChronotype: dateRes.migrationChronotype,
     skipFirstPersist: skip && !needsPersist,
   };
 }

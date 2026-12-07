@@ -1,15 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  countTranslatedLines,
   findActiveLyricIndex,
+  isForeignLyricText,
   mergeBilingualLrc,
   parseLrc,
 } from '../../src/features/extensions/music/lrcParser';
 import { bootLxSandbox, parseLxScriptMeta } from '../../src/features/extensions/music/lxSandboxRunner';
 import {
+  __getShuffleOrderForTest,
   __resetMusicControllerCacheForTest,
   cacheTracksBatchOffline,
   pauseMusic,
   playFavoritePlaylist,
+  playNextInQueue,
+  playNextTrack,
   playPrevTrack,
   playTrack,
   removeTrackOfflineCache,
@@ -18,6 +23,7 @@ import {
   syncPlaybackStateFromNative,
   toggleAutoCacheEnabled,
   togglePlayPause,
+  toggleTranslationDisplay,
 } from '../../src/features/extensions/music/musicController';
 import {
   getCachedTrackBytes,
@@ -56,6 +62,7 @@ import {
   buildQualityFallbackOrder,
   decodeBase64Utf8,
   decodeHtmlEntities,
+  fetchTrackLyricBundle,
   fillUrlTemplate,
   formatKuwoLrclistToLrc,
   md5Hex,
@@ -1326,6 +1333,225 @@ describe('music extension core', () => {
       });
       expect(out).toEqual({ fromPad: 'abc', fromAb: 'hi' });
       sb.dispose();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('真洗牌牌堆：一轮绝不重复、上一首精准回退历史、下一首插队生效并与原生双向同步', async () => {
+    const prevCap = (globalThis as any).Capacitor;
+    const prevWindow = (globalThis as any).window;
+    const syncQueueSpy = vi.fn(async () => ({ ok: true, count: 5 }));
+    const playSpy = vi.fn(async () => ({ ok: true, fromCache: true }));
+    let nativeStatus: any = {
+      status: 'playing',
+      trackId: 'shuf:tx:3',
+      positionMs: 12000,
+      durationMs: 180000,
+      sleepTimerEndAt: 0,
+      shuffleOrder: ['shuf:tx:4', 'shuf:tx:2', 'shuf:tx:3', 'shuf:tx:1', 'shuf:tx:5'],
+    };
+    const mockPlugin = {
+      syncPlaybackQueue: syncQueueSpy,
+      syncLxScript: vi.fn(async () => ({ ok: true })),
+      play: playSpy,
+      pause: vi.fn(async () => ({ ok: true })),
+      getStatus: vi.fn(async () => nativeStatus),
+      listCachedTracks: vi.fn(async () => ({ items: [], totalBytes: 0 })),
+      setLyrics: vi.fn(async () => ({ ok: true })),
+      readCachedLyric: vi.fn(async () => ({ payload: '' })),
+      addListener: vi.fn(async () => ({ remove: async () => {} })),
+    };
+
+    try {
+      (globalThis as any).window = (globalThis as any).window || {};
+      (globalThis as any).window.Capacitor = {
+        isNativePlatform: () => true,
+        Plugins: { MusicPlayer: mockPlugin },
+      };
+
+      const tracks = [1, 2, 3, 4, 5].map((n) => ({
+        id: `shuf:tx:${n}`,
+        rawId: String(n),
+        sourceId: 'shuf',
+        platform: 'tx' as const,
+        title: `Song ${n}`,
+        artist: 'Artist',
+      }));
+      const cachedMap = Object.fromEntries(tracks.map((t) => [t.id, 1024 * 1024]));
+      musicStore.setState({
+        queue: tracks,
+        favorites: tracks,
+        loopMode: 'shuffle',
+        cachedMap,
+        currentTrack: null,
+        status: 'idle',
+      });
+
+      await playTrack(tracks[0], tracks, { freshShuffleDeck: true });
+      const deck = __getShuffleOrderForTest();
+      expect(deck).toHaveLength(5);
+      expect(deck[0]).toBe('shuf:tx:1');
+      expect(new Set(deck).size).toBe(5);
+      // 同步原生时必须附带完整 shuffleOrder
+      const lastSyncArgs = (syncQueueSpy.mock.calls.at(-1) as any[])?.[0];
+      expect(lastSyncArgs?.shuffleOrder).toEqual(deck);
+
+      // 连切 4 首跑完一整轮：严格按牌堆顺推、绝不重复
+      const playedSeq = [musicStore.getState().currentTrack?.id];
+      for (let i = 0; i < 4; i += 1) {
+        await playNextTrack();
+        playedSeq.push(musicStore.getState().currentTrack?.id);
+      }
+      expect(playedSeq).toEqual(deck);
+      expect(new Set(playedSeq).size).toBe(5);
+
+      // 点上一首应按随机历史精确退回 deck[3]，再退回 deck[2]
+      await playPrevTrack();
+      expect(musicStore.getState().currentTrack?.id).toBe(deck[3]);
+      await playPrevTrack();
+      expect(musicStore.getState().currentTrack?.id).toBe(deck[2]);
+
+      // 随机模式下「下一首播放」插队生效
+      const jumpTarget = tracks.find((t) => t.id === deck[0])!;
+      playNextInQueue(jumpTarget);
+      await playNextTrack();
+      expect(musicStore.getState().currentTrack?.id).toBe(deck[0]);
+
+      // 回前台同步原生后台洗牌历史后，点上一首应准确回退到原生牌堆中的前一首（shuf:tx:2）
+      await syncPlaybackStateFromNative();
+      expect(musicStore.getState().currentTrack?.id).toBe('shuf:tx:3');
+      expect(__getShuffleOrderForTest()).toEqual(nativeStatus.shuffleOrder);
+      await playPrevTrack();
+      expect(musicStore.getState().currentTrack?.id).toBe('shuf:tx:2');
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as any).window;
+      } else {
+        (globalThis as any).window.Capacitor = prevCap;
+      }
+    }
+  });
+
+  it('外语歌自动跨平台匹配网易云官方双语译文（过滤 // 占位行），纯中文歌不误触发，无译文时点击「译」给清晰反馈', async () => {
+    // 1. 纯逻辑验证：英/日/韩识别为外语，纯中文不识别为外语，// 占位行被过滤且 ±0.55s 可对齐
+    expect(isForeignLyricText('[00:01.00]I remember everything about you\n[00:05.00]Cold shoulder at closing time')).toBe(true);
+    expect(isForeignLyricText('[00:01.00]夜に駆ける 君の声が聞こえる')).toBe(true);
+    expect(isForeignLyricText('[00:01.00]故事的小黄花 从出生那年就飘着\n[00:05.00]童年的荡秋千 随记忆一直晃到现在')).toBe(false);
+
+    const mergedWithPlaceholder = mergeBilingualLrc(
+      '[00:10.00]Picture of you\n[00:15.00]Still on my mind',
+      '[00:10.45]//\n[00:15.48]依然萦绕心头',
+    );
+    expect(mergedWithPlaceholder[0].translation).toBeUndefined();
+    expect(mergedWithPlaceholder[1].translation).toBe('依然萦绕心头');
+    expect(countTranslatedLines(mergedWithPlaceholder)).toBe(1);
+
+    // 2. QQ 英文歌官方 trans 为空/占位 → 自动跨平台匹配网易云 tlyric 官方人工译文
+    let neteaseSearchHits = 0;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('fcg_query_lyric_new.fcg') && url.includes('qq_en_1')) {
+        return new Response(
+          JSON.stringify({
+            lyric: '[00:05.00]I remember everything we said\n[00:10.00]Cold shoulder at closing time',
+            trans: '[00:05.00]//\n[00:10.00]//',
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('fcg_query_lyric_new.fcg') && url.includes('qq_zh_1')) {
+        return new Response(
+          JSON.stringify({
+            lyric: '[00:05.00]故事的小黄花 从出生那年就飘着\n[00:10.00]童年的荡秋千 随记忆一直晃到现在',
+            trans: '',
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('music.163.com/api/search/get/web')) {
+        neteaseSearchHits += 1;
+        if (url.includes('Remember')) {
+          return new Response(
+            JSON.stringify({
+              result: {
+                songs: [
+                  {
+                    id: 998877,
+                    name: 'I Remember Everything',
+                    artists: [{ name: 'Zach Bryan' }, { name: 'Kacey Musgraves' }],
+                    album: { name: 'Zach Bryan' },
+                    duration: 227000,
+                  },
+                ],
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ result: { songs: [] } }), { status: 200 });
+      }
+      if (url.includes('music.163.com/api/song/lyric') && url.includes('998877')) {
+        return new Response(
+          JSON.stringify({
+            lrc: {
+              lyric: '[00:05.00]I remember everything we said\n[00:10.00]Cold shoulder at closing time',
+            },
+            tlyric: {
+              lyric: '[00:05.10]我记得我们说过的一切\n[00:10.20]打烊时分你的冷漠以待',
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    try {
+      const enBundle = await fetchTrackLyricBundle(undefined, {
+        id: 'qq:tx:qq_en_1',
+        rawId: 'qq_en_1',
+        sourceId: 'qq',
+        platform: 'tx',
+        title: 'I Remember Everything',
+        artist: 'Zach Bryan / Kacey Musgraves',
+        durationSec: 227,
+      });
+      const enMerged = mergeBilingualLrc(enBundle.main, enBundle.translation);
+      expect(countTranslatedLines(enMerged)).toBe(2);
+      expect(enMerged[0].translation).toBe('我记得我们说过的一切');
+      expect(enMerged[1].translation).toBe('打烊时分你的冷漠以待');
+      expect(neteaseSearchHits).toBe(1);
+
+      // 纯中文歌绝不额外请求网易云跨平台搜索
+      const zhBundle = await fetchTrackLyricBundle(undefined, {
+        id: 'qq:tx:qq_zh_1',
+        rawId: 'qq_zh_1',
+        sourceId: 'qq',
+        platform: 'tx',
+        title: '晴天',
+        artist: '周杰伦',
+      });
+      expect(zhBundle.main).toContain('故事的小黄花');
+      expect(zhBundle.translation).toBeUndefined();
+      expect(neteaseSearchHits).toBe(1);
+
+      // 无官方译文的冷门外语歌：点击「译」触发按需检索，未命中后给出清晰轻提示而非静默无反应
+      musicStore.setState({
+        currentTrack: {
+          id: 'rare:tx:none',
+          rawId: 'none',
+          sourceId: 'rare',
+          platform: 'tx',
+          title: 'Ultra Rare Obscure Song',
+          artist: 'Unknown Indie',
+        },
+        lyrics: [{ timeSec: 5, text: 'Some obscure english lyrics here' }],
+        lyricsLoading: false,
+        showTranslation: true,
+      });
+      await toggleTranslationDisplay();
+      expect(uiStore.getState().toastMessage).toBe('暂未找到该曲官方中文译文');
     } finally {
       fetchSpy.mockRestore();
     }

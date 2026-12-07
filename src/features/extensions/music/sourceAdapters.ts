@@ -8,6 +8,7 @@ import {
   inferExtFromUrl,
   md5Hex,
   normalizeTrackList,
+  pickBestCrossPlatformMatch,
   searchPublicMetadataForPlatform,
 } from './platformSearch';
 import {
@@ -18,7 +19,6 @@ import {
   formatKuwoLrclistToLrc,
   type FetchLyricOptions,
 } from './lyricFetchers';
-import { normalizeTrackText } from './musicFormatters';
 import type { LxPlatformCode, MusicQuality, MusicSourceConfig, MusicTrack } from './types';
 
 export {
@@ -31,6 +31,7 @@ export {
   formatKuwoLrclistToLrc,
   getSupportedQualities,
   md5Hex,
+  pickBestCrossPlatformMatch,
   type FetchLyricOptions,
 };
 
@@ -46,73 +47,12 @@ export interface ResolvedAudioStream {
 
 const CROSS_PLATFORM_PRIORITY: LxPlatformCode[] = ['kw', 'wy', 'tx', 'kg', 'mg'];
 
-function splitArtistTokens(artist: string): string[] {
-  return String(artist || '')
-    .split(/[/,&、，]|feat\.?|ft\.?/i)
-    .map((s) => normalizeTrackText(s))
-    .filter((s) => s.length >= 1);
-}
-
 function isSameOriginUrl(urlA: string, urlB: string): boolean {
   try {
     return new URL(urlA).origin === new URL(urlB).origin;
   } catch {
     return false;
   }
-}
-
-/** 严格评估跨平台候选曲目匹配度，拒收无关翻唱误配 */
-export function pickBestCrossPlatformMatch(
-  target: MusicTrack,
-  candidates: MusicTrack[],
-): MusicTrack | null {
-  const targetTitle = normalizeTrackText(target.title);
-  if (!targetTitle || candidates.length === 0) return null;
-  const targetArtists = splitArtistTokens(target.artist);
-
-  let best: MusicTrack | null = null;
-  let bestScore = 0;
-
-  for (const cand of candidates) {
-    const candTitle = normalizeTrackText(cand.title);
-    if (!candTitle) continue;
-    let score = 0;
-
-    const exactTitle = candTitle === targetTitle;
-    const partialTitle =
-      !exactTitle &&
-      targetTitle.length >= 2 &&
-      candTitle.length >= 2 &&
-      (candTitle.includes(targetTitle) || targetTitle.includes(candTitle));
-
-    if (exactTitle) score += 60;
-    else if (partialTitle) score += 30;
-    else continue;
-
-    const candArtists = splitArtistTokens(cand.artist);
-    const artistMatched =
-      targetArtists.length > 0 &&
-      candArtists.some((ca) =>
-        targetArtists.some((ta) => ca === ta || (ca.length >= 2 && ta.length >= 2 && (ca.includes(ta) || ta.includes(ca)))),
-      );
-    if (artistMatched) score += 40;
-
-    if (target.durationSec && cand.durationSec) {
-      const diff = Math.abs(target.durationSec - cand.durationSec);
-      if (diff <= 12) score += 10;
-      else if (diff > 60) score -= 20;
-    }
-
-    // 已知歌手时必须同时命中歌手，杜绝同名无关翻唱误配；未知艺人仅放行精准歌名且时长无冲突项
-    const hasKnownArtist =
-      targetArtists.length > 0 && targetArtists.some((a) => a !== '未知艺人' && a !== 'unknown');
-    const qualified = hasKnownArtist ? artistMatched && score >= 70 : exactTitle && score >= 60;
-    if (qualified && score > bestScore) {
-      bestScore = score;
-      best = cand;
-    }
-  }
-  return best;
 }
 
 /** 统一曲目搜索入口（支持洛雪脚本 / Subsonic / 自定义 HTTP 接口） */

@@ -323,7 +323,7 @@ export const CoachClinicalCard: React.FC<CoachClinicalCardProps> = React.memo(fu
           type="button"
           onClick={() => setShowAssessment((v) => !v)}
           aria-expanded={showAssessment}
-          aria-label="睡眠医学完整评估"
+          aria-label="睡眠综合评估"
           className={`${theme.cardBg} rounded-[22px] px-3 py-3 border ${
             showAssessment ? theme.accentBorder : theme.cardBorder
           } surface-specular text-left cursor-pointer active:scale-[0.98] transition-transform transition-colors flex items-center justify-between gap-2 hover:bg-white/[0.03]`}
@@ -333,11 +333,8 @@ export const CoachClinicalCard: React.FC<CoachClinicalCardProps> = React.memo(fu
               <Stethoscope className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-[12px] font-semibold text-white truncate">
-                <span aria-hidden="true">睡眠评估</span>
-                <span className="sr-only">睡眠医学完整评估</span>
-              </h3>
-              <p className="text-[10px] text-slate-400 truncate mt-0.5">五维临床洞察</p>
+              <h3 className="text-[12px] font-semibold text-white truncate">睡眠综合评估</h3>
+              <p className="text-[10px] text-slate-400 truncate mt-0.5">五维模型估算 · 非诊断</p>
             </div>
           </div>
           <ChevronDown className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform ${showAssessment ? 'rotate-180' : ''}`} />

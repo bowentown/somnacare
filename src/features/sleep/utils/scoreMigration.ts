@@ -46,19 +46,40 @@ export function rescoreRecords(
     .sort((a, b) => (a.date > b.date ? -1 : a.date < b.date ? 1 : 0));
 }
 
-/** 标记门控版（启动加载路径用）：已迁移则原样返回。 */
-export function rescoreRecordsIfNeeded(
+export function markScoreSchemaDone(): boolean {
+  try {
+    localStorage.setItem(SCORE_SCHEMA_KEY, SCORE_SCHEMA_VERSION);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 纯评分迁移计算（不提前写标记，R6）：返回重算后的记录、是否有分数变化及是否需要写完成标记。
+ * 调用方必须在记录落盘成功后再调用 `markScoreSchemaDone()`，防止写盘失败却已置标导致后续启动永远跳过重算。
+ */
+export function rescoreRecordsIfNeededWithInfo(
   records: SleepRecord[],
   chronotype: 'night' | 'day' | 'irregular' = 'night',
-): { records: SleepRecord[]; migrated: boolean } {
+): { records: SleepRecord[]; migrated: boolean; needsMark: boolean } {
   try {
     if (localStorage.getItem(SCORE_SCHEMA_KEY) === SCORE_SCHEMA_VERSION) {
-      return { records, migrated: false };
+      return { records, migrated: false, needsMark: false };
     }
   } catch { /* 隐私模式：每次都算（幂等，代价可忽略） */ }
   const before = JSON.stringify(records.map((r) => r.sleepScore));
   const rescored = rescoreRecords(records, chronotype);
   const migrated = JSON.stringify(rescored.map((r) => r.sleepScore)) !== before;
-  try { localStorage.setItem(SCORE_SCHEMA_KEY, SCORE_SCHEMA_VERSION); } catch { /* ignore */ }
-  return { records: rescored, migrated };
+  return { records: rescored, migrated, needsMark: true };
+}
+
+/** 标记门控版（兼容直接调用点）：未迁移则重算并写标记。 */
+export function rescoreRecordsIfNeeded(
+  records: SleepRecord[],
+  chronotype: 'night' | 'day' | 'irregular' = 'night',
+): { records: SleepRecord[]; migrated: boolean } {
+  const res = rescoreRecordsIfNeededWithInfo(records, chronotype);
+  if (res.needsMark) markScoreSchemaDone();
+  return { records: res.records, migrated: res.migrated };
 }

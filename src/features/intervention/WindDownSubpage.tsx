@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useMinuteTick } from '../../shared/hooks/useMinuteTick';
 import {
   BookOpen,
   Check,
@@ -20,6 +21,7 @@ import { useSleepStore } from '../sleep/store/sleepStore';
 import { openActiveSleepModal, popSubpage, pushSubpage } from '../../shared/store/uiStore';
 import { musicStore, useMusicStore } from '../extensions/music/musicStore';
 import { BreathingExercise } from './BreathingExercise';
+import { TomorrowNoteCard } from './tomorrow/TomorrowNoteCard';
 import { SoundscapePlayer } from './SoundscapePlayer';
 import { CBTI_LESSONS } from './data/cbtiCatalog';
 import { computeCbtiPrescription } from './utils/cbtiEngine';
@@ -48,23 +50,27 @@ export const WindDownSubpage: React.FC = () => {
   const musicFavCount = useMusicStore((s) => s.favorites.length);
   const musicTrack = useMusicStore((s) => s.currentTrack);
   const musicStatus = useMusicStore((s) => s.status);
+  const musicTimerEndAt = useMusicStore((s) => s.sleepTimerEndAt);
   const musicPlaying = musicStatus === 'playing' || musicStatus === 'loading';
+  const nowTick = useMinuteTick();
 
   const handleToggleBedtimeMusic = async () => {
     tapTick();
+    // U2：正在播放时无论收藏是否为空，点击“暂停”一律直接暂停当前曲目
+    if (musicPlaying) {
+      const ctrl = await import('../extensions/music/musicController');
+      await ctrl.togglePlayPause();
+      return;
+    }
     if (musicFavCount === 0) {
       pushSubpage('settings/music');
       return;
     }
     const ctrl = await import('../extensions/music/musicController');
-    if (musicPlaying) {
-      await ctrl.togglePlayPause();
-    } else {
-      const started = await ctrl.playFavoritePlaylist();
-      const curTimer = musicStore.getState().sleepTimerEndAt;
-      if (started && (!curTimer || curTimer <= Date.now())) {
-        await ctrl.setMusicSleepTimer(30);
-      }
+    const started = await ctrl.playFavoritePlaylist();
+    const curTimer = musicStore.getState().sleepTimerEndAt;
+    if (started && (!curTimer || curTimer <= Date.now())) {
+      await ctrl.setMusicSleepTimer(30);
     }
   };
 
@@ -137,9 +143,13 @@ export const WindDownSubpage: React.FC = () => {
             </div>
             <div className="min-w-0">
               <h3 className="text-sm font-black text-white">睡前收藏歌单</h3>
-              <p className="text-[10px] text-slate-400 truncate">
+              <p className={`text-[11px] ${theme.textMuted} truncate`}>
                 {musicTrack && musicPlaying
-                  ? `正在伴眠：${musicTrack.title}`
+                  ? `正在伴眠：${musicTrack.title}${
+                      musicTimerEndAt && musicTimerEndAt > nowTick.getTime()
+                        ? ` · ${Math.max(1, Math.ceil((musicTimerEndAt - nowTick.getTime()) / 60000))}分后停`
+                        : ''
+                    }`
                   : musicFavCount > 0
                     ? `已收藏 ${musicFavCount} 首 · 自动 30 分渐弱淡出`
                     : '去自由音乐导入 QQ / 网易云歌单'}
@@ -208,6 +218,9 @@ export const WindDownSubpage: React.FC = () => {
           })}
         </div>
       </div>
+
+      {/* 3.5 明早再想：单条本机暂存便签，承接「把待办写下来移出脑海」仪式 */}
+      <TomorrowNoteCard theme={theme} />
 
       {/* 4. CBT-I 行为建议与科普微课 */}
       <div className={`${theme.cardBg} rounded-[24px] p-5 border ${theme.cardBorder} surface-specular space-y-3.5`}>

@@ -71,16 +71,39 @@ export function useModalA11y(
         return;
       }
       if (e.key !== 'Tab') return;
-      const focusables = root.querySelectorAll<HTMLElement>(
-        'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      const rawFocusables = Array.from(
+        root.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
       );
-      if (focusables.length === 0) return;
+      const focusables = rawFocusables.filter((el) => {
+        if (el.hidden) return false;
+        if (el.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+        if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+          const style = window.getComputedStyle(el);
+          if (style.display === 'none' || style.visibility === 'hidden') return false;
+        }
+        return true;
+      });
+      if (focusables.length === 0) {
+        // 弹窗内暂无可聚焦子控件时仍锁住 Tab，防止焦点逃逸到背景页
+        e.preventDefault();
+        root.focus({ preventScroll: true });
+        return;
+      }
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
-      if (e.shiftKey && document.activeElement === first) {
+      const active = document.activeElement as HTMLElement | null;
+      // 初始焦点在根容器（tabIndex=-1）或落到弹窗外时：反向 Tab 进末控件、正向 Tab 进首控件
+      if (!active || active === root || !root.contains(active)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+        return;
+      }
+      if (e.shiftKey && active === first) {
         e.preventDefault();
         last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
+      } else if (!e.shiftKey && active === last) {
         e.preventDefault();
         first.focus();
       }

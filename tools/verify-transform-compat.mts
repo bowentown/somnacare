@@ -16,15 +16,15 @@ import { readFileSync, readdirSync } from 'node:fs';
 const CLASS_TOKEN = /\.((?:\\.|[\w\-\[\].])+)/g;
 
 /**
- * 从 CSS 产物中收集所有"声明了独立 scale:/rotate: 属性"的类名（去转义，
- * 含 active: 等变体前缀）。transition-property 列表里的 "scale" 不算。
+ * 从 CSS 产物中收集所有"声明了独立 scale:/rotate:/translate: 属性"的类名（去转义，
+ * 含 active: 等变体前缀）。transition-property 列表里的 "scale"/"translate" 不算。
  */
 export function collectScaleRotateClasses(css: string): string[] {
   const names = new Set<string>();
   const ruleRe = /([^{}]+)\{([^{}]*)\}/g;
   let m: RegExpExecArray | null;
   while ((m = ruleRe.exec(css)) !== null) {
-    if (!/(^|[\s;])(scale|rotate):/.test(m[2])) continue;
+    if (!/(^|[\s;])(scale|rotate|translate):/.test(m[2])) continue;
     for (const sel of m[1].split(',')) {
       CLASS_TOKEN.lastIndex = 0;
       const tok = CLASS_TOKEN.exec(sel.trim());
@@ -73,12 +73,14 @@ const check = (name: string, ok: boolean, detail = '') => {
 {
   const fakeBed = ['scale', '777'].join('-');           // 不是字面量
   const fakeRot = ['hover:rotate', '45'].join('-');
+  const fakeTr = ['translate', 'x', '[22px]'].join('-');
   const fakeRotSel = fakeRot.replace(':', '\\:') + ':hover';
-  const fakeDist = `.scale-90{--tw-scale-x:90%;scale:var(--tw-scale-x)} .${fakeBed}{scale:777%} .${fakeRotSel}{rotate:45deg}`;
+  const fakeTrSel = fakeTr.replace('[', '\\[').replace(']', '\\]');
+  const fakeDist = `.scale-90{--tw-scale-x:90%;scale:var(--tw-scale-x)} .${fakeBed}{scale:777%} .${fakeRotSel}{rotate:45deg} .${fakeTrSel}{translate:22px 0}`;
   const fakeCompat = '.scale-90 { scale: none; transform: scale(.9); }';
   const missing = missingCompat(fakeDist, fakeCompat);
-  check('反向自检：坏输入（未覆盖的新类）被抓住',
-    missing.includes(fakeBed) && missing.includes(fakeRot) && missing.length === 2,
+  check('反向自检：坏输入（未覆盖的新类，含独立 translate:）被抓住',
+    missing.includes(fakeBed) && missing.includes(fakeRot) && missing.includes(fakeTr) && missing.length === 3,
     JSON.stringify(missing));
   check('反向自检：已覆盖类不误报', missingCompat('.scale-90{scale:90%}', fakeCompat).length === 0);
   // ★ 第 24 轮盲区的反向自检：产物里的回退块被剪掉（这正是本护栏存在的
@@ -103,7 +105,7 @@ const check = (name: string, ok: boolean, detail = '') => {
   }
   if (distCss) {
     const missing = missingCompat(distCss, distCss);
-    check('产物中每个 scale/rotate 类都有旧内核 transform 回退（回退取自产物）', missing.length === 0,
+    check('产物中每个 scale/rotate/translate 类都有旧内核 transform 回退（回退取自产物）', missing.length === 0,
       missing.length ? `缺: ${missing.join(', ')}` : `${collectScaleRotateClasses(distCss).length} 个类全部覆盖`);
 
     // 源码兼容块 ⊆ 产物回退：源码里写了、产物里没了 = 优化器剪掉了

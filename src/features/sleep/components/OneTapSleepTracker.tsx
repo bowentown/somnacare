@@ -21,7 +21,7 @@ import {
   subscribeProposalAction,
   type ProposalAction,
 } from '../utils/proposalNotify';
-import { uiStore } from '../../../shared/store/uiStore';
+import { openTrendsForDate, uiStore } from '../../../shared/store/uiStore';
 import { isNativePlatform } from '../utils/nativeAlarmScheduler';
 import { ThemeConfig } from '../../../shared/theme/themeStyles';
 import { useModalA11y } from '../../../shared/utils/modalA11y';
@@ -782,7 +782,7 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
               </div>
             )}
 
-            <div className="grid grid-cols-3 gap-2.5 mb-6">
+            <div className="grid grid-cols-3 gap-2.5 mb-3">
               <div className={`${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-2xl p-3`}>
                 <span className="text-xs text-slate-300 block mb-1 font-bold">实际时长</span>
                 <span className="text-base font-bold font-display text-white">
@@ -792,25 +792,38 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
                 </span>
               </div>
               <div className={`${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-2xl p-3`}>
-                <span className="text-xs text-slate-300 block mb-1 font-bold">深睡时长</span>
+                <span className="text-xs text-slate-300 block mb-1 font-bold">深睡估算</span>
                 <span className="text-base font-bold font-display text-emerald-400">
                   {completedRecord.deepSleepMinutes}分
                 </span>
               </div>
               <div className={`${theme.cardInnerBg} border ${theme.cardInnerBorder} rounded-2xl p-3`}>
-                <span className="text-xs text-slate-300 block mb-1 font-bold">睡眠效率</span>
+                <span className="text-xs text-slate-300 block mb-1 font-bold">效率估算</span>
                 <span className={`text-base font-bold font-display ${theme.accentText}`}>
                   {completedRecord.sleepEfficiency}%
                 </span>
               </div>
             </div>
+            <p className={`text-[11px] ${theme.textMuted} mb-5`}>
+              深睡分期与效率基于作息节律模型估算，非传感器实测
+            </p>
 
             <button
               type="button"
-              onClick={() => setShowSummaryModal(false)}
+              onClick={() => {
+                setShowSummaryModal(false);
+                openTrendsForDate(completedRecord.date);
+              }}
               className={`w-full py-3 rounded-xl ${theme.accentBg} ${theme.accentFg} font-black text-sm transition-colors cursor-pointer shadow-lg`}
             >
               确定并查看详情
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSummaryModal(false)}
+              className={`w-full mt-2 py-2 rounded-xl text-xs font-medium ${theme.textMuted} hover:text-white transition-colors cursor-pointer`}
+            >
+              留在当前页
             </button>
           </div>
         </div>,

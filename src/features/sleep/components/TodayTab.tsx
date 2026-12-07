@@ -40,7 +40,7 @@ import {
 import { PondCard } from './PondCard';
 import { SleepDial } from './SleepDial';
 import { MoonEnergy } from './MoonEnergy';
-import { useMusicStore } from '../../extensions/music/musicStore';
+import { musicStore, useMusicStore } from '../../extensions/music/musicStore';
 import { tapTick } from '../../../shared/utils/haptics';
 
 // 助眠音景弹窗含 730 行 Web Audio 合成器，仅点击打开时懒加载
@@ -58,6 +58,7 @@ const TodayTabInner: React.FC = () => {
   const musicFavCount = useMusicStore((s) => s.favorites.length);
   const musicTrack = useMusicStore((s) => s.currentTrack);
   const musicStatus = useMusicStore((s) => s.status);
+  const musicTimerEndAt = useMusicStore((s) => s.sleepTimerEndAt);
   const musicPlaying = musicStatus === 'playing' || musicStatus === 'loading';
 
   const onUpdateProfile = updateProfile;
@@ -542,24 +543,35 @@ const TodayTabInner: React.FC = () => {
                   <span className={`text-[10.5px] font-mono ${theme.accentText}`}>{musicFavCount} 首</span>
                 )}
               </div>
-              <p className="text-[11px] text-slate-400 truncate mt-0.5">
+              <p className={`text-[11.5px] ${theme.textMuted} truncate mt-0.5`}>
                 {musicTrack && musicPlaying
-                  ? `正在播放：${musicTrack.title}`
+                  ? `正在播放：${musicTrack.title}${
+                      musicTimerEndAt && musicTimerEndAt > phaseNow.getTime()
+                        ? ` · ${Math.max(1, Math.ceil((musicTimerEndAt - phaseNow.getTime()) / 60000))}分后停`
+                        : ''
+                    }`
                   : musicFavCount > 0
-                    ? '点左侧管理 · 支持 QQ / 网易云导入'
+                    ? '自动 30 分渐弱淡出 · 点左侧管理'
                     : '导入 QQ / 网易云歌单或自定义音源'}
               </p>
             </div>
           </button>
 
-          {musicFavCount > 0 ? (
+          {musicPlaying || musicFavCount > 0 ? (
             <button
               type="button"
               onClick={() => {
                 tapTick();
                 void import('../../extensions/music/musicController').then(async (m) => {
-                  if (musicPlaying) await m.togglePlayPause();
-                  else await m.playFavoritePlaylist();
+                  if (musicPlaying) {
+                    await m.togglePlayPause();
+                  } else {
+                    const started = await m.playFavoritePlaylist();
+                    const curTimer = musicStore.getState().sleepTimerEndAt;
+                    if (started && (!curTimer || curTimer <= Date.now())) {
+                      await m.setMusicSleepTimer(30);
+                    }
+                  }
                 });
               }}
               aria-label={musicPlaying ? '暂停睡前歌单' : '一键播放收藏歌单'}

@@ -271,3 +271,94 @@ test('自由音乐全链路：导入洛雪音源 → 搜索 → 收藏 → 播�
 
   expect(pageErrors).toEqual([]);
 });
+
+test('自由音乐搜索切源竞态（F05）：A 源慢响应晚到时绝不覆盖已切换的 B 源结果', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (e) => pageErrors.push(String(e)));
+
+  let releaseSlowA!: () => void;
+  await page.route('https://source-a.example.test/**', async (route) => {
+    await new Promise<void>((resolve) => {
+      releaseSlowA = resolve;
+    });
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        list: [{ id: 'a1', title: 'A源过期曲目', artist: '旧源歌手', duration: 200 }],
+      }),
+    });
+  });
+
+  await page.route('https://source-b.example.test/**', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        list: [{ id: 'b1', title: 'B源正确曲目', artist: '新源歌手', duration: 210 }],
+      }),
+    });
+  });
+
+  await page.addInitScript(() => {
+    localStorage.setItem('somnacare_onboarded_v1', '1');
+    sessionStorage.setItem('somnacare_splash_shown', '1');
+    localStorage.setItem(
+      'somnacare_music_state_v1',
+      JSON.stringify({
+        sources: [
+          {
+            id: 'src_a',
+            kind: 'custom_http',
+            name: '音源A',
+            enabled: true,
+            addedAt: 1000,
+            searchUrlTemplate: 'https://source-a.example.test/search?q={query}',
+          },
+          {
+            id: 'src_b',
+            kind: 'custom_http',
+            name: '音源B',
+            enabled: true,
+            addedAt: 2000,
+            searchUrlTemplate: 'https://source-b.example.test/search?q={query}',
+          },
+        ],
+        activeSourceId: 'src_a',
+        favorites: [],
+        recentTracks: [],
+        quality: '320k',
+        loopMode: 'list',
+        autoCacheEnabled: true,
+        showTranslation: true,
+      }),
+    );
+  });
+
+  await page.goto('/');
+  await page.waitForLoadState('domcontentloaded');
+  await page.waitForTimeout(800);
+
+  await page.getByRole('navigation', { name: '主标签栏' }).getByRole('button', { name: '偏好', exact: true }).click();
+  await expect(page.getByText('自由音乐')).toBeVisible({ timeout: 8000 });
+  await page.getByText('自由音乐').click();
+  await expect(page.getByRole('heading', { name: '自由音乐' })).toBeVisible({ timeout: 8000 });
+
+  // 在音源A发起慢搜索
+  const searchInput = page.getByRole('searchbox', { name: '搜索歌曲或歌手' });
+  await searchInput.fill('夜曲');
+  await page.getByRole('button', { name: '搜索', exact: true }).click();
+  await expect.poll(() => typeof releaseSlowA).toBe('function');
+
+  // A 在途期间切换到音源B并快速完成搜索
+  await page.getByRole('button', { name: '音源B', exact: true }).click();
+  await page.getByRole('button', { name: '搜索', exact: true }).click();
+  await expect(page.getByText('B源正确曲目')).toBeVisible({ timeout: 5000 });
+
+  // 释放晚到的 A 源响应：页面仍必须只显示 B 源曲目，不得被 A 源覆盖
+  releaseSlowA();
+  await page.waitForTimeout(300);
+  await expect(page.getByText('B源正确曲目')).toBeVisible();
+  await expect(page.getByText('A源过期曲目')).toHaveCount(0);
+  expect(pageErrors).toEqual([]);
+});

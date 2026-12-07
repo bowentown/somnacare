@@ -22,7 +22,7 @@ export const GroupedList: React.FC<GroupedListProps> = ({
 }) => (
   <section className={`space-y-2 ${className}`}>
     {label && (
-      <h3 className="px-2 text-[11px] font-medium tracking-wider text-slate-400">
+      <h3 className={`px-2 text-[11px] font-medium tracking-wider ${theme.textMuted}`}>
         {label}
       </h3>
     )}
@@ -70,9 +70,9 @@ export const GroupedRow: React.FC<GroupedRowProps> = ({
           {icon}
         </div>
         <div className="min-w-0 flex-1">
-          <span className="text-[13px] font-medium text-white block truncate">{title}</span>
+          <span className={`text-[14px] font-medium ${theme.textPrimary} block truncate`}>{title}</span>
           {subtitle && (
-            <span className="text-[11px] text-slate-400 block truncate mt-0.5">{subtitle}</span>
+            <span className={`text-[12px] ${theme.textMuted} block truncate mt-0.5`}>{subtitle}</span>
           )}
         </div>
       </div>
@@ -81,14 +81,14 @@ export const GroupedRow: React.FC<GroupedRowProps> = ({
         {value !== undefined && (
           <span
             className={`text-[12px] font-medium truncate max-w-[140px] ${
-              valueWarn ? 'text-amber-300' : 'text-slate-400'
+              valueWarn ? 'text-amber-300' : theme.textMuted
             }`}
           >
             {value}
           </span>
         )}
         {onClick && !hideChevron && (
-          <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+          <ChevronRight className={`w-4 h-4 ${theme.textMuted} opacity-75 shrink-0`} />
         )}
       </div>
     </>

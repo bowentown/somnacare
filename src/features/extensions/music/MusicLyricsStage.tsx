@@ -187,20 +187,28 @@ export const MusicLyricsStage: React.FC<MusicLyricsStageProps> = ({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            aria-label={showTranslation ? '隐藏双语译文' : '显示双语译文'}
-            aria-pressed={showTranslation}
+            aria-label={
+              hasAnyTranslation
+                ? showTranslation
+                  ? '隐藏双语译文'
+                  : '显示双语译文'
+                : '匹配官方中文译文'
+            }
+            aria-pressed={hasAnyTranslation ? showTranslation : false}
             onClick={() => {
               tapTick();
               void toggleTranslationDisplay();
             }}
             className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
-              showTranslation
+              hasAnyTranslation && showTranslation
                 ? `${theme.accentText} bg-white/[0.09]`
-                : `${theme.textMuted} hover:text-white`
+                : hasAnyTranslation
+                  ? `${theme.textSecondary} hover:text-white`
+                  : `${theme.textMuted} opacity-70 hover:opacity-100`
             }`}
           >
             <Languages className="w-3 h-3" />
-            <span>{hasAnyTranslation ? '双语' : '译'}</span>
+            <span>{hasAnyTranslation ? (showTranslation ? '双语' : '译') : '译'}</span>
           </button>
 
           <button

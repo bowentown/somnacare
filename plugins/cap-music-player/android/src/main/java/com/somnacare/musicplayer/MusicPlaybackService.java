@@ -92,6 +92,7 @@ public final class MusicPlaybackService extends Service {
     static final String K_MUSIC_FAVS_COUNT = "music_favorites_count";
     static final String K_MUSIC_ACCENT_HEX = "music_accent_hex";
     static final String K_MUSIC_QUEUE_JSON = "music_queue_json";
+    static final String K_MUSIC_SHUFFLE_ORDER = "music_shuffle_order_json";
     static final String K_MUSIC_LOOP_MODE = "music_loop_mode";
     static final String K_MUSIC_QUALITY = "music_quality";
     static final String K_MUSIC_AUTO_CACHE = "music_auto_cache";
@@ -100,6 +101,7 @@ public final class MusicPlaybackService extends Service {
 
     private static final String CHANNEL_ID = "somnacare_music_playback";
     private static final int NOTIF_ID = 41088;
+    private static final int MAX_SYNCED_QUEUE_SIZE = 500;
     private static final int MAX_COVER_BYTES = 1024 * 1024;
     private static final long TRANSITION_WAKELOCK_MS = 25_000L;
     private static final long PRELOADED_STREAM_TTL_MS = 10L * 60L * 1000L;
@@ -238,6 +240,9 @@ public final class MusicPlaybackService extends Service {
     private NativeLxEngine nativeLxEngine;
 
     private final List<QueueTrackItem> nativeQueue = new ArrayList<>();
+    // 与前端共享同步的 Fisher-Yates 真洗牌牌堆（受 nativeQueue 锁保护）；pendingNextRound 用于轮末预取时保留本轮「上一首」历史
+    private final List<String> nativeShuffleOrder = new ArrayList<>();
+    private List<String> pendingNextRoundShuffleOrder = null;
     private volatile String loopMode = "list";
     private volatile String preferredQuality = "320k";
     private volatile boolean autoCacheEnabled = true;
@@ -660,12 +665,15 @@ public final class MusicPlaybackService extends Service {
                 String queueJson = fromPrefs ? sp.getString(K_MUSIC_QUEUE_JSON, "[]") : intent.getStringExtra("queueJson");
                 String nextLoop = fromPrefs ? sp.getString(K_MUSIC_LOOP_MODE, loopMode) : intent.getStringExtra("loopMode");
                 String nextQuality = fromPrefs ? sp.getString(K_MUSIC_QUALITY, preferredQuality) : intent.getStringExtra("quality");
+                String shuffleJson = fromPrefs ? sp.getString(K_MUSIC_SHUFFLE_ORDER, "") : intent.getStringExtra("shuffleOrderJson");
                 if (fromPrefs) {
                     autoCacheEnabled = sp.getBoolean(K_MUSIC_AUTO_CACHE, autoCacheEnabled);
                 } else if (intent.hasExtra("autoCache")) {
                     autoCacheEnabled = intent.getBooleanExtra("autoCache", true);
                 }
-                applySyncedQueue(queueJson, nextLoop, nextQuality, !fromPrefs);
+                jsPreloadedNext = null;
+                nativeResolvedNext = null;
+                applySyncedQueue(queueJson, nextLoop, nextQuality, shuffleJson, !fromPrefs);
                 if (fromPrefs && "playing".equals(status)) {
                     clearQueuedNextItems();
                     scheduleNativePrefetchNext();
@@ -775,8 +783,14 @@ public final class MusicPlaybackService extends Service {
     public int getDurationMs() { return durationMs; }
     public String getStatus() { return status; }
     public String getCurrentTrackId() { return currentTrackId; }
+    public String getLoopMode() { return loopMode; }
     public long getSleepTimerEndAt() { return sleepTimerEndAt; }
     public DesktopLyricOverlay getDesktopLyric() { return desktopLyric; }
+    public List<String> getShuffleOrderSnapshot() {
+        synchronized (nativeQueue) {
+            return new ArrayList<>(nativeShuffleOrder);
+        }
+    }
     public String getEngineDiagnostic() {
         return nativeLxEngine != null ? nativeLxEngine.getLastDiagnostic() : "quickjs:null";
     }
@@ -805,6 +819,12 @@ public final class MusicPlaybackService extends Service {
 
         String nextTrackId = trackId != null ? trackId : "";
         boolean trackChanged = !nextTrackId.equals(currentTrackId);
+        if (trackChanged) {
+            // 切至新曲目时立即作废已消费或过时的预解析缓存，杜绝熄屏后反复命中旧预载曲目
+            jsPreloadedNext = null;
+            nativeResolvedNext = null;
+            promotePendingShuffleRoundIfMatched(nextTrackId);
+        }
         currentTrackId = nextTrackId;
         currentTitle = (title != null && !title.isEmpty()) ? title : "自由音乐";
         currentArtist = artist != null ? artist : "";
@@ -931,12 +951,15 @@ public final class MusicPlaybackService extends Service {
         queuedNextTrack = null;
         queuedNextForGen = 0L;
         queuedNextForPrefetchGen = 0L;
+        jsPreloadedNext = null;
+        nativeResolvedNext = null;
         prefetchGen++;
         nativePlaybackGen++;
         currentTrackRetried = false;
         consecutiveAutoErrors = 0;
         if (!appVisible) pendingTrackSyncOnResume = true;
 
+        promotePendingShuffleRoundIfMatched(nextTrack.id);
         currentTrackId = nextTrack.id;
         currentTitle = !nextTrack.title.isEmpty() ? nextTrack.title : "自由音乐";
         currentArtist = nextTrack.artist;
@@ -1279,6 +1302,11 @@ public final class MusicPlaybackService extends Service {
         queuedNextTrack = null;
         queuedNextForGen = 0L;
         queuedNextForPrefetchGen = 0L;
+        jsPreloadedNext = null;
+        nativeResolvedNext = null;
+        synchronized (nativeQueue) {
+            pendingNextRoundShuffleOrder = null;
+        }
         prefetchGen++;
         sleepTimerEndAt = 0L;
         if (desktopLyric != null) {
@@ -1485,12 +1513,18 @@ public final class MusicPlaybackService extends Service {
     private static List<MusicPlayerLogic.LyricEntry> parseRawLrcWithTranslation(String mainLrc, String transLrc) {
         List<MusicPlayerLogic.LyricEntry> main = parseRawLrcLines(mainLrc);
         if (main.isEmpty() || transLrc == null || transLrc.trim().isEmpty()) return main;
-        List<MusicPlayerLogic.LyricEntry> trans = parseRawLrcLines(transLrc);
+        List<MusicPlayerLogic.LyricEntry> rawTrans = parseRawLrcLines(transLrc);
+        List<MusicPlayerLogic.LyricEntry> trans = new ArrayList<>();
+        for (MusicPlayerLogic.LyricEntry t : rawTrans) {
+            if (!MusicPlayerLogic.isPlaceholderTranslation(t.text)) {
+                trans.add(t);
+            }
+        }
         if (trans.isEmpty()) return main;
         List<MusicPlayerLogic.LyricEntry> merged = new ArrayList<>(main.size());
         for (MusicPlayerLogic.LyricEntry m : main) {
             String bestTr = "";
-            long bestDiff = 351L;
+            long bestDiff = 551L;
             for (MusicPlayerLogic.LyricEntry t : trans) {
                 long diff = Math.abs(t.timeMs - m.timeMs);
                 if (diff < bestDiff) {
@@ -1742,7 +1776,8 @@ public final class MusicPlaybackService extends Service {
             String qJson = sp.getString(K_MUSIC_QUEUE_JSON, "");
             String lm = sp.getString(K_MUSIC_LOOP_MODE, "list");
             String pq = sp.getString(K_MUSIC_QUALITY, "320k");
-            applySyncedQueue(qJson, lm, pq, false);
+            String shufJson = sp.getString(K_MUSIC_SHUFFLE_ORDER, "");
+            applySyncedQueue(qJson, lm, pq, shufJson, false);
         } catch (Exception ignored) {
             /* ignore */
         }
@@ -1765,26 +1800,51 @@ public final class MusicPlaybackService extends Service {
                 String qJson = sp.getString(K_MUSIC_QUEUE_JSON, "");
                 String lm = sp.getString(K_MUSIC_LOOP_MODE, loopMode);
                 String pq = sp.getString(K_MUSIC_QUALITY, preferredQuality);
-                applySyncedQueue(qJson, lm, pq, false);
+                String shufJson = sp.getString(K_MUSIC_SHUFFLE_ORDER, "");
+                applySyncedQueue(qJson, lm, pq, shufJson, false);
             }
         } catch (Exception ignored) {
             /* ignore */
         }
     }
 
-    private void applySyncedQueue(String queueJson, String nextLoop, String nextQuality, boolean persist) {
+    private void applySyncedQueue(
+            String queueJson,
+            String nextLoop,
+            String nextQuality,
+            String shuffleOrderJson,
+            boolean persist
+    ) {
         if (nextLoop != null && !nextLoop.isEmpty()) {
             loopMode = nextLoop;
         }
         if (nextQuality != null && !nextQuality.isEmpty()) {
             preferredQuality = nextQuality;
         }
-        if (queueJson != null && !queueJson.trim().isEmpty()) {
-            List<QueueTrackItem> parsed = parseQueueJson(queueJson);
-            synchronized (nativeQueue) {
+        List<String> incomingShuffle = parseShuffleOrderJson(shuffleOrderJson);
+        synchronized (nativeQueue) {
+            if (queueJson != null && !queueJson.trim().isEmpty()) {
+                List<QueueTrackItem> parsed = parseQueueJson(queueJson);
                 nativeQueue.clear();
                 nativeQueue.addAll(parsed);
             }
+            List<String> qIds = collectQueueIdsLocked();
+            if (!incomingShuffle.isEmpty()) {
+                List<String> reconciled = MusicPlayerLogic.reconcileShuffleOrder(
+                        incomingShuffle, qIds, currentTrackId, shuffleRng
+                );
+                nativeShuffleOrder.clear();
+                nativeShuffleOrder.addAll(reconciled);
+            } else if ("shuffle".equalsIgnoreCase(loopMode) && !qIds.isEmpty()) {
+                List<String> reconciled = MusicPlayerLogic.reconcileShuffleOrder(
+                        nativeShuffleOrder, qIds, currentTrackId, shuffleRng
+                );
+                nativeShuffleOrder.clear();
+                nativeShuffleOrder.addAll(reconciled);
+            } else if (qIds.isEmpty()) {
+                nativeShuffleOrder.clear();
+            }
+            pendingNextRoundShuffleOrder = null;
         }
         if (persist) {
             SharedPreferences.Editor ed = getSharedPreferences(SHARED_PREFS, Context.MODE_PRIVATE).edit()
@@ -1794,6 +1854,9 @@ public final class MusicPlaybackService extends Service {
             if (queueJson != null) {
                 ed.putString(K_MUSIC_QUEUE_JSON, queueJson);
             }
+            synchronized (nativeQueue) {
+                ed.putString(K_MUSIC_SHUFFLE_ORDER, serializeShuffleOrderLocked());
+            }
             ed.apply();
             if ("playing".equals(status)) {
                 clearQueuedNextItems();
@@ -1802,12 +1865,77 @@ public final class MusicPlaybackService extends Service {
         }
     }
 
+    private List<String> collectQueueIdsLocked() {
+        List<String> ids = new ArrayList<>(nativeQueue.size());
+        for (QueueTrackItem item : nativeQueue) {
+            if (item != null && !item.id.isEmpty()) ids.add(item.id);
+        }
+        return ids;
+    }
+
+    private QueueTrackItem findQueueTrackByIdLocked(String trackId) {
+        if (trackId == null || trackId.isEmpty()) return null;
+        for (QueueTrackItem item : nativeQueue) {
+            if (item != null && trackId.equals(item.id)) return item;
+        }
+        return null;
+    }
+
+    private String serializeShuffleOrderLocked() {
+        JSONArray arr = new JSONArray();
+        for (String id : nativeShuffleOrder) {
+            if (id != null && !id.isEmpty()) arr.put(id);
+        }
+        return arr.toString();
+    }
+
+    private void persistShuffleOrderLocked() {
+        try {
+            String json = serializeShuffleOrderLocked();
+            getSharedPreferences(SHARED_PREFS, Context.MODE_PRIVATE).edit()
+                    .putString(K_MUSIC_SHUFFLE_ORDER, json)
+                    .apply();
+        } catch (Exception ignored) {
+            /* ignore */
+        }
+    }
+
+    private void promotePendingShuffleRoundIfMatched(String nextTrackId) {
+        if (nextTrackId == null || nextTrackId.isEmpty()) return;
+        synchronized (nativeQueue) {
+            if (pendingNextRoundShuffleOrder != null
+                    && !pendingNextRoundShuffleOrder.isEmpty()
+                    && nextTrackId.equals(pendingNextRoundShuffleOrder.get(0))) {
+                nativeShuffleOrder.clear();
+                nativeShuffleOrder.addAll(pendingNextRoundShuffleOrder);
+                pendingNextRoundShuffleOrder = null;
+                persistShuffleOrderLocked();
+            }
+        }
+    }
+
+    private static List<String> parseShuffleOrderJson(String raw) {
+        List<String> out = new ArrayList<>();
+        if (raw == null || raw.trim().isEmpty()) return out;
+        try {
+            JSONArray arr = new JSONArray(raw);
+            int cap = Math.min(arr.length(), MAX_SYNCED_QUEUE_SIZE);
+            for (int i = 0; i < cap; i++) {
+                String id = arr.optString(i, "").trim();
+                if (!id.isEmpty()) out.add(id);
+            }
+        } catch (Exception ignored) {
+            /* ignore */
+        }
+        return out;
+    }
+
     private static List<QueueTrackItem> parseQueueJson(String raw) {
         List<QueueTrackItem> out = new ArrayList<>();
         if (raw == null || raw.trim().isEmpty()) return out;
         try {
             JSONArray arr = new JSONArray(raw);
-            int cap = Math.min(arr.length(), 300);
+            int cap = Math.min(arr.length(), MAX_SYNCED_QUEUE_SIZE);
             for (int i = 0; i < cap; i++) {
                 JSONObject o = arr.optJSONObject(i);
                 if (o == null) continue;
@@ -1848,29 +1976,61 @@ public final class MusicPlaybackService extends Service {
         handler.postDelayed(prefetchNextRunnable, 2000L);
     }
 
-    private QueueTrackItem pickQueueTarget(boolean autoAdvance, boolean forward) {
+    private QueueTrackItem pickQueueTarget(boolean autoAdvance, boolean forward, boolean commitRoundTransition) {
         synchronized (nativeQueue) {
             int size = nativeQueue.size();
             if (size == 0) return null;
+            if ("shuffle".equalsIgnoreCase(loopMode) && size > 1) {
+                List<String> qIds = collectQueueIdsLocked();
+                List<String> reconciled = MusicPlayerLogic.reconcileShuffleOrder(
+                        nativeShuffleOrder, qIds, currentTrackId, shuffleRng
+                );
+                if (!reconciled.equals(nativeShuffleOrder)) {
+                    nativeShuffleOrder.clear();
+                    nativeShuffleOrder.addAll(reconciled);
+                    pendingNextRoundShuffleOrder = null;
+                    persistShuffleOrderLocked();
+                }
+                if (!forward) {
+                    String prevId = MusicPlayerLogic.stepShufflePrev(nativeShuffleOrder, currentTrackId);
+                    QueueTrackItem prevItem = findQueueTrackByIdLocked(prevId);
+                    if (prevItem != null) return prevItem;
+                } else {
+                    int deckIdx = (currentTrackId != null && !currentTrackId.isEmpty())
+                            ? nativeShuffleOrder.indexOf(currentTrackId) : -1;
+                    String nextId;
+                    if (deckIdx >= 0 && deckIdx + 1 < nativeShuffleOrder.size()) {
+                        nextId = nativeShuffleOrder.get(deckIdx + 1);
+                    } else {
+                        List<String> nextRound = pendingNextRoundShuffleOrder;
+                        boolean validPending = nextRound != null
+                                && nextRound.size() == nativeShuffleOrder.size()
+                                && !nextRound.get(0).equals(currentTrackId);
+                        if (!validPending) {
+                            nextRound = MusicPlayerLogic.buildShuffleOrder(
+                                    nativeShuffleOrder, null, currentTrackId, shuffleRng
+                            );
+                        }
+                        if (commitRoundTransition) {
+                            nativeShuffleOrder.clear();
+                            nativeShuffleOrder.addAll(nextRound);
+                            pendingNextRoundShuffleOrder = null;
+                            persistShuffleOrderLocked();
+                        } else {
+                            pendingNextRoundShuffleOrder = new ArrayList<>(nextRound);
+                        }
+                        nextId = nextRound.isEmpty() ? "" : nextRound.get(0);
+                    }
+                    QueueTrackItem nextItem = findQueueTrackByIdLocked(nextId);
+                    if (nextItem != null) return nextItem;
+                }
+            }
             int curIdx = -1;
             if (currentTrackId != null && !currentTrackId.isEmpty()) {
                 for (int i = 0; i < size; i++) {
                     if (currentTrackId.equals(nativeQueue.get(i).id)) {
                         curIdx = i;
                         break;
-                    }
-                }
-            }
-            if (forward && "shuffle".equalsIgnoreCase(loopMode) && size > 1) {
-                // 随机模式下优先复用前端已预解析的下一首，避免双端各随机一首导致重复解析
-                PreloadedStream pre = jsPreloadedNext;
-                if (pre != null
-                        && System.currentTimeMillis() < pre.expiresAtMs
-                        && !pre.trackId.equals(currentTrackId)) {
-                    for (int i = 0; i < size; i++) {
-                        if (pre.trackId.equals(nativeQueue.get(i).id)) {
-                            return nativeQueue.get(i);
-                        }
                     }
                 }
             }
@@ -1890,7 +2050,7 @@ public final class MusicPlaybackService extends Service {
         if (!desiredPlaying || !"playing".equals(status)) return;
         final long gen = nativePlaybackGen;
         final long pGen = prefetchGen;
-        final QueueTrackItem target = pickQueueTarget(true, true);
+        final QueueTrackItem target = pickQueueTarget(true, true, false);
         if (target == null) return;
         if (queuedNextTrack != null
                 && target.id.equals(queuedNextTrack.id)
@@ -2057,7 +2217,7 @@ public final class MusicPlaybackService extends Service {
 
     private void advanceQueueNatively(boolean autoAdvance, boolean forward) {
         refreshPersistedContextIfEmpty();
-        QueueTrackItem target = pickQueueTarget(autoAdvance, forward);
+        QueueTrackItem target = pickQueueTarget(autoAdvance, forward, true);
         if (target == null) {
             releaseTransitionWakeLock();
             emitAction(autoAdvance ? "ended" : (forward ? "next" : "prev"));

@@ -73,7 +73,10 @@ test('一键就寝：开始监测 → 推进 90 分钟 → 结算落库', async 
 
   // 完成小结弹出（90 分钟 → 正常晨安路径或短时记录路径都算链路活着）
   await expect(page.getByText(/晨安！恭喜完成睡眠|记录完毕/)).toBeVisible();
+  await expect(page.getByText(/非传感器实测/)).toBeVisible();
   await page.getByRole('button', { name: '确定并查看详情' }).click();
+  // F09：点击「确定并查看详情」真正导航至趋势页
+  await expect(page.getByRole('heading', { name: '趋势' })).toBeVisible({ timeout: 5000 });
 
   const recs = await readStore(page, 'somnacare_sleep_records');
   const landed = (recs as any[]).find((r) => r.recordSource === 'onetap');
@@ -91,13 +94,18 @@ test('晨起手动补录：表单填写 → 保存落库', async ({ page }) => {
   await open(page);
 
   await page.getByText('晨起手动补录').click();
-  await expect(page.getByText('补录睡眠')).toBeVisible();
+  const modal = page.getByRole('dialog', { name: '手动补录睡眠记录' });
+  await expect(modal).toBeVisible();
 
-  const dateInput = page.locator('input[type="date"]');
-  await dateInput.fill(today);
-  const timeInputs = page.locator('input[type="time"]');
-  await timeInputs.nth(0).fill('23:30');
-  await timeInputs.nth(1).fill('07:30');
+  // F06：弹窗打开后立即 Shift+Tab，焦点不得逃逸到背景页
+  await page.keyboard.press('Shift+Tab');
+  const focusInside = await modal.evaluate((el) => el.contains(document.activeElement));
+  expect(focusInside).toBe(true);
+
+  // F07：入睡/醒来时间与日期均具备关联 label
+  await page.getByLabel('记录哪一晚').fill(today);
+  await page.getByLabel('入睡时间').fill('23:30');
+  await page.getByLabel('醒来时间').fill('07:30');
   await page.getByRole('button', { name: /保存记录并更新睡眠趋势/ }).click();
 
   await expect(page.getByText('补录睡眠')).toHaveCount(0);   // 弹窗已收
@@ -266,4 +274,37 @@ test('全分区漫游：零未捕获错误（React 开发警告除外）', async
   expect(pageErrors, '未捕获异常').toEqual([]);
   const realErrors = consoleErrors.filter((t) => !/^Warning:/.test(t));
   expect(realErrors, '非警告类 console.error').toEqual([]);
+});
+
+test('睡前仪式 · 明早再想便签：暂存 → 刷新保持折叠 → 展开 → 确认移除', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (e) => pageErrors.push(String(e?.message ?? e)));
+  await seed(page, []);
+  await open(page);
+
+  await page.getByText('睡前仪式').first().click();
+  const card = page.getByRole('region', { name: '明早再想', exact: true });
+  await expect(card).toBeVisible({ timeout: 5000 });
+
+  const input = card.getByRole('textbox', { name: '有什么想留给休息后的自己？' });
+  await input.fill('明天再回复那封邮件，今晚先睡。');
+  await card.getByRole('button', { name: '留给明天', exact: true }).click();
+  await expect(card.getByRole('status')).toContainText('已留在本机');
+
+  // 刷新后仍折叠保存
+  await page.reload();
+  await page.waitForLoadState('domcontentloaded');
+  await page.waitForTimeout(4200);
+  await page.getByText('睡前仪式').first().click();
+  await expect(card).toBeVisible({ timeout: 5000 });
+  await expect(card.getByText('明天再回复那封邮件，今晚先睡。')).toBeHidden();
+  await card.getByRole('button', { name: '打开看看' }).click();
+  await expect(card.getByText('明天再回复那封邮件，今晚先睡。')).toBeVisible();
+
+  // 确认移除
+  await card.getByRole('button', { name: '移除', exact: true }).click();
+  await card.getByRole('button', { name: '确认移除', exact: true }).click();
+  await expect(input).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('somnacare_tomorrow_note_v1'))).toBeNull();
+  expect(pageErrors).toEqual([]);
 });

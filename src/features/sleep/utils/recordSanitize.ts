@@ -89,6 +89,8 @@ export function sanitizeRecord(raw: unknown): SleepRecord | null {
     latencyEstimated: typeof r.latencyEstimated === 'boolean' ? r.latencyEstimated : undefined,
     // 白名单加 kind：nap-only 落字段（'night'/缺省不写，旧数据 JSON 形状一字不变）
     kind: r.kind === 'nap' ? 'nap' : undefined,
+    // 白名单补 dateSchema：随记录原子持久化夜归属版本，避免仅标记写入失败导致冷重启二次迁移
+    dateSchema: r.dateSchema === 'night-v1' ? 'night-v1' : undefined,
     // 白名单补 recordSource（第 23 轮）：挂载写回曾把"来源标注"静默抹掉，
     // 与 latencyEstimated 同一类缺陷
     recordSource: ['onetap', 'manual', 'usage'].includes(r.recordSource as string)

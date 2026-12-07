@@ -1,8 +1,15 @@
 import { claimAudioFocus, onAudioFocusClaimed } from '../../../shared/utils/audioFocusBus';
 import { showToast } from '../../../shared/store/uiStore';
-import { mergeBilingualLrc } from './lrcParser';
+import { countTranslatedLines, isForeignLyricText, mergeBilingualLrc } from './lrcParser';
 import { getOrBootLxSandbox } from './lxSandboxRunner';
 import { getCachedTrackBytes, PLATFORM_LABELS, toMusicCacheKey } from './musicFormatters';
+import {
+  buildShuffleOrder,
+  moveTrackAfterCurrentInShuffle,
+  reconcileShuffleOrder,
+  stepShuffleNext,
+  stepShufflePrev,
+} from './shuffleDeck';
 import {
   isNativeMusicAvailable,
   musicBridgeCacheLyric,
@@ -82,7 +89,12 @@ let currentPlayedFromStreamCache = false;
 let currentStreamCacheKey = '';
 let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
 let prefetchedSeq = 0;
-let plannedShuffleNextId = '';
+/** 与原生 MusicPlaybackService 共享同步的 Fisher-Yates 真洗牌牌堆（一轮不重复 + 上一首可回退） */
+let shuffleOrder: string[] = [];
+/** 轮末预取下一轮时暂存的新牌堆（避免过早覆盖当前牌堆导致轮末点「上一首」丢失历史） */
+let pendingNextRoundShuffleOrder: string[] | null = null;
+/** 已完成跨平台官方双语词库检索的曲目 ID，避免重复请求并给「译」键提供即时提示 */
+const bilingualCheckedTrackIds = new Set<string>();
 const inflightPrefetch = new Set<string>();
 let batchCacheCancelled = false;
 let batchCacheRunning = false;
@@ -139,20 +151,23 @@ function pushLyricsToNative(trackId: string, lines: LyricLine[], offsetMs: numbe
   });
 }
 
-function parseCachedLyricPayload(payload: string): LyricLine[] {
+function parseCachedLyricBundle(payload: string): { lines: LyricLine[]; mainRaw: string } {
   const trimmed = payload.trim();
-  if (!trimmed) return [];
+  if (!trimmed) return { lines: [], mainRaw: '' };
   if (trimmed.startsWith('{')) {
     try {
       const parsed = JSON.parse(trimmed) as Partial<FetchedLyricBundle>;
       if (typeof parsed.main === 'string') {
-        return mergeBilingualLrc(parsed.main, parsed.translation);
+        return {
+          lines: mergeBilingualLrc(parsed.main, parsed.translation),
+          mainRaw: parsed.main,
+        };
       }
     } catch {
       /* fall back to raw lrc */
     }
   }
-  return mergeBilingualLrc(trimmed);
+  return { lines: mergeBilingualLrc(trimmed), mainRaw: trimmed };
 }
 
 function clearPrefetchTimer(): void {
@@ -162,37 +177,76 @@ function clearPrefetchTimer(): void {
   }
 }
 
+function ensureShuffleDeckForQueue(queue: readonly MusicTrack[], anchorTrackId?: string | null): string[] {
+  const qIds = queue.slice(0, 500).map((t) => t.id);
+  const reconciled = reconcileShuffleOrder(shuffleOrder, qIds, anchorTrackId);
+  if (
+    reconciled.length !== shuffleOrder.length ||
+    reconciled.some((id, idx) => id !== shuffleOrder[idx])
+  ) {
+    shuffleOrder = reconciled;
+    pendingNextRoundShuffleOrder = null;
+  }
+  return shuffleOrder;
+}
+
+function promotePendingShuffleRoundIfMatched(nextTrackId: string): void {
+  if (
+    pendingNextRoundShuffleOrder &&
+    pendingNextRoundShuffleOrder.length > 0 &&
+    pendingNextRoundShuffleOrder[0] === nextTrackId
+  ) {
+    shuffleOrder = [...pendingNextRoundShuffleOrder];
+    pendingNextRoundShuffleOrder = null;
+  }
+}
+
+function buildQueueSyncSig(
+  st: ReturnType<typeof musicStore.getState>,
+  cleanQueue: readonly NativeQueueTrackItem[],
+  syncedShuffle: readonly string[],
+): string {
+  const shufPart = st.loopMode === 'shuffle' ? syncedShuffle.join(',') : '';
+  return `${st.loopMode}|${st.quality}|${st.autoCacheEnabled ? 1 : 0}|${cleanQueue
+    .map((t) => t.id)
+    .join(',')}|${shufPart}`;
+}
+
 function pickNextTrackInQueue(st: ReturnType<typeof musicStore.getState>): MusicTrack | null {
   if (st.queue.length <= 1) return null;
-  const curIdx = st.currentTrack ? st.queue.findIndex((t) => t.id === st.currentTrack?.id) : -1;
   if (st.loopMode === 'single') return null;
   if (st.loopMode === 'shuffle') {
-    if (plannedShuffleNextId) {
-      const planned = st.queue.find((t) => t.id === plannedShuffleNextId && t.id !== st.currentTrack?.id);
-      if (planned) return planned;
+    const deck = ensureShuffleDeckForQueue(st.queue, st.currentTrack?.id);
+    if (deck.length <= 1) return null;
+    const curId = st.currentTrack?.id ?? '';
+    const deckIdx = curId ? deck.indexOf(curId) : -1;
+    let nextId = '';
+    if (deckIdx >= 0 && deckIdx + 1 < deck.length) {
+      nextId = deck[deckIdx + 1];
+    } else {
+      const validPending =
+        pendingNextRoundShuffleOrder &&
+        pendingNextRoundShuffleOrder.length === deck.length &&
+        pendingNextRoundShuffleOrder[0] !== curId;
+      if (!validPending) {
+        pendingNextRoundShuffleOrder = buildShuffleOrder(deck, null, curId);
+      }
+      nextId = pendingNextRoundShuffleOrder?.[0] ?? '';
     }
-    let nextIdx = curIdx;
-    for (let i = 0; i < 6 && (nextIdx === curIdx || nextIdx < 0); i += 1) {
-      nextIdx = Math.floor(Math.random() * st.queue.length);
-    }
-    if (nextIdx === curIdx || nextIdx < 0) nextIdx = (Math.max(0, curIdx) + 1) % st.queue.length;
-    const candidate = st.queue[nextIdx];
-    if (candidate && candidate.id !== st.currentTrack?.id) {
-      plannedShuffleNextId = candidate.id;
-      return candidate;
-    }
-    return null;
+    const candidate = st.queue.find((t) => t.id === nextId && t.id !== curId);
+    return candidate ?? null;
   }
+  const curIdx = st.currentTrack ? st.queue.findIndex((t) => t.id === st.currentTrack?.id) : -1;
   const nextIdx = (curIdx + 1) % st.queue.length;
   const candidate = st.queue[nextIdx];
   return candidate && candidate.id !== st.currentTrack?.id ? candidate : null;
 }
 
-/** 将脱敏待播队列、循环/音质/自动缓存策略与当前激活洛雪脚本同步至原生后台引擎（仅变化时跨桥，返回可 await 同步句柄消除冷启动竞态） */
+/** 将脱敏待播队列、循环/音质/自动缓存策略、真洗牌牌堆与激活洛雪脚本同步至原生后台引擎（仅变化时跨桥，返回可 await 同步句柄消除冷启动竞态） */
 export function syncNativePlaybackEngine(force = false): Promise<void> {
   const st = musicStore.getState();
   const tasks: Array<Promise<void>> = [];
-  const cleanQueue: NativeQueueTrackItem[] = st.queue.slice(0, 300).map((t) => {
+  const cleanQueue: NativeQueueTrackItem[] = st.queue.slice(0, 500).map((t) => {
     const safe = sanitizeTrackForBackup(t);
     return {
       id: safe.id,
@@ -206,9 +260,11 @@ export function syncNativePlaybackEngine(force = false): Promise<void> {
       ...(safe.extra ? { extra: safe.extra } : {}),
     };
   });
-  const queueSig = `${st.loopMode}|${st.quality}|${st.autoCacheEnabled ? 1 : 0}|${cleanQueue
-    .map((t) => t.id)
-    .join(',')}`;
+  const syncedShuffle =
+    st.loopMode === 'shuffle' && cleanQueue.length > 0
+      ? ensureShuffleDeckForQueue(st.queue, st.currentTrack?.id)
+      : [];
+  const queueSig = buildQueueSyncSig(st, cleanQueue, syncedShuffle);
   if (force || queueSig !== lastSyncedQueueSig) {
     lastSyncedQueueSig = queueSig;
     tasks.push(
@@ -217,6 +273,7 @@ export function syncNativePlaybackEngine(force = false): Promise<void> {
         loopMode: st.loopMode,
         quality: st.quality,
         autoCache: st.autoCacheEnabled,
+        ...(st.loopMode === 'shuffle' ? { shuffleOrder: syncedShuffle } : {}),
       }),
     );
   }
@@ -330,6 +387,7 @@ function startTrackLyricFetch(
   isCached: boolean,
   cachedLyrics: LyricLine[] | undefined,
 ): void {
+  const isPrivateSource = source?.kind === 'subsonic' || source?.kind === 'custom_http';
   if (cachedLyrics) {
     pushLyricsToNative(track.id, cachedLyrics, 0);
     return;
@@ -338,16 +396,35 @@ function startTrackLyricFetch(
     if (isCached) {
       const localPayload = await musicBridgeReadCachedLyric(track.id);
       if (seq !== playSeq) return;
-      const localLines = parseCachedLyricPayload(localPayload);
+      const { lines: localLines, mainRaw } = parseCachedLyricBundle(localPayload);
       if (localLines.length > 0) {
         putCachedLyric(track.id, localLines);
         musicStore.setState({ lyrics: localLines, lyricsLoading: false });
         pushLyricsToNative(track.id, localLines, musicStore.getState().lyricOffsetMs);
+        // 兼容旧版已缓存的无译文外语歌词：在线时后台静默补拉官方双语并回写离线歌词包
+        if (
+          !isPrivateSource &&
+          countTranslatedLines(localLines) === 0 &&
+          isForeignLyricText(mainRaw) &&
+          !bilingualCheckedTrackIds.has(track.id)
+        ) {
+          bilingualCheckedTrackIds.add(track.id);
+          const enriched = await fetchTrackLyricBundle(source, track, { isCached: false });
+          if (seq !== playSeq) return;
+          const enrichedLines = mergeBilingualLrc(enriched.main, enriched.translation);
+          if (countTranslatedLines(enrichedLines) > 0) {
+            putCachedLyric(track.id, enrichedLines);
+            musicStore.setState({ lyrics: enrichedLines });
+            pushLyricsToNative(track.id, enrichedLines, musicStore.getState().lyricOffsetMs);
+            void musicBridgeCacheLyric(track.id, JSON.stringify(enriched));
+          }
+        }
         return;
       }
     }
     const bundle = await fetchTrackLyricBundle(source, track, { isCached });
     if (seq !== playSeq) return;
+    if (!isPrivateSource) bilingualCheckedTrackIds.add(track.id);
     const lines = mergeBilingualLrc(bundle.main, bundle.translation);
     putCachedLyric(track.id, lines);
     musicStore.setState({
@@ -401,7 +478,7 @@ function adoptNativeTrackSwitch(trackId: string, stateSnap?: MusicStateEvent): v
 
   clearPrefetchTimer();
   prefetchedSeq = 0;
-  plannedShuffleNextId = '';
+  promotePendingShuffleRoundIfMatched(found.id);
   const seq = ++playSeq;
   handedOffSeq = seq;
   const nextStatus = stateSnap?.status ?? 'playing';
@@ -438,12 +515,24 @@ function adoptNativeTrackSwitch(trackId: string, stateSnap?: MusicStateEvent): v
   void refreshOfflineCacheIndex();
 }
 
-/** 返回前台时主动对齐原生服务当前曲目、进度与后台自动缓存清单 */
+/** 返回前台时主动对齐原生服务当前曲目、进度、后台洗牌历史与自动缓存清单 */
 export async function syncPlaybackStateFromNative(): Promise<void> {
   ensureControllerInitialized();
   const nativeSt = await musicBridgeGetStatus();
   if (!nativeSt) return;
   const st = musicStore.getState();
+  if (
+    st.loopMode === 'shuffle' &&
+    Array.isArray(nativeSt.shuffleOrder) &&
+    nativeSt.shuffleOrder.length > 0 &&
+    st.queue.length > 0
+  ) {
+    const qIds = st.queue.slice(0, 500).map((t) => t.id);
+    shuffleOrder = reconcileShuffleOrder(nativeSt.shuffleOrder, qIds, nativeSt.trackId || st.currentTrack?.id);
+    pendingNextRoundShuffleOrder = null;
+    const cleanQueueIds = qIds.map((id) => ({ id }) as NativeQueueTrackItem);
+    lastSyncedQueueSig = buildQueueSyncSig(st, cleanQueueIds, shuffleOrder);
+  }
   if (!nativeSt.trackId) {
     if (
       nativeSt.status === 'idle' &&
@@ -524,6 +613,7 @@ function ensureControllerInitialized(): void {
       s.activeSourceId !== prevSyncSlice.activeSourceId ||
       curTrackSourceId !== prevSyncSlice.currentTrackSourceId
     ) {
+      const enteredShuffle = s.loopMode === 'shuffle' && prevSyncSlice.loopMode !== 'shuffle';
       prevSyncSlice = {
         queue: s.queue,
         loopMode: s.loopMode,
@@ -533,6 +623,13 @@ function ensureControllerInitialized(): void {
         activeSourceId: s.activeSourceId,
         currentTrackSourceId: curTrackSourceId,
       };
+      if (enteredShuffle && s.queue.length > 0) {
+        shuffleOrder = buildShuffleOrder(
+          s.queue.slice(0, 500).map((t) => t.id),
+          s.currentTrack?.id,
+        );
+        pendingNextRoundShuffleOrder = null;
+      }
       syncNativePlaybackEngine(false);
     }
   });
@@ -669,12 +766,15 @@ export async function refreshOfflineCacheIndex(): Promise<number> {
 export async function playTrack(
   track: MusicTrack,
   queue?: MusicTrack[],
-  opts?: { bypassStreamCache?: boolean },
+  opts?: {
+    bypassStreamCache?: boolean;
+    preserveShufflePosition?: boolean;
+    freshShuffleDeck?: boolean;
+  },
 ): Promise<void> {
   ensureControllerInitialized();
   clearPrefetchTimer();
   prefetchedSeq = 0;
-  plannedShuffleNextId = '';
   const seq = ++playSeq;
   desiredPlaying = true;
   currentPlayedFromStreamCache = false;
@@ -687,6 +787,28 @@ export async function playTrack(
   const prevTrack = st.currentTrack;
   const wasActive = st.status === 'playing' || st.status === 'loading';
   const nextQueue = queue && queue.length > 0 ? queue : st.queue.length > 0 ? st.queue : [track];
+  if (st.loopMode === 'shuffle' && nextQueue.length > 1) {
+    const qIds = nextQueue.slice(0, 500).map((t) => t.id);
+    if (opts?.freshShuffleDeck) {
+      shuffleOrder = buildShuffleOrder(qIds, track.id);
+      pendingNextRoundShuffleOrder = null;
+    } else if (opts?.preserveShufflePosition) {
+      promotePendingShuffleRoundIfMatched(track.id);
+      ensureShuffleDeckForQueue(nextQueue, track.id);
+    } else {
+      const sameQueueAsDeck =
+        shuffleOrder.length > 0 && qIds.some((id) => shuffleOrder.includes(id));
+      if (sameQueueAsDeck) {
+        ensureShuffleDeckForQueue(nextQueue, prevTrack?.id ?? track.id);
+        if (prevTrack && prevTrack.id !== track.id && shuffleOrder.includes(prevTrack.id)) {
+          shuffleOrder = moveTrackAfterCurrentInShuffle(shuffleOrder, prevTrack.id, track.id);
+        }
+      } else {
+        shuffleOrder = buildShuffleOrder(qIds, track.id);
+      }
+      pendingNextRoundShuffleOrder = null;
+    }
+  }
   const isCached = getCachedTrackBytes(st.cachedMap, track.id) > 0;
   const cachedLyrics = lyricCache.get(track.id);
 
@@ -807,7 +929,7 @@ export async function stopAndDismissMusic(): Promise<void> {
   ensureControllerInitialized();
   clearPrefetchTimer();
   prefetchedSeq = 0;
-  plannedShuffleNextId = '';
+  pendingNextRoundShuffleOrder = null;
   desiredPlaying = false;
   playSeq += 1;
   handedOffSeq = 0;
@@ -840,23 +962,35 @@ export async function playNextTrack(): Promise<void> {
   ensureControllerInitialized();
   const st = musicStore.getState();
   if (st.queue.length === 0) return;
-  const curIdx = st.currentTrack ? st.queue.findIndex((t) => t.id === st.currentTrack?.id) : -1;
-  let nextIdx = 0;
   if (st.loopMode === 'shuffle' && st.queue.length > 1) {
-    const plannedIdx = plannedShuffleNextId
-      ? st.queue.findIndex((t) => t.id === plannedShuffleNextId && t.id !== st.currentTrack?.id)
-      : -1;
-    plannedShuffleNextId = '';
-    if (plannedIdx >= 0) {
-      nextIdx = plannedIdx;
+    const deck = ensureShuffleDeckForQueue(st.queue, st.currentTrack?.id);
+    const curId = st.currentTrack?.id ?? '';
+    const deckIdx = curId ? deck.indexOf(curId) : -1;
+    let targetId = '';
+    if (deckIdx >= 0 && deckIdx + 1 < deck.length) {
+      targetId = deck[deckIdx + 1];
     } else {
-      do {
-        nextIdx = Math.floor(Math.random() * st.queue.length);
-      } while (nextIdx === curIdx);
+      const validPending =
+        pendingNextRoundShuffleOrder &&
+        pendingNextRoundShuffleOrder.length === deck.length &&
+        pendingNextRoundShuffleOrder[0] !== curId;
+      if (validPending && pendingNextRoundShuffleOrder) {
+        shuffleOrder = [...pendingNextRoundShuffleOrder];
+        pendingNextRoundShuffleOrder = null;
+        targetId = shuffleOrder[0] ?? '';
+      } else {
+        const step = stepShuffleNext(deck, curId);
+        shuffleOrder = step.deck;
+        pendingNextRoundShuffleOrder = null;
+        targetId = step.nextId;
+      }
     }
-  } else {
-    nextIdx = (curIdx + 1) % st.queue.length;
+    const targetTrack = st.queue.find((t) => t.id === targetId) ?? st.queue[0];
+    await playTrack(targetTrack, st.queue, { preserveShufflePosition: true });
+    return;
   }
+  const curIdx = st.currentTrack ? st.queue.findIndex((t) => t.id === st.currentTrack?.id) : -1;
+  const nextIdx = (curIdx + 1) % st.queue.length;
   await playTrack(st.queue[nextIdx], st.queue);
 }
 
@@ -864,6 +998,13 @@ export async function playPrevTrack(): Promise<void> {
   ensureControllerInitialized();
   const st = musicStore.getState();
   if (st.queue.length === 0) return;
+  if (st.loopMode === 'shuffle' && st.queue.length > 1) {
+    const deck = ensureShuffleDeckForQueue(st.queue, st.currentTrack?.id);
+    const prevId = stepShufflePrev(deck, st.currentTrack?.id);
+    const prevTrack = st.queue.find((t) => t.id === prevId) ?? st.queue[0];
+    await playTrack(prevTrack, st.queue, { preserveShufflePosition: true });
+    return;
+  }
   const curIdx = st.currentTrack ? st.queue.findIndex((t) => t.id === st.currentTrack?.id) : 0;
   const safeIdx = curIdx >= 0 ? curIdx : 0;
   const prevIdx = (safeIdx - 1 + st.queue.length) % st.queue.length;
@@ -1103,9 +1244,52 @@ export async function resetLyricOffset(): Promise<void> {
 
 export async function toggleTranslationDisplay(): Promise<void> {
   ensureControllerInitialized();
-  const next = !musicStore.getState().showTranslation;
-  setShowTranslation(next);
-  await musicBridgeSetDesktopLyricConfig({ showTranslation: next });
+  const st = musicStore.getState();
+  const hasTrans = countTranslatedLines(st.lyrics) > 0;
+  if (hasTrans) {
+    const next = !st.showTranslation;
+    setShowTranslation(next);
+    await musicBridgeSetDesktopLyricConfig({ showTranslation: next });
+    return;
+  }
+  const track = st.currentTrack;
+  if (!track || st.lyrics.length === 0) {
+    showToast('当前曲目暂无歌词');
+    return;
+  }
+  if (st.lyricsLoading) return;
+  if (!st.showTranslation) {
+    setShowTranslation(true);
+    await musicBridgeSetDesktopLyricConfig({ showTranslation: true });
+  }
+  if (bilingualCheckedTrackIds.has(track.id)) {
+    showToast('暂未找到该曲官方中文译文');
+    return;
+  }
+  const seq = playSeq;
+  const source = resolveSourceForTrack(st.sources, st.activeSourceId, track);
+  const isCached = getCachedTrackBytes(st.cachedMap, track.id) > 0;
+  musicStore.setState({ lyricsLoading: true });
+  const bundle = await fetchTrackLyricBundle(source, track, {
+    isCached: false,
+    allowPublicFallback: true,
+    forceBilingualLookup: true,
+  });
+  if (seq !== playSeq) return;
+  bilingualCheckedTrackIds.add(track.id);
+  const lines = mergeBilingualLrc(bundle.main, bundle.translation);
+  if (countTranslatedLines(lines) > 0) {
+    putCachedLyric(track.id, lines);
+    musicStore.setState({ lyrics: lines, lyricsLoading: false });
+    pushLyricsToNative(track.id, lines, musicStore.getState().lyricOffsetMs);
+    if (isCached && bundle.main) {
+      void musicBridgeCacheLyric(track.id, JSON.stringify(bundle));
+    }
+    showToast('已匹配官方中文译文');
+  } else {
+    musicStore.setState({ lyricsLoading: false });
+    showToast('暂未找到该曲官方中文译文');
+  }
 }
 
 export async function updateDesktopLyricConfig(
@@ -1157,18 +1341,34 @@ export async function openDesktopLyricPermission(): Promise<boolean> {
 export function playNextInQueue(track: MusicTrack): void {
   ensureControllerInitialized();
   enqueuePlayNext(track);
+  const st = musicStore.getState();
+  if (st.loopMode === 'shuffle' && st.queue.length > 1) {
+    ensureShuffleDeckForQueue(st.queue, st.currentTrack?.id);
+    if (st.currentTrack) {
+      shuffleOrder = moveTrackAfterCurrentInShuffle(shuffleOrder, st.currentTrack.id, track.id);
+      pendingNextRoundShuffleOrder = null;
+      syncNativePlaybackEngine(false);
+    }
+  }
   showToast(`已将「${track.title}」设为下一首播放`);
 }
 
 /** 播放收藏歌单（供悬浮桌宠一键音乐键及冷唤醒自动播放调用） */
 export async function playFavoritePlaylist(): Promise<boolean> {
   ensureControllerInitialized();
-  const { favorites } = musicStore.getState();
+  const { favorites, loopMode } = musicStore.getState();
   if (favorites.length === 0) {
     showToast('还没有收藏的歌曲，先去自由音乐搜索添加几首吧');
     return false;
   }
-  await playTrack(favorites[0], favorites);
+  if (loopMode === 'shuffle' && favorites.length > 1) {
+    shuffleOrder = buildShuffleOrder(favorites.slice(0, 500).map((t) => t.id));
+    pendingNextRoundShuffleOrder = null;
+    const first = favorites.find((t) => t.id === shuffleOrder[0]) ?? favorites[0];
+    await playTrack(first, favorites, { preserveShufflePosition: true });
+  } else {
+    await playTrack(favorites[0], favorites);
+  }
   const after = musicStore.getState();
   return after.status === 'playing' || after.status === 'loading';
 }
@@ -1190,11 +1390,13 @@ export async function syncFavoritesManifestToNative(accentHex?: string): Promise
   return clean;
 }
 
-/** 仅供单测清理内存直链与歌词热缓存 */
+/** 仅供单测清理内存直链、歌词热缓存与洗牌牌堆 */
 export function __resetMusicControllerCacheForTest(): void {
   clearPrefetchTimer();
   prefetchedSeq = 0;
-  plannedShuffleNextId = '';
+  shuffleOrder = [];
+  pendingNextRoundShuffleOrder = null;
+  bilingualCheckedTrackIds.clear();
   lastSyncedQueueSig = '';
   lastSyncedLxSig = '';
   inflightNativeSync = Promise.resolve();
@@ -1207,4 +1409,9 @@ export function __resetMusicControllerCacheForTest(): void {
   currentStreamCacheKey = '';
   batchCacheCancelled = false;
   batchCacheRunning = false;
+}
+
+/** 仅供单测读取当前洗牌牌堆顺序 */
+export function __getShuffleOrderForTest(): string[] {
+  return [...shuffleOrder];
 }

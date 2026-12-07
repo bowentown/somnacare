@@ -342,6 +342,178 @@ public final class MusicPlayerLogic {
         return (cur - 1 + size) % size;
     }
 
+    /** 判定译文行是否为 QQ/网易云常见的纯占位标记（如 //、///、-），避免冒充真实中文译文 */
+    public static boolean isPlaceholderTranslation(String text) {
+        if (text == null) return true;
+        String trimmed = text.trim();
+        if (trimmed.isEmpty()) return true;
+        return trimmed.matches("^[/\\\\\\-—_·•.\\s]+$");
+    }
+
+    /** 真洗牌单步推进结果（含是否进入新一轮洗牌与新牌堆） */
+    public static final class ShuffleStepResult {
+        public final String nextId;
+        public final List<String> deck;
+        public final boolean reshuffled;
+
+        public ShuffleStepResult(String nextId, List<String> deck, boolean reshuffled) {
+            this.nextId = nextId != null ? nextId : "";
+            this.deck = deck != null ? deck : Collections.<String>emptyList();
+            this.reshuffled = reshuffled;
+        }
+    }
+
+    /**
+     * 构造 Fisher-Yates 真洗牌牌堆：
+     * - 若指定 anchorTrackId 且位于队列内，将其固定于牌堆下标 0，其余曲目均匀洗入 1..n-1；
+     * - 若指定 avoidFirstId（常用于跨轮重洗防首尾撞歌）且 n > 1，确保下标 0 不等于 avoidFirstId。
+     */
+    public static List<String> buildShuffleOrder(
+            List<String> queueIds,
+            String anchorTrackId,
+            String avoidFirstId,
+            java.util.Random rng
+    ) {
+        if (queueIds == null || queueIds.isEmpty()) return Collections.emptyList();
+        java.util.LinkedHashSet<String> unique = new java.util.LinkedHashSet<>();
+        for (String id : queueIds) {
+            if (id != null && !id.trim().isEmpty()) unique.add(id.trim());
+        }
+        if (unique.isEmpty()) return Collections.emptyList();
+        java.util.Random r = rng != null ? rng : new java.util.Random();
+        String anchor = (anchorTrackId != null && unique.contains(anchorTrackId.trim()))
+                ? anchorTrackId.trim() : null;
+        java.util.ArrayList<String> rest = new java.util.ArrayList<>(unique.size());
+        for (String id : unique) {
+            if (anchor != null && anchor.equals(id)) continue;
+            rest.add(id);
+        }
+        for (int i = rest.size() - 1; i > 0; i--) {
+            int j = r.nextInt(i + 1);
+            String tmp = rest.get(i);
+            rest.set(i, rest.get(j));
+            rest.set(j, tmp);
+        }
+        java.util.ArrayList<String> deck = new java.util.ArrayList<>(unique.size());
+        if (anchor != null) {
+            deck.add(anchor);
+            deck.addAll(rest);
+        } else {
+            deck.addAll(rest);
+            if (deck.size() > 1 && avoidFirstId != null && avoidFirstId.equals(deck.get(0))) {
+                int swapIdx = 1 + r.nextInt(deck.size() - 1);
+                String tmp = deck.get(0);
+                deck.set(0, deck.get(swapIdx));
+                deck.set(swapIdx, tmp);
+            }
+        }
+        return deck;
+    }
+
+    /**
+     * 对齐现有牌堆与最新队列：
+     * - 保留仍在队列中的原牌堆顺序（不丢失已听历史与未播顺序）；
+     * - 新增曲目随机插入当前曲目之后，保证本轮也能听到新加曲目且不打乱上一首历史；
+     * - 若与旧牌堆毫无交集则直接重新洗牌。
+     */
+    public static List<String> reconcileShuffleOrder(
+            List<String> existingOrder,
+            List<String> queueIds,
+            String anchorTrackId,
+            java.util.Random rng
+    ) {
+        if (queueIds == null || queueIds.isEmpty()) return Collections.emptyList();
+        java.util.LinkedHashSet<String> validSet = new java.util.LinkedHashSet<>();
+        for (String id : queueIds) {
+            if (id != null && !id.trim().isEmpty()) validSet.add(id.trim());
+        }
+        if (validSet.isEmpty()) return Collections.emptyList();
+        if (existingOrder == null || existingOrder.isEmpty()) {
+            return buildShuffleOrder(queueIds, anchorTrackId, null, rng);
+        }
+
+        java.util.ArrayList<String> kept = new java.util.ArrayList<>(validSet.size());
+        java.util.HashSet<String> seen = new java.util.HashSet<>();
+        for (String id : existingOrder) {
+            if (id != null && validSet.contains(id) && seen.add(id)) {
+                kept.add(id);
+            }
+        }
+        if (kept.isEmpty()) {
+            return buildShuffleOrder(queueIds, anchorTrackId, null, rng);
+        }
+        if (kept.size() == validSet.size()) {
+            return kept;
+        }
+
+        java.util.Random r = rng != null ? rng : new java.util.Random();
+        java.util.ArrayList<String> added = new java.util.ArrayList<>();
+        for (String id : validSet) {
+            if (!seen.contains(id)) added.add(id);
+        }
+        int curIdx = (anchorTrackId != null && !anchorTrackId.isEmpty()) ? kept.indexOf(anchorTrackId) : -1;
+        int minInsert = curIdx >= 0 ? (curIdx + 1) : 0;
+        for (String id : added) {
+            int span = Math.max(1, kept.size() - minInsert + 1);
+            int pos = Math.min(kept.size(), minInsert + r.nextInt(span));
+            kept.add(pos, id);
+        }
+        return kept;
+    }
+
+    /** 在洗牌牌堆中将指定曲目移动到当前曲目紧后（用于「下一首播放」与手动点选） */
+    public static List<String> moveTrackAfterCurrentInShuffle(
+            List<String> deck,
+            String currentId,
+            String targetId
+    ) {
+        if (deck == null || deck.isEmpty() || targetId == null || targetId.isEmpty()) {
+            return deck != null ? new java.util.ArrayList<>(deck) : Collections.<String>emptyList();
+        }
+        java.util.ArrayList<String> out = new java.util.ArrayList<>(deck);
+        if (targetId.equals(currentId)) return out;
+        int existingIdx = out.indexOf(targetId);
+        if (existingIdx >= 0) {
+            out.remove(existingIdx);
+        }
+        int curIdx = (currentId != null && !currentId.isEmpty()) ? out.indexOf(currentId) : -1;
+        int insertAt = curIdx >= 0 ? Math.min(out.size(), curIdx + 1) : 0;
+        out.add(insertAt, targetId);
+        return out;
+    }
+
+    /** 真洗牌推进下一首：轮内严格按牌堆顺推（绝不重复），到达轮末时重洗新一轮并防首尾撞歌 */
+    public static ShuffleStepResult stepShuffleNext(
+            List<String> deck,
+            String currentId,
+            java.util.Random rng
+    ) {
+        if (deck == null || deck.isEmpty()) {
+            return new ShuffleStepResult("", Collections.<String>emptyList(), false);
+        }
+        if (deck.size() == 1) {
+            return new ShuffleStepResult(deck.get(0), new java.util.ArrayList<>(deck), false);
+        }
+        int curIdx = (currentId != null && !currentId.isEmpty()) ? deck.indexOf(currentId) : -1;
+        if (curIdx >= 0 && curIdx + 1 < deck.size()) {
+            return new ShuffleStepResult(deck.get(curIdx + 1), new java.util.ArrayList<>(deck), false);
+        }
+        List<String> fresh = buildShuffleOrder(deck, null, currentId, rng);
+        String nextId = fresh.isEmpty() ? "" : fresh.get(0);
+        return new ShuffleStepResult(nextId, fresh, true);
+    }
+
+    /** 真洗牌回退上一首：严格沿当前牌堆逆序回退真实听歌历史 */
+    public static String stepShufflePrev(List<String> deck, String currentId) {
+        if (deck == null || deck.isEmpty()) return "";
+        if (deck.size() == 1) return deck.get(0);
+        int curIdx = (currentId != null && !currentId.isEmpty()) ? deck.indexOf(currentId) : -1;
+        if (curIdx > 0) {
+            return deck.get(curIdx - 1);
+        }
+        return deck.get(deck.size() - 1);
+    }
+
     /** 离线缓存 LRU 条目元信息（供 500MB 自动淘汰纯逻辑计算） */
     public static final class CacheEntryMeta {
         public final String key;

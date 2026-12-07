@@ -84,8 +84,8 @@ export const MusicVinylDisc: React.FC<MusicVinylDiscProps> = ({
             />
             <span
               aria-hidden="true"
-              className="absolute top-[7px] left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full"
-              style={{ backgroundColor: theme.accentHex }}
+              className="absolute top-[7px] left-1/2 w-1.5 h-1.5 rounded-full"
+              style={{ backgroundColor: theme.accentHex, transform: 'translateX(-50%)' }}
             />
             <Music2 className={`w-8 h-8 ${theme.accentText}`} />
           </>

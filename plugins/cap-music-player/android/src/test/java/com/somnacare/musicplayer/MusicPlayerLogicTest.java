@@ -7,6 +7,7 @@ import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -211,5 +212,57 @@ public class MusicPlayerLogicTest {
         assertNull(MusicPlayerLogic.normalizeHttpsUrl("https://[0:0:0:0:0:0:0:1]/api"));
         assertNull(MusicPlayerLogic.normalizeHttpsUrl("https://[::ffff:127.0.0.1]/api"));
         assertEquals("It's \"Moon\" & Star", MusicPlayerLogic.decodeHtmlEntities("It&apos;s &quot;Moon&quot; &amp; Star"));
+    }
+
+    @Test
+    public void fisherYatesShuffleDeckAvoidsRepeatsAndSupportsPrevHistory() {
+        java.util.List<String> ids = java.util.Arrays.asList("t1", "t2", "t3", "t4", "t5", "t6");
+        java.util.Random rng = new java.util.Random(42L);
+        java.util.List<String> deck = MusicPlayerLogic.buildShuffleOrder(ids, "t3", null, rng);
+        assertEquals(6, deck.size());
+        assertEquals("t3", deck.get(0));
+        assertEquals(new java.util.HashSet<>(ids), new java.util.HashSet<>(deck));
+
+        // 完整推进一轮 6 首，严禁中途出现任何重复，且每一首点上一首均准确退回历史上一曲
+        java.util.List<String> visited = new java.util.ArrayList<>();
+        String cur = deck.get(0);
+        visited.add(cur);
+        for (int i = 0; i < 5; i++) {
+            MusicPlayerLogic.ShuffleStepResult step = MusicPlayerLogic.stepShuffleNext(deck, cur, rng);
+            assertFalse(step.reshuffled);
+            assertEquals(cur, MusicPlayerLogic.stepShufflePrev(deck, step.nextId));
+            cur = step.nextId;
+            visited.add(cur);
+        }
+        assertEquals(6, new java.util.HashSet<>(visited).size());
+
+        // 到达轮末再推进应触发新一轮重洗，且新轮首曲绝不与旧轮末曲撞歌
+        String lastOfRound1 = cur;
+        for (int trial = 0; trial < 30; trial++) {
+            MusicPlayerLogic.ShuffleStepResult nextRound = MusicPlayerLogic.stepShuffleNext(deck, lastOfRound1, new java.util.Random(trial));
+            assertTrue(nextRound.reshuffled);
+            assertEquals(6, nextRound.deck.size());
+            assertNotEquals(lastOfRound1, nextRound.nextId);
+            assertEquals(nextRound.nextId, nextRound.deck.get(0));
+        }
+
+        // 队列新增曲目后对齐牌堆：保留已播放前缀顺序，新曲插入当前曲之后
+        java.util.List<String> expanded = java.util.Arrays.asList("t1", "t2", "t3", "t4", "t5", "t6", "t7");
+        java.util.List<String> reconciled = MusicPlayerLogic.reconcileShuffleOrder(deck, expanded, deck.get(2), new java.util.Random(7L));
+        assertEquals(7, reconciled.size());
+        assertEquals(deck.get(0), reconciled.get(0));
+        assertEquals(deck.get(1), reconciled.get(1));
+        assertEquals(deck.get(2), reconciled.get(2));
+        assertTrue(reconciled.indexOf("t7") > 2);
+
+        // 下一首插队：将目标移至当前曲紧后
+        java.util.List<String> moved = MusicPlayerLogic.moveTrackAfterCurrentInShuffle(deck, deck.get(1), deck.get(5));
+        assertEquals(deck.get(5), moved.get(2));
+
+        // 译文占位行判定
+        assertTrue(MusicPlayerLogic.isPlaceholderTranslation("//"));
+        assertTrue(MusicPlayerLogic.isPlaceholderTranslation("  ///  "));
+        assertTrue(MusicPlayerLogic.isPlaceholderTranslation(""));
+        assertFalse(MusicPlayerLogic.isPlaceholderTranslation("这是一句真实的中文译文"));
     }
 }

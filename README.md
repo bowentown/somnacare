@@ -12,7 +12,7 @@
 
 [![Build APK](https://github.com/bowentown/somnacare/actions/workflows/build-apk.yml/badge.svg)](../../actions/workflows/build-apk.yml)
 [![Release](https://img.shields.io/badge/下载-最新%20Release-blue)](../../releases/latest)
-[![Guardrails](https://img.shields.io/badge/护栏-46%20条%20·%20650%2B%20断言-green)](#-质量与验证)
+[![Guardrails](https://img.shields.io/badge/护栏-15%20条静态%2F产物门禁%20·%20全栈单测%20%2B%20E2E-green)](#-质量与验证)
 [![License](https://img.shields.io/badge/License-MIT-yellow)](#-许可证与致谢)
 ![Platform](https://img.shields.io/badge/platform-Android%207%2B-3ddc84)
 
@@ -32,7 +32,7 @@
 
 它建立在这三条承诺上：
 
-- **🔌 离线优先** —— 所有睡眠数据只存在你的手机里。没有账号、没有上传、没有后台偷偷联网；联网只发生在你主动点击的时刻（检查更新 / 下载 AI 模型 / AI 对话）。
+- **🔌 核心离线优先** —— 所有核心睡眠记录、统计分析、助眠音景与规则评估均在手机本地运行，没有账号、没有后台静默上传；联网仅发生在你主动配置并触发的扩展动作（应用更新检查、GKD 规则手动刷新、自填 API Key 的云端 AI 对话，或你自行导入的自由音乐音源与歌词检索）。
 - **📏 数据诚实** —— 没有体动或脑波传感器，就不会假装测出了深睡和 REM。所有分期都是模型估算并在界面上明确标注；零记录的夜晚不生成假报告，AI 被禁止编造任何数字。
 - **🔒 隐私默认** —— 不上传任何音频；备份文件自动剥离 API 密钥；广告跳过规则全本地运行。
 
@@ -44,7 +44,8 @@
 | 🤖 | **自动提议**（可选） | 授权"使用情况访问"后，从屏幕亮灭时刻推算昨晚作息，醒来点一下确认即完成记录 |
 | ⌚ | **床头夜钟伴眠** | 全屏暗色监测页，实时环境声级 + 频谱可视化（本地计算，不上传任何音频） |
 | 📊 | **趋势与洞察** | 起卧时段哑铃图、得分曲线、分期估算、月历点选、就诊摘要导出 |
-| ✨ | **AI 顾问** | 本地洞察引擎 + 三引擎自由切换（DeepSeek 云端 / 端侧离线模型 / 零配置规则引擎），编造数字会被整条拒收 |
+| ✨ | **AI 顾问** | 本地临床规则引擎（零配置离线可用）+ 可选云端直连（DeepSeek / OpenAI 兼容自填 Key），编造数字会被整条拒收 |
+| 🎵 | **自由音乐**（可选扩展） | 兼容洛雪（LX）脚本、Subsonic / Navidrome 与自定义 HTTP 音源；支持歌单导入、双语官方歌词、桌面歌词、听过自动缓存与睡前渐弱定时 |
 | 🐋 | **鲸鱼娘桌宠** | 时段权重驱动的行为系统：午后喝茶、傍晚看书、深夜劝你放下手机；连续达标她真会庆祝 |
 | 🏝️ | **梦境漫游** | 锦鲤池塘 + 旅行图鉴，记录达标攒能量解锁新地点 |
 | 👁 | **护眼健康台** | 全局护眼滤镜、20-20-20 远眺提醒、用眼日报 |
@@ -150,7 +151,7 @@
 
 <details>
 <summary><b>AI 要花钱吗？必须联网吗？</b></summary>
-不必须。默认的本地规则引擎与端侧离线模型（Gemma 3 1B）完全免费离线；想用 DeepSeek 云端时填你自己的 API Key 直连官方接口。
+不必须。默认的本地临床规则引擎完全免费离线；需要更自然的长对话或个性化文案时，可在设置中填入你自己的 DeepSeek 或 OpenAI 兼容 API Key 直连对应接口（旧版端侧 Gemma 模型模式已下线并自动迁移到本地规则引擎）。
 </details>
 
 <details>
@@ -180,22 +181,23 @@ npm run build && npx cap add android && npx cap sync android
 cd android && ./gradlew assembleDebug
 ```
 
-> 不想配环境？推送 `main` 分支 CI 自动构建；**打 `v*` 标签**自动发布到 [Releases](../../releases)。APK 由 CI 用固定签名构建（密钥经 GitHub Secrets 注入，仓库不含任何密钥）——⚠️ keystore 一旦丢失，存量安装将永远无法覆盖更新。开发约定、架构边界与 46 条护栏的接线方式见 [AGENTS.md](AGENTS.md)。
+> 不想配环境？推送 `main` 分支 CI 自动构建；**打 `v*` 标签**自动发布到 [Releases](../../releases)。APK 由 CI 用固定签名构建（密钥经 GitHub Secrets 注入，仓库不含任何密钥）——⚠️ keystore 一旦丢失，存量安装将永远无法覆盖更新。开发约定、架构边界与门禁的接线方式见 [AGENTS.md](AGENTS.md)。
 
 ## ✅ 质量与验证
 
 这个项目把"验证体系"当作与功能同等重要的部分来建设：
 
-- **46 条静态护栏（650+ 项断言）**：睡眠模型数值边界、提议闸门语义（含跨午夜圆周中位）、备份凭据剥离与字段白名单、文案纪律（无医疗声称/机制因果）、桌宠行为形状……全部接入 CI，关键护栏带**反向自检**（把坏实现喂进同一断言路径必须报红）；
-- **变异测试**：对护栏本身做变异测试（66 条已知坏代码形态，全部必须被对应护栏抓住才算绿）；
-- **68 条 Playwright e2e**：五分区渲染、分区跟手滑动、自动提议全链路（含"编数字拒收"）、授权即时生效、备份往返、日历点选、全分区漫游零异常看门狗。
+- **Vitest 领域行为单测**：覆盖睡眠模型、SRI/MSFsc/规律度、提议引擎、黄金样本、夜归属迁移幂等、备份恢复原子回滚与凭据脱敏、分享卡隐私、LLM 提示词隐私、自由音乐洗牌/歌词/源适配等核心不变量；
+- **15 条静态与产物门禁**（`npm run verify` + `npm run verify:css`）：覆盖旧 WebView 兼容（`no-oklch` / `transform-compat` / `class-gen` / 主包体积边界）、基于真实 CSS 色板的 WCAG AA 对比度、禁止临床医疗声称、原生桥安全边界与 APK 构建加固；
+- **Android 7 插件预编译 + 6 模块 JUnit 4 JVM 单测**：原生闹钟、护眼、桌宠、跳广告、使用信号与 Media3 音乐播放核心逻辑均在 CI 自动化验证；
+- **75+ 条 Playwright 浏览器 E2E**：五分区渲染、跟手滑动、自动提议全链路、授权即时生效、备份往返、音乐扩展与零控制台错误看门狗。
 
 ## 🧱 技术栈
 
-- **前端**：React 19 + TypeScript + Vite + Tailwind CSS；Web Audio 实时合成音效；Recharts 图表；unDraw 插画
+- **前端**：React 19 + TypeScript + Vite 8 + Tailwind CSS 4；Web Audio 实时合成音效；Recharts 图表；Three.js 锦鲤池塘（懒加载）
 - **移动端**：Capacitor 8 原生封装（minSdk 24），GitHub Actions 全自动出包
-- **端侧 AI**：wllama + Qwen3-0.6B（Web）/ Google MediaPipe + Gemma 3 1B（Android，mmap 加载、断点续传、流式生成）
-- **原生插件**：护眼滤镜、桌宠行为系统（独立渲染线程）、精确闹钟、使用行为信号、桌面小组件
+- **AI 顾问**：零配置本地临床规则引擎（离线兜底）+ 可选 DeepSeek / OpenAI 兼容云端直连
+- **7 个本地原生插件**：核心闹钟与更新（`cap-sleep-core`）、桌面小组件（`cap-sleep-widgets`）、护眼滤镜（`cap-eye-care`）、桌宠悬浮窗（`cap-pet-overlay`）、广告跳过（`cap-ad-skip`）、使用行为信号（`cap-usage-signal`）、Media3 后台音频与桌面歌词（`cap-music-player`）
 
 <details>
 <summary><b>项目结构</b></summary>
@@ -203,15 +205,22 @@ cd android && ./gradlew assembleDebug
 ```
 somnacare/
 ├── src/
-│   ├── components/        # 五分区 UI、开屏/提醒动画、闹钟管理、混音器等
-│   ├── utils/             # 睡眠评分与分期推演、临床规则引擎、洞察引擎、
-│   │                      # 端侧 LLM、提议引擎与模型、原生闹钟、护眼滤镜、主题系统
-│   └── types/             # 领域模型
-├── plugins/cap-gemma-llm/ # 本地插件（MediaPipe Gemma、护眼服务、桌宠行为系统、桌面小组件）
-├── plugins/cap-usage-signal/ # 使用行为信号（亮屏事件聚合，自动提议数据源）
-├── tools/                 # 截图采集、图标/启动屏生成器、GKD 规则导入、46 条静态护栏
-├── docs/screenshots/      # README 截图
-├── tests/e2e/             # Playwright：smoke / 提议链路 / 全应用流程 / 朋友圈
+│   ├── app/               # 应用根壳、SubpageHost 懒加载二级页栈与全局浮层
+│   ├── shared/            # 状态 Store、44 键统一存储台账与 Backup v3、原生桥、主题与共享 UI
+│   ├── features/          # sleep / trends / intervention / coach / eyecare / pet / updates / extensions(ad-skip, music)
+│   ├── settings/          # 偏好分组主菜单与二级配置页
+│   └── pond/              # 懒加载锦鲤池塘引擎
+├── plugins/               # 7 个本地 Capacitor Android 插件（含 6 模块 JUnit 4 JVM 单测）
+│   ├── cap-sleep-core/    # 闹钟、提醒、应用更新、主题换图标
+│   ├── cap-sleep-widgets/ # 4 款圆角主题桌面小组件
+│   ├── cap-eye-care/      # 全局护眼滤镜、日变与远眺提醒
+│   ├── cap-pet-overlay/   # 鲸鱼娘桌宠悬浮窗与素材
+│   ├── cap-ad-skip/       # 无障碍广告跳过与 GKD 规则
+│   ├── cap-usage-signal/  # 亮屏使用行为信号聚合
+│   └── cap-music-player/  # Media3 ExoPlayer 后台播放、缓存与桌面歌词
+├── tools/                 # 15 条静态/产物门禁、宿主补丁、截图与图标生成、GKD 规则刷新
+├── docs/screenshots/      # README 历史核心界面截图
+├── tests/                 # tests/unit（Vitest 单测）与 tests/e2e（Playwright 端到端回归）
 └── .github/workflows/     # CI：push 自动构建 APK；打 v* tag 自动发 Release
 ```
 
@@ -224,14 +233,14 @@ somnacare/
 ## 📄 许可证与致谢
 
 - **代码**：[MIT](LICENSE)（含素材授权例外一节）
-- **角色美术**（鲸鱼娘桌宠素材）：**不在 MIT 范围内**，非商业授权、须保留署名，署名链见 [`pet/NOTICE.md`](plugins/cap-gemma-llm/android/src/main/assets/pet/NOTICE.md)
+- **角色美术**（鲸鱼娘桌宠素材）：**不在 MIT 范围内**，非商业授权、须保留署名，署名链见 [`pet/NOTICE.md`](plugins/cap-pet-overlay/android/src/main/assets/pet/NOTICE.md)
 - **池塘引擎**（`src/pond/`）：移植自 [nagomi](https://github.com/msk1039/nagomi)（PolyForm Noncommercial 1.0.0），**不在 MIT 范围内**
 - **广告规则**：参考 [GKD_subscription](https://github.com/Lin-arm/GKD_subscription)（构建时拉取并经安全审计）
 - 图表 [Recharts](https://github.com/recharts/recharts) · 插画 [unDraw](https://undraw.co) · 组件语法参考 shadcn/ui Charts / Tremor
 
 ## 📸 截图维护
 
-`docs/screenshots/` 由 [`tools/capture-screenshots.mts`](tools/capture-screenshots.mts) 自动采集（web 预览 = APK 同一套 WebView 渲染，390×844 @2x）。界面迭代后重截：
+`docs/screenshots/` 由 [`tools/capture-screenshots.mts`](tools/capture-screenshots.mts) 自动采集（web 预览 = APK 同一套 WebView 渲染，390×844 @2x）。当前仓库截图保留了核心五分区基线（暂不含自由音乐与最近改版细节），界面大幅更新后可按下方命令重截：
 
 ```bash
 npm run dev &          # 若 dev server 未在跑

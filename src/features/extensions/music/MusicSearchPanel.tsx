@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Music2, Plus, Search } from 'lucide-react';
 import type { ThemeConfig } from '../../../shared/theme/themeStyles';
 import { tapTick } from '../../../shared/utils/haptics';
@@ -36,6 +36,23 @@ export const MusicSearchPanel: React.FC<MusicSearchPanelProps> = ({
   const [searchError, setSearchError] = useState<string | null>(null);
   const [results, setResults] = useState<MusicTrack[]>([]);
   const [selectedPlatform, setSelectedPlatform] = useState<LxPlatformCode | undefined>(undefined);
+  // 请求代次与挂载守卫：切换音源、切换平台、再次发起搜索或卸载后，所有晚到的旧响应/旧报错一律丢弃
+  const searchSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      searchSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    // 外部切换当前音源时也作废所有在途搜索请求
+    searchSeqRef.current += 1;
+    setSearching(false);
+  }, [activeSource?.id]);
 
   const lxPlatforms = useMemo<LxPlatformCode[]>(() => {
     if (!activeSource || activeSource.kind !== 'lx_script' || !activeSource.lxSources) return [];
@@ -62,19 +79,26 @@ export const MusicSearchPanel: React.FC<MusicSearchPanelProps> = ({
       return;
     }
     tapTick();
+    const seq = ++searchSeqRef.current;
+    const reqSource = activeSource;
+    const reqPlatform = selectedPlatform;
     setSearching(true);
     setSearchError(null);
     try {
-      const list = await searchTracks(activeSource, q, selectedPlatform);
+      const list = await searchTracks(reqSource, q, reqPlatform);
+      if (!mountedRef.current || searchSeqRef.current !== seq) return;
       setResults(list);
       if (list.length === 0) {
         setSearchError('未找到匹配的曲目，可尝试更换关键词或切换音源平台');
       }
     } catch (err) {
+      if (!mountedRef.current || searchSeqRef.current !== seq) return;
       setSearchError(err instanceof Error ? err.message : '搜索失败，请检查音源网络配置');
       setResults([]);
     } finally {
-      setSearching(false);
+      if (mountedRef.current && searchSeqRef.current === seq) {
+        setSearching(false);
+      }
     }
   };
 
@@ -118,6 +142,8 @@ export const MusicSearchPanel: React.FC<MusicSearchPanelProps> = ({
                 type="button"
                 onClick={() => {
                   tapTick();
+                  searchSeqRef.current += 1;
+                  setSearching(false);
                   setActiveSource(s.id);
                   setResults([]);
                   setSearchError(null);
@@ -147,7 +173,11 @@ export const MusicSearchPanel: React.FC<MusicSearchPanelProps> = ({
                 aria-pressed={active}
                 onClick={() => {
                   tapTick();
+                  searchSeqRef.current += 1;
+                  setSearching(false);
                   setSelectedPlatform(plat);
+                  setResults([]);
+                  setSearchError(null);
                 }}
                 className={`px-2.5 py-1 rounded-xl text-[11px] font-medium transition-colors cursor-pointer ${
                   active

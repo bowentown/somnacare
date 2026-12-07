@@ -249,12 +249,14 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
         {/* Times */}
         <div className="grid grid-cols-2 gap-2.5">
           <div className={`${innerBg} border ${innerBorder} rounded-2xl px-3.5 py-3`}>
-            <span className="text-[11px] font-medium text-slate-400 flex items-center gap-1.5 mb-1">
+            <label htmlFor="ml-bedtime" className="text-[11px] font-medium text-slate-400 flex items-center gap-1.5 mb-1 cursor-pointer">
               <Clock className={`w-3.5 h-3.5 ${activeTheme.accentText}`} />
               入睡时间
-            </span>
+            </label>
             <input
+              id="ml-bedtime"
               type="time"
+              aria-label="入睡时间"
               value={bedtime}
               onChange={(e) => setBedtime(e.target.value)}
               className={`w-full bg-transparent text-[22px] leading-tight font-semibold text-white font-display tabular-nums focus:outline-none ${activeTheme.focusRing} cursor-pointer`}
@@ -262,12 +264,14 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
           </div>
 
           <div className={`${innerBg} border ${innerBorder} rounded-2xl px-3.5 py-3`}>
-            <span className="text-[11px] font-medium text-slate-400 flex items-center gap-1.5 mb-1">
+            <label htmlFor="ml-wake" className="text-[11px] font-medium text-slate-400 flex items-center gap-1.5 mb-1 cursor-pointer">
               <Clock className="w-3.5 h-3.5 text-amber-400" />
               醒来时间
-            </span>
+            </label>
             <input
+              id="ml-wake"
               type="time"
+              aria-label="醒来时间"
               value={wakeTime}
               onChange={(e) => setWakeTime(e.target.value)}
               className={`w-full bg-transparent text-[22px] leading-tight font-semibold text-white font-display tabular-nums focus:outline-none ${activeTheme.focusRing} cursor-pointer`}
@@ -279,12 +283,15 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
         <div className="grid grid-cols-2 gap-2.5">
           <div className={`${innerBg} border ${innerBorder} rounded-2xl px-3.5 py-3 space-y-2.5`}>
             <div className="flex items-baseline justify-between gap-1">
-              <span className="text-[11px] font-medium text-slate-400">入睡耗时</span>
+              <label htmlFor="ml-latency" className="text-[11px] font-medium text-slate-400 cursor-pointer">入睡耗时</label>
               <span className={`text-[13px] font-semibold font-display tabular-nums ${activeTheme.accentText}`}>
                 {latencyMinutes} 分钟
               </span>
             </div>
-            <div className="relative h-6 flex items-center" data-no-sheet-drag>
+            <div
+              className="relative h-7 flex items-center rounded-xl px-1 -mx-1 focus-within:ring-2 focus-within:ring-white/75 focus-within:bg-white/[0.04] transition-shadow"
+              data-no-sheet-drag
+            >
               <div className="w-full h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
                 <div
                   className="h-full rounded-full"
@@ -294,13 +301,14 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
                   }}
                 />
               </div>
-              <div className="pointer-events-none absolute inset-x-2 top-1/2 -mt-2 h-4">
+              <div className="pointer-events-none absolute inset-x-3 top-1/2 -mt-2 h-4">
                 <span
                   className="absolute top-0 w-4 h-4 rounded-full bg-white shadow-md"
                   style={{ left: `calc(${latencyPct}% - 8px)` }}
                 />
               </div>
               <input
+                id="ml-latency"
                 type="range"
                 aria-label="入睡耗时"
                 min={5}
@@ -315,12 +323,15 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
 
           <div className={`${innerBg} border ${innerBorder} rounded-2xl px-3.5 py-3 space-y-2.5`}>
             <div className="flex items-baseline justify-between gap-1">
-              <span className="text-[11px] font-medium text-slate-400">夜醒次数</span>
+              <label htmlFor="ml-wake-count" className="text-[11px] font-medium text-slate-400 cursor-pointer">夜醒次数</label>
               <span className="text-[13px] font-semibold font-display tabular-nums text-amber-300">
                 {wakeCount} 次
               </span>
             </div>
-            <div className="relative h-6 flex items-center" data-no-sheet-drag>
+            <div
+              className="relative h-7 flex items-center rounded-xl px-1 -mx-1 focus-within:ring-2 focus-within:ring-amber-300/80 focus-within:bg-white/[0.04] transition-shadow"
+              data-no-sheet-drag
+            >
               <div className="w-full h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
                 <div
                   className="h-full rounded-full"
@@ -330,13 +341,14 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
                   }}
                 />
               </div>
-              <div className="pointer-events-none absolute inset-x-2 top-1/2 -mt-2 h-4">
+              <div className="pointer-events-none absolute inset-x-3 top-1/2 -mt-2 h-4">
                 <span
                   className="absolute top-0 w-4 h-4 rounded-full bg-white shadow-md"
                   style={{ left: `calc(${wakePct}% - 8px)` }}
                 />
               </div>
               <input
+                id="ml-wake-count"
                 type="range"
                 aria-label="夜醒次数"
                 min={0}

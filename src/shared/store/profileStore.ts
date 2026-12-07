@@ -95,16 +95,18 @@ export function getCurrentTheme(profile = profileStore.getState().profile): Them
   return APP_THEMES[(profile.themeColor || 'midnight') as keyof typeof APP_THEMES] || APP_THEMES.midnight;
 }
 
-export function updateProfile(updated: ProfileUpdater): void {
+export function updateProfile(updated: ProfileUpdater): boolean {
   const prev = profileStore.getState().profile;
   const patch = typeof updated === 'function' ? updated(prev) : updated;
   const next: UserProfile = { ...prev, ...patch };
-  profileStore.setState({ profile: next });
   try {
     localStorage.setItem(PROFILE_KEY, JSON.stringify(maskProfileSecrets(next)));
+    profileStore.setState({ profile: next });
+    return true;
   } catch (e) {
     console.warn('[storage] 用户档案写入失败', e);
-    showToast('⚠️ 本机存储空间不足，设置修改重启后会丢失');
+    showToast('⚠️ 本机存储空间不足，设置修改未能保存');
+    return false;
   }
 }
 

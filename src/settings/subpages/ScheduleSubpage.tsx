@@ -8,9 +8,7 @@ import { playGentleTap, playWheelDetent } from '../../shared/utils/monumentAudio
 import type { CustomAlarmSetting } from '../../shared/types/sleep';
 import type { ThemeConfig } from '../../shared/theme/themeStyles';
 import { getCurrentTheme, updateProfile, useProfileStore } from '../../shared/store/profileStore';
-import { replaceSleepRecords, useSleepStore } from '../../features/sleep/store/sleepStore';
-import { reclassifyForChronotype } from '../../features/sleep/utils/recordFilter';
-import { relinkLedgerAfterReclassify } from '../../features/pet/services/travelService';
+import { switchChronotypeAtomic, useSleepStore } from '../../features/sleep/store/sleepStore';
 import { AlarmManager } from '../../features/sleep/components/AlarmManager';
 import { computeMSFsc, computeSleepNeed } from '../../features/sleep/utils/sleepScore';
 import { computeSuggestedSchedule } from '../../features/sleep/utils/scheduleSuggestion';
@@ -423,15 +421,7 @@ export const ScheduleSubpage: React.FC = () => {
                 key={opt.key}
                 type="button"
                 onClick={() => {
-                  const prevChronotype = userProfile.chronotype ?? 'night';
-                  if (opt.key === prevChronotype) return;
-                  const reclassified = reclassifyForChronotype(records, opt.key, prevChronotype);
-                  const changed = JSON.stringify(reclassified) !== JSON.stringify(records);
-                  updateProfile({ chronotype: opt.key });
-                  if (changed) {
-                    relinkLedgerAfterReclassify(records, reclassified);
-                    replaceSleepRecords(reclassified);
-                  }
+                  switchChronotypeAtomic(opt.key);
                 }}
                 aria-pressed={active}
                 className={`flex-1 py-2.5 rounded-xl text-[11px] font-bold border transition-transform transition-colors cursor-pointer active:scale-95 ${

@@ -1,7 +1,19 @@
+import {
+  countTranslatedLines,
+  isForeignLyricText,
+  isPlaceholderTranslation,
+  mergeBilingualLrc,
+  parseLrc,
+} from './lrcParser';
 import { getOrBootLxSandbox } from './lxSandboxRunner';
 import { decodeHtmlEntities } from './musicFormatters';
 import { musicHttpRequest, normalizeMusicHttpsUrl } from './nativeMusicBridge';
-import { buildSubsonicAuthParams, fillUrlTemplate } from './platformSearch';
+import {
+  buildSubsonicAuthParams,
+  fillUrlTemplate,
+  rankCrossPlatformMatches,
+  searchPublicMetadataForPlatform,
+} from './platformSearch';
 import type { FetchedLyricBundle, MusicSourceConfig, MusicTrack } from './types';
 
 export { decodeHtmlEntities };
@@ -11,6 +23,28 @@ export interface FetchLyricOptions {
   isCached?: boolean;
   /** 是否允许跨平台公开词库兜底（私有源默认关闭，仅公开洛雪源或用户主动点击匹配时允许） */
   allowPublicFallback?: boolean;
+  /** 用户显式点击「译」时强制向网易云/QQ 官方双语词库补拉一次 */
+  forceBilingualLookup?: boolean;
+}
+
+function cleanUsableTranslationLrc(raw: string | undefined): string | undefined {
+  if (!raw || !raw.trim()) return undefined;
+  const lines = parseLrc(raw).filter((l) => !isPlaceholderTranslation(l.text));
+  return lines.length > 0 ? raw.trim() : undefined;
+}
+
+function parseJsonOrJsonpBody(body: string): any {
+  const trimmed = body.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    return JSON.parse(trimmed);
+  }
+  const m = trimmed.match(/^[\w.$]+\(([\s\S]*)\)\s*;?$/);
+  if (m?.[1]) return JSON.parse(m[1]);
+  const start = trimmed.indexOf('{');
+  const end = trimmed.lastIndexOf('}');
+  if (start >= 0 && end > start) return JSON.parse(trimmed.slice(start, end + 1));
+  return JSON.parse(trimmed);
 }
 
 /** 将 Base64 字符串安全解码为 UTF-8 文本（支持中文 LRC，避免 atob 乱码） */
@@ -89,7 +123,7 @@ async function fetchNeteaseLyric(rawId: string): Promise<FetchedLyricBundle | nu
     if (res.statusCode < 200 || res.statusCode >= 300 || !res.body) return null;
     const json = JSON.parse(res.body);
     const main = String(json?.lrc?.lyric || '').trim();
-    const translation = String(json?.tlyric?.lyric || '').trim() || undefined;
+    const translation = cleanUsableTranslationLrc(String(json?.tlyric?.lyric || ''));
     if (!main) return null;
     return { main, translation };
   } catch {
@@ -144,19 +178,90 @@ async function fetchQqLyric(songmid: string): Promise<FetchedLyricBundle | null>
   if (!songmid) return null;
   try {
     const res = await musicHttpRequest({
-      url: `https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=${encodeURIComponent(songmid)}&format=json&nobase64=1`,
-      headers: { Referer: 'https://y.qq.com/' },
+      url: `https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=${encodeURIComponent(songmid)}&g_tk=5381&format=json&nobase64=1&pcachetime=${Date.now()}`,
+      headers: {
+        Referer: 'https://y.qq.com/',
+        Origin: 'https://y.qq.com',
+      },
       timeoutMs: 8000,
     });
     if (res.statusCode < 200 || res.statusCode >= 300 || !res.body) return null;
-    const json = JSON.parse(res.body);
+    const json = parseJsonOrJsonpBody(res.body);
     const main = decodeQqLrcField(String(json?.lyric || ''));
     if (!main) return null;
-    const translation = decodeQqLrcField(String(json?.trans || '')) || undefined;
+    const translation = cleanUsableTranslationLrc(decodeQqLrcField(String(json?.trans || '')));
     return { main, translation };
   } catch {
     return null;
   }
+}
+
+function hasUsableBilingualPair(bundle: FetchedLyricBundle | null | undefined): boolean {
+  if (!bundle?.main || !bundle.translation) return false;
+  return countTranslatedLines(mergeBilingualLrc(bundle.main, bundle.translation)) >= 2;
+}
+
+/**
+ * 跨平台检索网易云（tlyric）与 QQ 音乐（trans）官方人工双语词库：
+ * 严格使用歌名+歌手双重打分防翻唱误配，优先查网易云（人工双语覆盖率最高），未命中再查 QQ 音乐。
+ */
+async function findCrossPlatformBilingualLyric(
+  track: MusicTrack,
+  alreadyTried?: { platform: 'wy' | 'tx'; rawId: string } | null,
+): Promise<FetchedLyricBundle | null> {
+  const cleanTitle = track.title.trim();
+  if (!cleanTitle) return null;
+  const artistPart = track.artist && track.artist !== '未知艺人' ? track.artist.trim() : '';
+  const query = artistPart ? `${cleanTitle} ${artistPart}` : cleanTitle;
+  const platforms: Array<'wy' | 'tx'> = ['wy', 'tx'];
+
+  for (const plat of platforms) {
+    try {
+      const candidates = await searchPublicMetadataForPlatform(
+        query,
+        track.sourceId || 'lyric-match',
+        plat,
+      );
+      const topMatches = rankCrossPlatformMatches(track, candidates, 2);
+      for (const matched of topMatches) {
+        if (
+          alreadyTried &&
+          alreadyTried.platform === plat &&
+          alreadyTried.rawId &&
+          alreadyTried.rawId === matched.rawId
+        ) {
+          continue;
+        }
+        const bundle =
+          plat === 'wy'
+            ? await fetchNeteaseLyric(matched.rawId)
+            : await fetchQqLyric(String(matched.extra?.songmid || matched.rawId));
+        if (hasUsableBilingualPair(bundle)) {
+          return bundle;
+        }
+      }
+    } catch {
+      // 单平台失败继续尝试下一个官方双语词库
+    }
+  }
+  return null;
+}
+
+/** 将跨平台官方双语译文与当前主歌词择优融合：若时间轴高度契合则保留原主歌词，否则整对采用同源双语保证逐句精准同步 */
+function combineWithCrossPlatformBilingual(
+  primaryMain: string,
+  cross: FetchedLyricBundle,
+): FetchedLyricBundle {
+  if (!primaryMain.trim()) return cross;
+  const crossAlignedCount = countTranslatedLines(mergeBilingualLrc(cross.main, cross.translation));
+  const primaryAlignedCount = countTranslatedLines(mergeBilingualLrc(primaryMain, cross.translation));
+  if (
+    primaryAlignedCount >= 2 &&
+    primaryAlignedCount >= Math.floor(crossAlignedCount * 0.65)
+  ) {
+    return { main: primaryMain, translation: cross.translation };
+  }
+  return cross;
 }
 
 async function fetchLrclibFallback(title: string, artist: string): Promise<FetchedLyricBundle | null> {
@@ -193,9 +298,36 @@ export async function fetchTrackLyricBundle(
     return { main: '' };
   }
 
+  const allowCrossBilingual = !isPrivateSource || Boolean(opts.allowPublicFallback);
+  let crossBilingualAttempted = false;
+  const runCrossBilingualOnce = async (
+    tried?: { platform: 'wy' | 'tx'; rawId: string } | null,
+  ): Promise<FetchedLyricBundle | null> => {
+    if (!allowCrossBilingual || crossBilingualAttempted) return null;
+    crossBilingualAttempted = true;
+    return findCrossPlatformBilingualLyric(track, tried);
+  };
+  const finalizeWithBilingual = async (
+    primary: FetchedLyricBundle | null,
+    tried?: { platform: 'wy' | 'tx'; rawId: string } | null,
+  ): Promise<FetchedLyricBundle | null> => {
+    if (hasUsableBilingualPair(primary)) return primary;
+    if (
+      allowCrossBilingual &&
+      (!primary?.main || isForeignLyricText(primary.main) || opts.forceBilingualLookup)
+    ) {
+      const cross = await runCrossBilingualOnce(tried);
+      if (cross) {
+        return combineWithCrossPlatformBilingual(primary?.main ?? '', cross);
+      }
+    }
+    return primary;
+  };
+
   try {
     if (source?.kind === 'subsonic') {
       const base = normalizeMusicHttpsUrl(source.serverUrl || '');
+      let subBundle: FetchedLyricBundle | null = null;
       if (base) {
         const cleanBase = base.replace(/\/+$/, '');
         const params = buildSubsonicAuthParams(source);
@@ -204,10 +336,15 @@ export async function fetchTrackLyricBundle(
         const res = await musicHttpRequest({ url: `${cleanBase}/rest/getLyrics.view?${params.toString()}` });
         const json = JSON.parse(res.body);
         const subLrc = String(json?.['subsonic-response']?.lyrics?.value || '').trim();
-        if (subLrc) return { main: subLrc };
+        if (subLrc) subBundle = { main: subLrc };
       }
-      if (!opts.allowPublicFallback) return { main: '' };
+      if (!opts.allowPublicFallback) return subBundle ?? { main: '' };
+      if (subBundle) {
+        const enriched = await finalizeWithBilingual(subBundle, null);
+        if (enriched?.main) return enriched;
+      }
     } else if (source?.kind === 'custom_http') {
+      let customBundle: FetchedLyricBundle | null = null;
       if (source.lyricUrlTemplate) {
         const url = fillUrlTemplate(source.lyricUrlTemplate, {
           id: track.rawId,
@@ -222,13 +359,17 @@ export async function fetchTrackLyricBundle(
           const json = JSON.parse(res.body);
           customLrc = String(json?.lyric ?? json?.lrc ?? json?.data?.lyric ?? '').trim();
           const t = String(json?.tlyric ?? json?.translation ?? json?.trans ?? '').trim();
-          if (t) customTrans = t;
+          if (t) customTrans = cleanUsableTranslationLrc(t);
         } catch {
           customLrc = res.body.trim();
         }
-        if (customLrc) return { main: customLrc, translation: customTrans };
+        if (customLrc) customBundle = { main: customLrc, translation: customTrans };
       }
-      if (!opts.allowPublicFallback) return { main: '' };
+      if (!opts.allowPublicFallback) return customBundle ?? { main: '' };
+      if (customBundle) {
+        const enriched = await finalizeWithBilingual(customBundle, null);
+        if (enriched?.main) return enriched;
+      }
     } else if (source?.kind === 'lx_script' && source.scriptCode) {
       const declared = source.lxSources?.[track.platform];
       if (declared?.actions?.includes('lyric')) {
@@ -239,10 +380,15 @@ export async function fetchTrackLyricBundle(
             action: 'lyric',
             info: { musicInfo: { ...(track.extra || {}), id: track.rawId, name: track.title, singer: track.artist } },
           });
-          if (typeof raw === 'string' && raw.trim()) return { main: raw.trim() };
-          if (raw && typeof raw.lyric === 'string' && raw.lyric.trim()) {
-            const tr = typeof raw.tlyric === 'string' && raw.tlyric.trim() ? raw.tlyric.trim() : undefined;
-            return { main: raw.lyric.trim(), translation: tr };
+          let lxBundle: FetchedLyricBundle | null = null;
+          if (typeof raw === 'string' && raw.trim()) lxBundle = { main: raw.trim() };
+          else if (raw && typeof raw.lyric === 'string' && raw.lyric.trim()) {
+            const tr = typeof raw.tlyric === 'string' ? cleanUsableTranslationLrc(raw.tlyric) : undefined;
+            lxBundle = { main: raw.lyric.trim(), translation: tr };
+          }
+          if (lxBundle) {
+            const enriched = await finalizeWithBilingual(lxBundle, null);
+            if (enriched?.main) return enriched;
           }
         } catch {
           // fall through to platform lyric
@@ -254,28 +400,28 @@ export async function fetchTrackLyricBundle(
 
     const durationMs = track.durationSec ? Math.round(track.durationSec * 1000) : 0;
     const kwKeyword = `${track.artist && track.artist !== '未知艺人' ? `${track.artist} - ` : ''}${track.title}`.trim();
+    let triedDirect: { platform: 'wy' | 'tx'; rawId: string } | null = null;
+    let primary: FetchedLyricBundle | null = null;
 
     if (track.platform === 'kw') {
-      const b = await fetchKuwoLyric(track.rawId);
-      if (b) return b;
+      primary = await fetchKuwoLyric(track.rawId);
     } else if (track.platform === 'wy') {
-      const b = await fetchNeteaseLyric(track.rawId);
-      if (b) return b;
+      triedDirect = { platform: 'wy', rawId: track.rawId };
+      primary = await fetchNeteaseLyric(track.rawId);
     } else if (track.platform === 'kg') {
       const hash = String(track.extra?.hash || track.rawId || '');
-      const b = await fetchKugouLyric({ hash, keyword: kwKeyword, durationMs });
-      if (b) return b;
+      primary = await fetchKugouLyric({ hash, keyword: kwKeyword, durationMs });
     } else if (track.platform === 'tx') {
       const songmid = String(track.extra?.songmid || track.rawId || '');
-      const b = await fetchQqLyric(songmid);
-      if (b) return b;
+      triedDirect = { platform: 'tx', rawId: songmid };
+      primary = await fetchQqLyric(songmid);
     } else if (track.platform === 'mg') {
       const lrcUrl = typeof track.extra?.lrcUrl === 'string' ? normalizeMusicHttpsUrl(track.extra.lrcUrl) : null;
       if (lrcUrl) {
         try {
           const res = await musicHttpRequest({ url: lrcUrl, timeoutMs: 8000 });
           if (res.statusCode >= 200 && res.statusCode < 300 && res.body.trim()) {
-            return { main: res.body.trim() };
+            primary = { main: res.body.trim() };
           }
         } catch {
           // fall through
@@ -283,11 +429,28 @@ export async function fetchTrackLyricBundle(
       }
     }
 
+    if (primary?.main) {
+      const enriched = await finalizeWithBilingual(primary, triedDirect);
+      if (enriched?.main) return enriched;
+    }
+
+    // 主平台未拿到歌词时，先尝试网易云/QQ 官方双语词库，再依次回退酷狗与 LRCLIB
+    if (allowCrossBilingual) {
+      const cross = await runCrossBilingualOnce(triedDirect);
+      if (cross?.main) return cross;
+    }
+
     const kgFallback = await fetchKugouLyric({ keyword: kwKeyword, durationMs });
-    if (kgFallback) return kgFallback;
+    if (kgFallback?.main) {
+      const enriched = await finalizeWithBilingual(kgFallback, triedDirect);
+      if (enriched?.main) return enriched;
+    }
 
     const lrcLibFallback = await fetchLrclibFallback(track.title, track.artist);
-    if (lrcLibFallback) return lrcLibFallback;
+    if (lrcLibFallback?.main) {
+      const enriched = await finalizeWithBilingual(lrcLibFallback, triedDirect);
+      if (enriched?.main) return enriched;
+    }
   } catch {
     // 歌词获取失败安静留白
   }

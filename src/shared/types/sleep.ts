@@ -28,6 +28,8 @@ export interface SleepRecord {
   recordSource?: 'onetap' | 'manual' | 'usage';
   /** 这段睡眠是夜睡还是小睡。旧数据缺省视为 'night'（向后兼容）；只在 'nap' 时落字段 */
   kind?: 'night' | 'nap'; // time to fall asleep
+  /** 记录日期口径版本：'night-v1' 表示 date 已按夜归属落盘，即使迁移标记写入失败也不再二次偏移 */
+  dateSchema?: 'night-v1';
   wakeCount: number;
   wakingMood: WakingMood;
   preSleepHabits: string[]; // e.g. ['reading', 'screen_time', 'caffeine', 'hot_bath', 'meditation']

@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import type { ThemeConfig } from '../../../shared/theme/themeStyles';
 import { showToast } from '../../../shared/store/uiStore';
-import { BottomSheet } from '../../../shared/ui';
+import { BottomSheet, Switch } from '../../../shared/ui';
 import { tapTick } from '../../../shared/utils/haptics';
 import { findActiveLyricIndex } from './lrcParser';
 import {
@@ -177,28 +177,18 @@ export const DesktopLyricConfigSheet: React.FC<DesktopLyricConfigSheetProps> = (
                 : '网页预览模式（配置将同步保存，安装 Android APK 后生效）'}
             </p>
           </div>
-          <button
-            type="button"
+          <Switch
             role="switch"
-            aria-label="开启桌面悬浮歌词"
-            aria-checked={desktopLyric.enabled}
-            onClick={() => {
-              tapTick();
+            checked={desktopLyric.enabled}
+            ariaLabel="开启桌面悬浮歌词"
+            onClass={theme.accentBg}
+            onChange={(next) => {
               void applyPatch(
-                { enabled: !desktopLyric.enabled },
-                !desktopLyric.enabled ? '已开启桌面歌词' : '已关闭桌面歌词',
+                { enabled: next },
+                next ? '已开启桌面歌词' : '已关闭桌面歌词',
               );
             }}
-            className={`relative w-11 h-6 rounded-full transition-colors shrink-0 cursor-pointer ${
-              desktopLyric.enabled ? theme.accentBg : 'bg-white/[0.12]'
-            }`}
-          >
-            <span
-              className={`switch-thumb block w-5 h-5 rounded-full bg-white shadow ${
-                desktopLyric.enabled ? 'translate-x-[22px]' : 'translate-x-[2px]'
-              }`}
-            />
-          </button>
+          />
         </div>
 
         {/* 权限引导卡（Android 未授悬浮窗权限时展示） */}
@@ -354,25 +344,15 @@ export const DesktopLyricConfigSheet: React.FC<DesktopLyricConfigSheetProps> = (
               <p className={`text-[12px] font-medium ${theme.textSecondary}`}>双行优先显示译文</p>
               <p className={`text-[10.5px] ${theme.textMuted}`}>外语歌曲自动配对中文译文，无译文时显示下一句预告</p>
             </div>
-            <button
-              type="button"
+            <Switch
               role="switch"
-              aria-label="双行优先显示译文"
-              aria-checked={showTranslation}
-              onClick={() => {
-                tapTick();
-                void applyPatch({ showTranslation: !showTranslation });
+              checked={showTranslation}
+              ariaLabel="双行优先显示译文"
+              onClass={theme.accentBg}
+              onChange={(next) => {
+                void applyPatch({ showTranslation: next });
               }}
-              className={`relative w-10 h-5 rounded-full transition-colors shrink-0 cursor-pointer ${
-                showTranslation ? theme.accentBg : 'bg-white/[0.12]'
-              }`}
-            >
-              <span
-                className={`switch-thumb block w-4 h-4 rounded-full bg-white shadow ${
-                  showTranslation ? 'translate-x-[22px]' : 'translate-x-[2px]'
-                }`}
-              />
-            </button>
+            />
           </div>
 
           {/* 5. 字号滑杆 */}

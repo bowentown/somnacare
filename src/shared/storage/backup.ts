@@ -11,6 +11,7 @@ import {
   recordDateMigrationDone,
   markRecordDateMigrationDone,
   migrateRecordDatesToNightKey,
+  stampNightDateSchema,
   MIGRATION_KEY,
 } from '../../features/sleep/utils/recordDateMigration';
 import { sanitizeRecord } from '../../features/sleep/utils/recordSanitize';
@@ -111,11 +112,16 @@ export function buildFullBackup(): FullBackup {
     }
   }
 
+  const hasNightRecords =
+    Array.isArray(records) &&
+    records.length > 0 &&
+    records.every((r) => r && typeof r === 'object' && (r as { dateSchema?: unknown }).dateSchema === 'night-v1');
+
   return {
     app: 'somnacare',
     schema: BACKUP_SCHEMA,
     exportedAt: new Date().toISOString(),
-    dateSchema: recordDateMigrationDone() ? 'night-v1' : undefined,
+    dateSchema: recordDateMigrationDone() || hasNightRecords ? 'night-v1' : undefined,
     records: Array.isArray(records) ? records : [],
     profile: profile as Record<string, unknown> | null,
     travel: travel as Record<string, unknown> | null,
@@ -241,25 +247,42 @@ export function restoreFullBackup(data: FullBackup): {
     ]),
   );
   const snapshot = snapshotKeys.map((k) => [k, localStorage.getItem(k)] as const);
+  const memoryRollbacks: Array<() => void> = [];
   try {
-    return restoreFullBackupInner(data, sanitized);
+    return restoreFullBackupInner(data, sanitized, memoryRollbacks);
   } catch (err) {
-    // 阶段 1：先清空本次写入涉及的全部键，释放配额空间（否则新朋友圈/聊天占满配额时旧记录写回会二次 QuotaExceeded）
-    for (const k of snapshotKeys) {
+    // R4：只识别本次恢复中真正被修改/新增的键，绝不删除原本完好未动的旧键（避免持续写盘失败时误删完好原数据）
+    const dirtyEntries = snapshot.filter(([k, orig]) => {
+      try {
+        return localStorage.getItem(k) !== orig;
+      } catch {
+        return true;
+      }
+    });
+    // 阶段 1：先清空本次真正改动过的键，释放新增配额空间（兼容 R01 低配额回滚）
+    for (const [k] of dirtyEntries) {
       try {
         localStorage.removeItem(k);
       } catch {
         /* ignore */
       }
     }
-    // 阶段 2：按优先级回滚（核心睡眠记录与个人档案最先恢复），并追踪回滚异常
+    // 阶段 2：按优先级回滚真正被改动的键，并追踪回滚异常
     const rollbackFailures: string[] = [];
-    for (const [k, v] of snapshot) {
+    for (const [k, v] of dirtyEntries) {
       if (v === null) continue;
       try {
         localStorage.setItem(k, v);
       } catch {
         rollbackFailures.push(k);
+      }
+    }
+    // 阶段 3（R7）：仅按逆序回滚本次实际提交过的内存切片快照，不碰未参与导入的切片与临时播放队列
+    for (let i = memoryRollbacks.length - 1; i >= 0; i--) {
+      try {
+        memoryRollbacks[i]();
+      } catch {
+        /* ignore */
       }
     }
     if (rollbackFailures.length > 0) {
@@ -273,6 +296,7 @@ export function restoreFullBackup(data: FullBackup): {
 function restoreFullBackupInner(
   data: FullBackup,
   sanitized: SanitizedBackupRecords,
+  memoryRollbacks: Array<() => void>,
 ): {
   records: number;
   moments: number;
@@ -289,6 +313,8 @@ function restoreFullBackupInner(
     const c = (data.profile as any)?.chronotype;
     if (c === 'day' || c === 'irregular') chronotype = c;
     outRecords = migrateRecordDatesToNightKey(outRecords, chronotype).records;
+  } else if (alreadyNight) {
+    outRecords = outRecords.map(stampNightDateSchema);
   }
   localStorage.setItem(KEYS.records, JSON.stringify(outRecords));
   if (alreadyNight) {
@@ -372,7 +398,9 @@ function restoreFullBackupInner(
   if (data.slices && typeof data.slices === 'object' && !Array.isArray(data.slices)) {
     for (const slice of listBackupSlices()) {
       if (Object.prototype.hasOwnProperty.call(data.slices, slice.id)) {
+        const rollbackMem = slice.snapshotMemory?.();
         slice.importSlice((data.slices as Record<string, unknown>)[slice.id]);
+        if (rollbackMem) memoryRollbacks.push(rollbackMem);
         restoredSlices.push(slice.id);
       }
     }

@@ -58,7 +58,7 @@ test('旅程30 评估报告直连云端：自配 Key 时真打 DeepSeek（不再
   await page.waitForLoadState('domcontentloaded');
   await page.waitForTimeout(4200);
   await navTo(page, 'AI顾问');
-  await page.getByRole('button', { name: /睡眠医学完整评估/ }).click();
+  await page.getByRole('button', { name: /睡眠综合评估/ }).click();
   await page.getByRole('button', { name: '生成评估' }).click();
 
   // 报告真的产出（按钮文案只有 analysis 落定后才变"刷新评估"）
@@ -100,7 +100,7 @@ test('旅程31 无 Key：评估完全不出网、直走本地临床规则引擎�
   await page.waitForLoadState('domcontentloaded');
   await page.waitForTimeout(4200);
   await navTo(page, 'AI顾问');
-  await page.getByRole('button', { name: /睡眠医学完整评估/ }).click();
+  await page.getByRole('button', { name: /睡眠综合评估/ }).click();
   await page.getByRole('button', { name: '生成评估' }).click();
 
   await expect(page.getByRole('button', { name: '刷新评估' })).toBeVisible({ timeout: 15000 });
@@ -156,7 +156,7 @@ test('旅程32 报告缓存命中：来源标签随缓存还原（不退回初�
     await page.waitForLoadState('domcontentloaded');
     await page.waitForTimeout(4200);
     await navTo(page, 'AI顾问');
-    await page.getByRole('button', { name: /睡眠医学完整评估/ }).click();
+    await page.getByRole('button', { name: /睡眠综合评估/ }).click();
   };
 
   // 第一次：真直连 → 标签带上模型名（区别于初始值）
@@ -228,7 +228,7 @@ test('旅程33 自建 API：查询可用模型点击填入、保存后 CoachTab 
 
   // 1. 先挂载 AI顾问页（初始为本地临床规则引擎）
   await navTo(page, 'AI顾问');
-  await page.getByRole('button', { name: /睡眠医学完整评估/ }).click();
+  await page.getByRole('button', { name: /睡眠综合评估/ }).click();
   await expect(page.getByText(/模型：本地临床规则引擎/)).toBeVisible();
 
   // 2. 前往偏好页打开 AI 配置弹窗 → 自建 API → 首次查询 401 显示错误提示 → 再次查询渲染候选并一键填入 → 保存
@@ -296,7 +296,7 @@ test('旅程34 切回规则引擎：即使保留旧 DeepSeek Key，生成评估�
   await page.waitForLoadState('domcontentloaded');
   await page.waitForTimeout(4200);
   await navTo(page, 'AI顾问');
-  await page.getByRole('button', { name: /睡眠医学完整评估/ }).click();
+  await page.getByRole('button', { name: /睡眠综合评估/ }).click();
   await page.getByRole('button', { name: '生成评估' }).click();
 
   await expect(page.getByRole('button', { name: '刷新评估' })).toBeVisible({ timeout: 15000 });

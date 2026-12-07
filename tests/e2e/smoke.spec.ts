@@ -98,7 +98,7 @@ test('生成评估产出结果（本地兜底链路存活）', async ({ page }) 
   await page.getByRole('navigation', { name: '主标签栏' }).getByRole('button', { name: 'AI顾问' }).click();
   await page.waitForTimeout(500);
   await page.evaluate(() => {
-    const btn = [...document.querySelectorAll('button')].find((b) => (b.textContent || '').includes('睡眠医学完整评估'));
+    const btn = [...document.querySelectorAll('button')].find((b) => (b.textContent || '').includes('睡眠综合评估'));
     btn?.click();
   });
   await page.waitForTimeout(300);

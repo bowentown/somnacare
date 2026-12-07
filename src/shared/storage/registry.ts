@@ -15,7 +15,7 @@ export interface StorageKeyMeta {
   policy: StoragePolicy;
 }
 
-/** 全仓 44 个持久化键台账（40 个线上既有键 + Phase 5 睡前仪式 + Phase 6 深夜刷屏轻提醒 + v1.44 跳广告排除名单 + v1.50 自由音乐扩展） */
+/** 全仓 45 个持久化键台账（40 个线上既有键 + Phase 5 睡前仪式 + Phase 6 深夜刷屏轻提醒 + v1.44 跳广告排除名单 + v1.50 自由音乐扩展 + 明早再想本机便签） */
 export const STORAGE_CATALOG: readonly StorageKeyMeta[] = [
   // 核心可备份数据域
   { key: 'somnacare_sleep_records', domain: 'sleep', policy: 'backup' },
@@ -39,6 +39,7 @@ export const STORAGE_CATALOG: readonly StorageKeyMeta[] = [
   // 设备级隐私/行为遥测（刻意排除出备份文件）
   { key: 'somnacare_usage_days', domain: 'sleep', policy: 'privacy' },
   { key: 'somnacare_model_shadow', domain: 'sleep', policy: 'privacy' },
+  { key: 'somnacare_tomorrow_note_v1', domain: 'intervention', policy: 'privacy' },
 
   // 会话态 / 缓存 / 一次性提示与迁移标记（可再生，无需随备份迁移）
   { key: 'somnacare_activesleep_start', domain: 'sleep', policy: 'ephemeral' },
@@ -76,7 +77,10 @@ export interface BackupSlice<T = unknown> {
   /** 该切片读写的 localStorage 键（用于导入前原子快照与失败回滚） */
   storageKeys: string[];
   exportSlice: () => T | undefined;
+  /** 必须先写盘成功再更新内存，写盘失败时必须抛错以便外层触发原子回滚 */
   importSlice: (data: T) => void;
+  /** 可选：导入该切片前捕获内存快照，仅在该切片已提交但后续失败时回滚对应内存（不碰未触及切片与临时队列） */
+  snapshotMemory?: () => () => void;
 }
 
 const sliceMap = new Map<string, BackupSlice>();

@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { CalendarDays, History, Smartphone, Stethoscope } from 'lucide-react';
 import { getCurrentTheme, updateProfile, useProfileStore } from '../../shared/store/profileStore';
 import { useSleepStore } from '../sleep/store/sleepStore';
-import { pushSubpage } from '../../shared/store/uiStore';
+import { clearTrendsFocusDate, pushSubpage, useUIStore } from '../../shared/store/uiStore';
 import { tapTick } from '../../shared/utils/haptics';
 import { napsOnly, nightsOnly } from '../sleep/utils/recordFilter';
 import { isNativePlatform } from '../sleep/utils/nativeAlarmScheduler';
@@ -24,6 +24,12 @@ const TrendsTabInner: React.FC = () => {
   const native = isNativePlatform();
 
   const [focusDate, setFocusDate] = useState<string | null>(null);
+  const pendingFocusDate = useUIStore((s) => s.trendsFocusDate);
+  useEffect(() => {
+    if (!pendingFocusDate) return;
+    setFocusDate(pendingFocusDate);
+    clearTrendsFocusDate();
+  }, [pendingFocusDate]);
   const [showShare, setShowShare] = useState(false);
   const [showClinical, setShowClinical] = useState(false);
 

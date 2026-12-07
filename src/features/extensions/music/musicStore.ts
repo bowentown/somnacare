@@ -124,21 +124,25 @@ function isValidTrack(v: unknown): v is MusicTrack {
   );
 }
 
+function persistMusicStateStrict(state: MusicStoreState): void {
+  if (typeof localStorage === 'undefined') return;
+  const payload: PersistedMusicData = {
+    sources: state.sources,
+    activeSourceId: state.activeSourceId,
+    favorites: state.favorites,
+    recentTracks: state.recentTracks,
+    quality: state.quality,
+    loopMode: state.loopMode,
+    autoCacheEnabled: state.autoCacheEnabled,
+    showTranslation: state.showTranslation,
+    desktopLyric: state.desktopLyric,
+  };
+  localStorage.setItem(MUSIC_STORAGE_KEY, JSON.stringify(payload));
+}
+
 function persistMusicState(state: MusicStoreState): void {
   try {
-    if (typeof localStorage === 'undefined') return;
-    const payload: PersistedMusicData = {
-      sources: state.sources,
-      activeSourceId: state.activeSourceId,
-      favorites: state.favorites,
-      recentTracks: state.recentTracks,
-      quality: state.quality,
-      loopMode: state.loopMode,
-      autoCacheEnabled: state.autoCacheEnabled,
-      showTranslation: state.showTranslation,
-      desktopLyric: state.desktopLyric,
-    };
-    localStorage.setItem(MUSIC_STORAGE_KEY, JSON.stringify(payload));
+    persistMusicStateStrict(state);
   } catch {
     // 存储满或隐私模式静默忽略
   }
@@ -460,7 +464,116 @@ export function patchDesktopLyric(patch: Partial<DesktopLyricConfig>): void {
   });
 }
 
-// 注册到全量 JSON 备份切片：导出收藏列表与音源配置（剔除私服密码与鉴权头，安全红线与 AI Key 一致！）
+const SAFE_TEMPLATE_LITERAL_QUERY_KEYS = new Set([
+  'limit',
+  'page',
+  'size',
+  'count',
+  'offset',
+  'format',
+  'type',
+  'lang',
+  'platform',
+  'quality',
+  'br',
+]);
+
+/**
+ * 脱敏音源 URL / URL 模板供备份导出（R2）：
+ * - 始终剥离 URL 内嵌 user:pass@ 凭据与 #fragment；
+ * - Subsonic serverUrl 剥离全部 query 参数（只保留 origin + pathname）；
+ * - custom_http 模板采用严格白名单：只保留含 `{占位符}` 的查询参数，或极少数无敏感语义的结构参数
+ *   （limit/page/format/type 等短值），其余所有字面量查询参数（无论命名为何，如 token/key/sig/自定义名）一律剥离。
+ */
+function sanitizeSourceUrlForBackup(rawUrl: string | undefined, allowTemplateQuery: boolean): string | undefined {
+  if (typeof rawUrl !== 'string') return undefined;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return undefined;
+  const placeholders: string[] = [];
+  const encoded = trimmed.replace(/\{[^}]+\}/g, (m) => {
+    const token = `__SMNCR_PH_${placeholders.length}__`;
+    placeholders.push(m);
+    return token;
+  });
+  let parsed: URL;
+  try {
+    parsed = new URL(encoded);
+  } catch {
+    return undefined;
+  }
+  parsed.username = '';
+  parsed.password = '';
+  parsed.hash = '';
+  if (!allowTemplateQuery) {
+    parsed.search = '';
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.origin}${cleanPath}`;
+  }
+  const kept = new URLSearchParams();
+  for (const [k, v] of parsed.searchParams.entries()) {
+    const hasPlaceholder = /__SMNCR_PH_\d+__/.test(v);
+    const lowerK = k.toLowerCase();
+    const isSafeLiteral =
+      SAFE_TEMPLATE_LITERAL_QUERY_KEYS.has(lowerK) &&
+      v.length > 0 &&
+      v.length <= 24 &&
+      !/^[a-f0-9]{16,}$/i.test(v);
+    if (hasPlaceholder || isSafeLiteral) {
+      kept.append(k, v);
+    }
+  }
+  const qs = kept.toString();
+  const base = `${parsed.origin}${parsed.pathname}${qs ? `?${qs}` : ''}`;
+  return base.replace(/__SMNCR_PH_(\d+)__/g, (_, idx) => placeholders[Number(idx)] ?? '');
+}
+
+/** 归一化音源端点身份（origin + pathname，不含查询串与凭据），用于 R1 凭据复用身份校验 */
+function normalizeEndpointIdentity(rawUrl: string | undefined): string | null {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
+  const encoded = rawUrl.trim().replace(/\{[^}]+\}/g, 'placeholder');
+  try {
+    const u = new URL(encoded);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+    const cleanPath = u.pathname.replace(/\/+$/, '');
+    return `${u.origin.toLowerCase()}${cleanPath}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * R1 严格凭据绑定校验：只有音源类型、账号及全部端点身份（origin + pathname）与本机原配置完全一致时，
+ * 才允许复用本机保留的 password / authHeader；若备份修改了主机/路径或新增了未授权端点，必须清空凭据。
+ */
+function canReuseLocalCredentials(localSrc: MusicSourceConfig | undefined, incomingSrc: MusicSourceConfig): boolean {
+  if (!localSrc || localSrc.kind !== incomingSrc.kind) return false;
+  if (incomingSrc.kind === 'subsonic') {
+    const localEp = normalizeEndpointIdentity(localSrc.serverUrl);
+    const incEp = normalizeEndpointIdentity(incomingSrc.serverUrl);
+    const localUser = (localSrc.username ?? '').trim();
+    const incUser = (incomingSrc.username ?? '').trim();
+    return Boolean(localEp && incEp && localEp === incEp && localUser && localUser === incUser);
+  }
+  if (incomingSrc.kind === 'custom_http') {
+    const localSearch = normalizeEndpointIdentity(localSrc.searchUrlTemplate);
+    const incSearch = normalizeEndpointIdentity(incomingSrc.searchUrlTemplate);
+    if (!localSearch || !incSearch || localSearch !== incSearch) return false;
+
+    const matchOptionalEndpoint = (localUrl: string | undefined, incUrl: string | undefined): boolean => {
+      if (!incUrl || !incUrl.trim()) return true;
+      const lEp = normalizeEndpointIdentity(localUrl);
+      const iEp = normalizeEndpointIdentity(incUrl);
+      return Boolean(lEp && iEp && lEp === iEp);
+    };
+    return (
+      matchOptionalEndpoint(localSrc.playUrlTemplate, incomingSrc.playUrlTemplate) &&
+      matchOptionalEndpoint(localSrc.lyricUrlTemplate, incomingSrc.lyricUrlTemplate)
+    );
+  }
+  return false;
+}
+
+// 注册到全量 JSON 备份切片：导出收藏列表与音源配置（剔除私服密码、鉴权头及 URL 查询串令牌，安全红线与 AI Key 一致！）
 registerBackupSlice({
   id: 'music_extension',
   storageKeys: [MUSIC_STORAGE_KEY],
@@ -479,6 +592,13 @@ registerBackupSlice({
       const copy: MusicSourceConfig = { ...s };
       delete copy.password;
       delete copy.authHeader;
+      if (copy.kind === 'subsonic') {
+        copy.serverUrl = sanitizeSourceUrlForBackup(copy.serverUrl, false);
+      } else if (copy.kind === 'custom_http') {
+        copy.searchUrlTemplate = sanitizeSourceUrlForBackup(copy.searchUrlTemplate, true);
+        copy.playUrlTemplate = sanitizeSourceUrlForBackup(copy.playUrlTemplate, true);
+        copy.lyricUrlTemplate = sanitizeSourceUrlForBackup(copy.lyricUrlTemplate, true);
+      }
       return copy;
     });
     return {
@@ -497,17 +617,19 @@ registerBackupSlice({
     if (!raw || typeof raw !== 'object') return;
     const obj = raw as Partial<PersistedMusicData>;
     const current = musicStore.getState();
-    const localCreds = new Map(
-      current.sources.map((s) => [s.id, { password: s.password, authHeader: s.authHeader }]),
-    );
+    const localById = new Map(current.sources.map((s) => [s.id, s]));
     const incomingSources = Array.isArray(obj.sources)
       ? obj.sources.filter(isValidSource).map((s) => {
-          const prevCred = localCreds.get(s.id);
-          return {
-            ...s,
-            password: prevCred?.password,
-            authHeader: prevCred?.authHeader,
-          };
+          const prevSrc = localById.get(s.id);
+          const reuse = canReuseLocalCredentials(prevSrc, s);
+          const copy: MusicSourceConfig = { ...s };
+          delete copy.password;
+          delete copy.authHeader;
+          if (reuse && prevSrc) {
+            if (prevSrc.password) copy.password = prevSrc.password;
+            if (prevSrc.authHeader) copy.authHeader = prevSrc.authHeader;
+          }
+          return copy;
         })
       : current.sources;
     const incomingFavs = Array.isArray(obj.favorites)
@@ -543,7 +665,25 @@ registerBackupSlice({
           ? sanitizeDesktopLyricConfig(obj.desktopLyric)
           : current.desktopLyric,
     };
+    // 先严格写盘再提交内存：写盘失败直接抛给 restoreFullBackup 触发全量回滚，绝不假成功或制造内存/磁盘分裂
+    persistMusicStateStrict(next);
     musicStore.setState(next);
-    persistMusicState(next);
+  },
+  snapshotMemory: () => {
+    const snap = musicStore.getState();
+    return () => {
+      musicStore.setState({
+        sources: snap.sources,
+        activeSourceId: snap.activeSourceId,
+        favorites: snap.favorites,
+        recentTracks: snap.recentTracks,
+        queue: snap.queue,
+        quality: snap.quality,
+        loopMode: snap.loopMode,
+        autoCacheEnabled: snap.autoCacheEnabled,
+        showTranslation: snap.showTranslation,
+        desktopLyric: snap.desktopLyric,
+      });
+    };
   },
 });

@@ -35,6 +35,8 @@ export interface MusicStateEvent {
   sleepTimerEndAt: number;
   error?: string;
   engineDiagnostic?: string;
+  /** 随机模式下原生服务当前持有的 Fisher-Yates 洗牌顺序，供前后台对齐历史 */
+  shuffleOrder?: string[];
 }
 
 export interface MusicActionEvent {
@@ -112,6 +114,7 @@ interface NativeMusicPluginApi {
     loopMode: LoopMode;
     quality: MusicQuality;
     autoCache: boolean;
+    shuffleOrder?: string[];
   }): Promise<{ ok: boolean; count: number }>;
   syncLxScript?(opts: {
     sourceId: string;
@@ -664,6 +667,7 @@ export async function musicBridgeSyncQueue(opts: {
   loopMode: LoopMode;
   quality: MusicQuality;
   autoCache: boolean;
+  shuffleOrder?: string[];
 }): Promise<void> {
   const plugin = getNativeMusic();
   if (plugin && typeof plugin.syncPlaybackQueue === 'function') {

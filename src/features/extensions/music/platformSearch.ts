@@ -1,4 +1,4 @@
-import { decodeHtmlEntities } from './musicFormatters';
+import { decodeHtmlEntities, normalizeTrackText } from './musicFormatters';
 import { musicHttpRequest } from './nativeMusicBridge';
 import type { LxPlatformCode, MusicQuality, MusicSourceConfig, MusicTrack } from './types';
 
@@ -569,4 +569,73 @@ export async function searchPublicMetadataForPlatform(
       },
     };
   }).filter((t) => t.rawId && t.title);
+}
+
+function splitArtistTokens(artist: string): string[] {
+  return String(artist || '')
+    .split(/[/,&、，]|feat\.?|ft\.?/i)
+    .map((s) => normalizeTrackText(s))
+    .filter((s) => s.length >= 1);
+}
+
+/** 严格评估并按匹配度降序返回跨平台候选曲目（拒收无关翻唱误配，供换源与双语歌词跨库匹配共用） */
+export function rankCrossPlatformMatches(
+  target: MusicTrack,
+  candidates: MusicTrack[],
+  limit = 3,
+): MusicTrack[] {
+  const targetTitle = normalizeTrackText(target.title);
+  if (!targetTitle || candidates.length === 0) return [];
+  const targetArtists = splitArtistTokens(target.artist);
+  const hasKnownArtist =
+    targetArtists.length > 0 && targetArtists.some((a) => a !== '未知艺人' && a !== 'unknown');
+
+  const scored: Array<{ track: MusicTrack; score: number }> = [];
+
+  for (const cand of candidates) {
+    const candTitle = normalizeTrackText(cand.title);
+    if (!candTitle) continue;
+    let score = 0;
+
+    const exactTitle = candTitle === targetTitle;
+    const partialTitle =
+      !exactTitle &&
+      targetTitle.length >= 2 &&
+      candTitle.length >= 2 &&
+      (candTitle.includes(targetTitle) || targetTitle.includes(candTitle));
+
+    if (exactTitle) score += 60;
+    else if (partialTitle) score += 30;
+    else continue;
+
+    const candArtists = splitArtistTokens(cand.artist);
+    const artistMatched =
+      targetArtists.length > 0 &&
+      candArtists.some((ca) =>
+        targetArtists.some((ta) => ca === ta || (ca.length >= 2 && ta.length >= 2 && (ca.includes(ta) || ta.includes(ca)))),
+      );
+    if (artistMatched) score += 40;
+
+    if (target.durationSec && cand.durationSec) {
+      const diff = Math.abs(target.durationSec - cand.durationSec);
+      if (diff <= 12) score += 10;
+      else if (diff > 60) score -= 20;
+    }
+
+    const qualified = hasKnownArtist ? artistMatched && score >= 70 : exactTitle && score >= 60;
+    if (qualified) {
+      scored.push({ track: cand, score });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, Math.max(1, limit)).map((s) => s.track);
+}
+
+/** 严格评估跨平台候选曲目匹配度，返回最佳命中项 */
+export function pickBestCrossPlatformMatch(
+  target: MusicTrack,
+  candidates: MusicTrack[],
+): MusicTrack | null {
+  return rankCrossPlatformMatches(target, candidates, 1)[0] ?? null;
 }

@@ -495,6 +495,9 @@ export const MusicSourcesPanel: React.FC<MusicSourcesPanelProps> = ({
               placeholder="可选：Authorization 头（如 Bearer xxx，备份时自动脱敏）"
               className={`w-full rounded-xl border ${theme.cardBorder} ${theme.cardInnerBg} px-3 py-2.5 text-[12.5px] ${theme.textPrimary} placeholder:text-slate-500 focus:outline-none`}
             />
+            <p className={`text-[11px] leading-relaxed px-1 ${theme.textMuted}`}>
+              认证令牌请填在 Authorization 栏而非 URL 参数中；备份导出会自动剥离非占位符查询参数。
+            </p>
             <button
               type="submit"
               className={`w-full py-2.5 rounded-2xl text-[13px] font-semibold ${theme.accentBg} ${theme.accentFg} active:scale-[0.98] transition-transform cursor-pointer`}

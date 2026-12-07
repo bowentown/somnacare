@@ -402,6 +402,15 @@ public class MusicPlayerPlugin extends Plugin {
             ret.put("durationMs", svc.getDurationMs());
             ret.put("sleepTimerEndAt", svc.getSleepTimerEndAt());
             ret.put("engineDiagnostic", svc.getEngineDiagnostic());
+            if ("shuffle".equalsIgnoreCase(svc.getLoopMode())) {
+                JSArray shufArr = new JSArray();
+                for (String id : svc.getShuffleOrderSnapshot()) {
+                    shufArr.put(id);
+                }
+                if (shufArr.length() > 0) {
+                    ret.put("shuffleOrder", shufArr);
+                }
+            }
         }
         call.resolve(ret);
     }
@@ -529,13 +538,14 @@ public class MusicPlayerPlugin extends Plugin {
     public void syncPlaybackQueue(PluginCall call) {
         try {
             JSArray raw = call.getArray("queue");
+            JSArray rawShuffle = call.getArray("shuffleOrder");
             String loopMode = call.getString("loopMode");
             String quality = call.getString("quality");
             Boolean autoCache = call.getBoolean("autoCache");
 
             JSONArray clean = new JSONArray();
             if (raw != null) {
-                int cap = Math.min(raw.length(), 300);
+                int cap = Math.min(raw.length(), 500);
                 for (int i = 0; i < cap; i++) {
                     JSONObject src = raw.optJSONObject(i);
                     if (src == null) continue;
@@ -579,10 +589,21 @@ public class MusicPlayerPlugin extends Plugin {
             }
 
             String queueJson = clean.toString();
+            JSONArray cleanShuffle = new JSONArray();
+            if (rawShuffle != null) {
+                int shufCap = Math.min(rawShuffle.length(), 500);
+                for (int i = 0; i < shufCap; i++) {
+                    String sid = rawShuffle.optString(i, "").trim();
+                    if (!sid.isEmpty()) cleanShuffle.put(sid);
+                }
+            }
             SharedPreferences.Editor ed = getContext()
                     .getSharedPreferences(MusicPlaybackService.SHARED_PREFS, Context.MODE_PRIVATE)
                     .edit()
                     .putString(MusicPlaybackService.K_MUSIC_QUEUE_JSON, queueJson);
+            if (rawShuffle != null) {
+                ed.putString(MusicPlaybackService.K_MUSIC_SHUFFLE_ORDER, cleanShuffle.toString());
+            }
             if (loopMode != null && !loopMode.isEmpty()) {
                 ed.putString(MusicPlaybackService.K_MUSIC_LOOP_MODE, loopMode);
             }

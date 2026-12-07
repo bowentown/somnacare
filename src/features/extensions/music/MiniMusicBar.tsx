@@ -155,7 +155,7 @@ export const MiniMusicBar: React.FC<MiniMusicBarProps> = React.memo(function Min
                 ) : isPlaying ? (
                   <Pause className="w-3.5 h-3.5" />
                 ) : (
-                  <Play className="w-3.5 h-3.5 translate-x-[1px]" />
+                  <Play className="w-3.5 h-3.5" style={{ transform: 'translateX(1px)' }} />
                 )}
               </button>
 

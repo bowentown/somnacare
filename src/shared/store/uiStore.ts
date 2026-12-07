@@ -44,6 +44,8 @@ export interface UIState {
   bedtimeReminder: BedtimeReminderPhase | null;
   ringingAlarm: CustomAlarmSetting | null;
   sleepStartSignal: number;
+  /** U1：从完成小结跳转趋势页时精确聚焦刚保存的该晚日期 */
+  trendsFocusDate: string | null;
 }
 
 const initialUIState: UIState = {
@@ -61,6 +63,7 @@ const initialUIState: UIState = {
   bedtimeReminder: null,
   ringingAlarm: null,
   sleepStartSignal: 0,
+  trendsFocusDate: null,
 };
 
 export const uiStore = createStore<UIState>(initialUIState);
@@ -81,6 +84,15 @@ export function showToast(msg: string, durationMs = 3200): void {
 export function setActiveTab(tab: NavTab): void {
   // 切换底栏主 Tab 自动清掉当前二级子页栈，符合移动端直觉
   uiStore.setState({ activeTab: tab, subpageStack: [] });
+}
+
+export function openTrendsForDate(date: string): void {
+  uiStore.setState({ activeTab: 'trends', subpageStack: [], trendsFocusDate: date });
+}
+
+export function clearTrendsFocusDate(): void {
+  if (uiStore.getState().trendsFocusDate === null) return;
+  uiStore.setState({ trendsFocusDate: null });
 }
 
 export function pushSubpage(id: SubpageId, params?: Record<string, unknown>): void {

@@ -1,35 +1,56 @@
 /**
  * 护栏：主题对比度（WCAG AA ≥ 4.5:1）。
- * 覆盖两类已知缺陷：accentBg + 硬编码白字（warm_amber/serene_blue 曾 3.2/3.6:1）、
- * 选中 chip 的 accentText 叠在 accentHex 半透明底上（midnight 曾 4.44:1）。
+ * 覆盖：
+ *  1. accentFg 在 accentBg / hover 底上的对比度；
+ *  2. 选中 chip 的 accentText 叠在 accentHex@10% over cardInnerBg；
+ *  3. 四套主题真实 textPrimary / textSecondary / textMuted 在 cardBg 上的对比度，
+ *     以及 navActiveText / navInactiveText 在 navBg 上的对比度（自动合成 /alpha 透明度）；
+ *  4. 调用点扫描：accentBg + 硬编码 text-white 与已知不达标低对比 hex。
  *
- * 颜色来源：Tailwind 官方 hex 回退表。注意 oklch 主题色与 hex 有 ≤0.2 的
- * 实测偏差（第三轮报告），因此 chip 断言的阈值留了余量。
- * 方法论约束：颜色映射缺失必须报错，禁止 if(!x) return 静默跳过。
+ * 颜色来源：直接从 src/index.css 的 @theme { --color-* } 解析，与实际构建产物单一真相源对齐；
+ * 颜色映射缺失必须报错，禁止静默跳过。
  */
 import { readdirSync, statSync, readFileSync } from 'node:fs';
 import { join as j2, relative as r2 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { APP_THEMES } from '../src/shared/theme/themeStyles.ts';
 
-const TAILWIND: Record<string, string> = {
-  'indigo-600': '#4f46e5', 'indigo-500': '#6366f1', 'indigo-400': '#818cf8',
-  'zinc-800': '#27272a', 'zinc-700': '#3f3f46', 'zinc-200': '#e4e4e7',
-  'amber-600': '#d97706', 'amber-500': '#f59e0b',
-  'cyan-600': '#0891b2', 'cyan-500': '#06b6d4', 'cyan-300': '#67e8f9',
-  'indigo-700': '#4338ca', 'amber-300': '#fcd34d',
-  'white': '#ffffff', 'slate-950': '#020617',
+function loadCssPalette(): Record<string, string> {
+  const cssPath = fileURLToPath(new URL('../src/index.css', import.meta.url));
+  const css = readFileSync(cssPath, 'utf-8');
+  const map: Record<string, string> = {
+    white: '#ffffff',
+    black: '#000000',
+  };
+  for (const m of css.matchAll(/--color-([a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6})\s*;/g)) {
+    map[m[1]] = m[2].toLowerCase();
+  }
+  if (Object.keys(map).length < 10) {
+    throw new Error('对比度护栏未能从 src/index.css 解析出 @theme --color-* 调色板');
+  }
+  return map;
+}
+
+const PALETTE = loadCssPalette();
+
+const parseColorClass = (cls: string): { hex: string; alpha: number } => {
+  const token = cls.replace(/^(hover:|active:|focus:|focus-visible:)+/, '').split(' ')[0];
+  let alpha = 1;
+  const alphaBracket = token.match(/\/\[([0-9.]+)\]$/);
+  const alphaPct = token.match(/\/([0-9]+)$/);
+  if (alphaBracket) alpha = Number(alphaBracket[1]);
+  else if (alphaPct) alpha = Number(alphaPct[1]) / 100;
+  const baseToken = token.replace(/\/(\[[0-9.]+\]|[0-9]+)$/, '');
+
+  const custom = baseToken.match(/\[#([0-9a-fA-F]{6})\]/);
+  if (custom) return { hex: '#' + custom[1].toLowerCase(), alpha };
+  const name = baseToken.replace(/^(bg|text|border)-/, '');
+  const hit = PALETTE[name];
+  if (!hit) throw new Error(`对比度护栏缺少 CSS 颜色定义: ${cls}（请在 src/index.css @theme 补充 --color-${name}）`);
+  return { hex: hit, alpha };
 };
 
-const hex = (cls: string): string => {
-  // bg-[#xxx] 形式直接取；text-/bg- 前缀类查表
-  const custom = cls.match(/\[#([0-9a-fA-F]{6})\]/);
-  if (custom) return '#' + custom[1];
-  const name = cls.replace(/^(hover:|active:|focus:)+/, '').replace(/^(bg|text|border)-/, '').split(' ')[0].split('/')[0];
-  const hit = TAILWIND[name];
-  if (!hit) throw new Error(`对比度护栏缺少 Tailwind 颜色映射: ${cls}（补表，不要跳过）`);
-  return hit;
-};
+const hex = (cls: string): string => parseColorClass(cls).hex;
 
 const lum = (hexStr: string): number => {
   const n = hexStr.replace('#', '');
@@ -53,6 +74,11 @@ const over = (fgHex: string, alpha: number, bgHex: string): string => {
   return '#' + mix.map((c) => c.toString(16).padStart(2, '0')).join('');
 };
 
+const effectiveOver = (cls: string, bgHex: string): string => {
+  const parsed = parseColorClass(cls);
+  return parsed.alpha < 1 ? over(parsed.hex, parsed.alpha, bgHex) : parsed.hex;
+};
+
 const problems: string[] = [];
 for (const [name, theme] of Object.entries(APP_THEMES)) {
   const bg = hex(theme.accentBg.split(' ')[0]);
@@ -65,15 +91,30 @@ for (const [name, theme] of Object.entries(APP_THEMES)) {
   if (c2 < 4.5) problems.push(`${name}: accentFg 在 hover 底上 ${c2.toFixed(2)}:1 < 4.5`);
 
   // 选中 chip 模式：accentText 叠在 accentHex@10% over cardInnerBg
-  // （第 19 轮 §1.6：chip 实际坐在卡片内层底上，此前错拿 pageBg 当底——
-  //   pageBg 更暗，会把 4.47 的实况算成 4.98 假绿）
   const innerBg = hex(theme.cardInnerBg);
   const chipBg = over(theme.accentHex, 0.10, innerBg);
-  const chipFg = hex(theme.accentText);
+  const chipFg = effectiveOver(theme.accentText, chipBg);
   const c3 = contrast(chipFg, chipBg);
   console.log(`  ${name}: chip(accentText/accentHex@10% over innerBg)=${c3.toFixed(2)}:1`);
-  // oklch 实测偏差余量（第三轮报告：静态 vs 浏览器差 ~0.2）
   if (c3 < 4.5) problems.push(`${name}: chip 文字(innerBg 底) ${c3.toFixed(2)}:1 < 4.5`);
+
+  // 四套主题真实文字层级（含 /alpha 半透明色在 cardBg / navBg 上的有效合成色）
+  const cardBg = hex(theme.cardBg);
+  const cPri = contrast(effectiveOver(theme.textPrimary, cardBg), cardBg);
+  const cSec = contrast(effectiveOver(theme.textSecondary, cardBg), cardBg);
+  const cMut = contrast(effectiveOver(theme.textMuted, cardBg), cardBg);
+  const navBg = hex(theme.navBg);
+  const navActiveSurface = effectiveOver(theme.navActiveBg, navBg);
+  const cNavAct = contrast(effectiveOver(theme.navActiveText, navActiveSurface), navActiveSurface);
+  const cNavInact = contrast(effectiveOver(theme.navInactiveText, navBg), navBg);
+  console.log(
+    `  ${name}: text(pri=${cPri.toFixed(2)} sec=${cSec.toFixed(2)} mut=${cMut.toFixed(2)}) nav(act=${cNavAct.toFixed(2)} inact=${cNavInact.toFixed(2)})`,
+  );
+  if (cPri < 4.5) problems.push(`${name}: textPrimary 在 cardBg 上 ${cPri.toFixed(2)}:1 < 4.5`);
+  if (cSec < 4.5) problems.push(`${name}: textSecondary 在 cardBg 上 ${cSec.toFixed(2)}:1 < 4.5`);
+  if (cMut < 4.5) problems.push(`${name}: textMuted 在 cardBg 上 ${cMut.toFixed(2)}:1 < 4.5`);
+  if (cNavAct < 4.5) problems.push(`${name}: navActiveText 在 navActiveBg 上 ${cNavAct.toFixed(2)}:1 < 4.5`);
+  if (cNavInact < 4.5) problems.push(`${name}: navInactiveText 在 navBg 上 ${cNavInact.toFixed(2)}:1 < 4.5`);
 }
 // ── 调用点扫描：那个曾经的缺陷（accentBg + 硬编码白字）发生在调用处，
 // 只算主题对象自身永远拦不住它 ──
@@ -117,4 +158,4 @@ if (problems.length > 0) {
   for (const p of problems) console.error('  ' + p);
   process.exit(1);
 }
-console.log('✓ verify-contrast：4 类检查全部达标（accentFg/accentBg+hover、选中 chip on innerBg、调用点 accentBg+白字扫描、禁语 hex 扫描；AA 4.5:1）');
+console.log('✓ verify-contrast：5 类检查全部达标（基于 src/index.css 真实色板：accentFg/accentBg+hover、选中 chip on innerBg、四主题 text/nav 层级含透明合成、调用点 accentBg+白字扫描、禁语 hex 扫描；AA 4.5:1）');

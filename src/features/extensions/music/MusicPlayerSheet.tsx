@@ -261,7 +261,7 @@ export const MusicPlayerSheet: React.FC<MusicPlayerSheetProps> = ({ theme }) => 
               ) : isPlaying ? (
                 <Pause className="w-6 h-6" />
               ) : (
-                <Play className="w-6 h-6 translate-x-0.5" />
+                <Play className="w-6 h-6" style={{ transform: 'translateX(2px)' }} />
               )}
             </button>
 

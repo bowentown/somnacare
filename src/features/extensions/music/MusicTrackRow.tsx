@@ -102,7 +102,7 @@ export const MusicTrackRow: React.FC<MusicTrackRowProps> = React.memo(function M
         </div>
       </button>
 
-      <div className="flex items-center gap-0.5 shrink-0">
+      <div className="flex items-center gap-1 shrink-0">
         {!isCurrent && (
           <button
             type="button"
@@ -111,9 +111,9 @@ export const MusicTrackRow: React.FC<MusicTrackRowProps> = React.memo(function M
               tapTick();
               playNextInQueue(track);
             }}
-            className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${theme.textMuted} hover:text-white hover:bg-white/[0.06]`}
+            className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 ${theme.textMuted} hover:text-white hover:bg-white/[0.06]`}
           >
-            <ListPlus className="w-3.5 h-3.5" />
+            <ListPlus className="w-4 h-4" />
           </button>
         )}
 
@@ -126,18 +126,18 @@ export const MusicTrackRow: React.FC<MusicTrackRowProps> = React.memo(function M
             if (cachedBytes > 0) void removeTrackOfflineCache(track.id);
             else void cacheTrackOffline(track);
           }}
-          className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50 ${
+          className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 disabled:opacity-50 ${
             cachedBytes > 0
               ? 'text-emerald-300 bg-emerald-500/10'
               : `${theme.textMuted} hover:text-white hover:bg-white/[0.06]`
           }`}
         >
           {isCaching ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <Loader2 className="w-4 h-4 animate-spin" />
           ) : cachedBytes > 0 ? (
-            <CheckCircle2 className="w-3.5 h-3.5" />
+            <CheckCircle2 className="w-4 h-4" />
           ) : (
-            <Download className="w-3.5 h-3.5" />
+            <Download className="w-4 h-4" />
           )}
         </button>
 
@@ -149,13 +149,13 @@ export const MusicTrackRow: React.FC<MusicTrackRowProps> = React.memo(function M
             const added = toggleFavoriteTrack(track);
             showToast(added ? `已收藏「${track.title}」` : `已取消收藏「${track.title}」`);
           }}
-          className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+          className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 ${
             isFav
               ? 'text-rose-400 bg-rose-500/10'
               : `${theme.textMuted} hover:text-rose-300 hover:bg-white/[0.06]`
           }`}
         >
-          <Heart className={`w-3.5 h-3.5 ${isFav ? 'fill-current' : ''}`} />
+          <Heart className={`w-4 h-4 ${isFav ? 'fill-current' : ''}`} />
         </button>
       </div>
     </div>

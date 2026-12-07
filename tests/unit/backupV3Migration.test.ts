@@ -23,11 +23,11 @@ describe('统一 Storage 注册表与 Backup v3 向下兼容迁移', () => {
     unregisterBackupSlice('testCustomSlice');
   });
 
-  it('STORAGE_CATALOG 完整登记全部 44 个 somnacare_* 键且无重名', () => {
+  it('STORAGE_CATALOG 完整登记全部 45 个 somnacare_* 键且无重名', () => {
     expect(BACKUP_SCHEMA).toBe(3);
-    expect(STORAGE_CATALOG.length).toBe(44);
+    expect(STORAGE_CATALOG.length).toBe(45);
     const keys = STORAGE_CATALOG.map((e) => e.key);
-    expect(new Set(keys).size).toBe(44);
+    expect(new Set(keys).size).toBe(45);
     expect(keys.every((k) => k.startsWith('somnacare_'))).toBe(true);
 
     // 敏感密钥必须标记为 secret，绝不能进入 backup 策略
@@ -38,6 +38,20 @@ describe('统一 Storage 注册表与 Backup v3 向下兼容迁移', () => {
     expect(listBackupSlices().some((s) => s.id === 'intervention')).toBe(true);
     expect(listBackupSlices().some((s) => s.id === 'petStimulusGuard')).toBe(true);
     expect(listBackupSlices().some((s) => s.id === 'adSkip')).toBe(true);
+  });
+
+  it('明早再想属于本机隐私数据，不进入备份且不被恢复覆盖', () => {
+    const key = 'somnacare_tomorrow_note_v1';
+    const raw = JSON.stringify({ text: '只留在本机的便签', savedAt: 1796600000000 });
+    storage.map.set(key, raw);
+    expect(STORAGE_CATALOG.find((entry) => entry.key === key)?.policy).toBe('privacy');
+    const backup = buildFullBackup();
+    expect(JSON.stringify(backup)).not.toContain('只留在本机的便签');
+    restoreFullBackup({
+      ...backup,
+      slices: { ...backup.slices, tomorrowNote: { text: '不应导入的内容' } },
+    });
+    expect(storage.map.get(key)).toBe(raw);
   });
 
   it('真实 v1.42.0（schema: 2）备份可无缝升级到 v3 并恢复记录、档案、图鉴、朋友圈与聊天', () => {

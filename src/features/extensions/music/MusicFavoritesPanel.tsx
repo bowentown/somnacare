@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import type { ThemeConfig } from '../../../shared/theme/themeStyles';
 import { showToast } from '../../../shared/store/uiStore';
-import { confirmDialog } from '../../../shared/ui';
+import { confirmDialog, Switch } from '../../../shared/ui';
 import { tapTick } from '../../../shared/utils/haptics';
 import {
   cacheTracksBatchOffline,
@@ -324,27 +324,13 @@ export const MusicFavoritesPanel: React.FC<MusicFavoritesPanelProps> = ({
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
+              <Switch
                 role="switch"
-                aria-checked={autoCacheEnabled}
-                aria-label="听过自动缓存"
-                onClick={() => {
-                  tapTick();
-                  void toggleAutoCacheEnabled(!autoCacheEnabled);
-                }}
-                className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer"
-                style={{
-                  backgroundColor: autoCacheEnabled ? theme.accentHex : 'rgba(255,255,255,0.14)',
-                }}
-              >
-                <span
-                  aria-hidden="true"
-                  className={`inline-block h-4.5 w-4.5 rounded-full bg-white shadow transition-transform ${
-                    autoCacheEnabled ? 'translate-x-[22px]' : 'translate-x-[3px]'
-                  }`}
-                />
-              </button>
+                checked={autoCacheEnabled}
+                onChange={(next) => void toggleAutoCacheEnabled(next)}
+                ariaLabel="听过自动缓存"
+                onClass={theme.accentBg}
+              />
             </div>
           </div>
 

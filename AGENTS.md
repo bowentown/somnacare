@@ -29,24 +29,25 @@ npx playwright test                 # 浏览器 e2e（自动拉起 :3000 的 vit
 
 | 路径 | 作用 |
 | --- | --- |
-| `src/` | React 应用，按领域模块化：`app/`（App 根壳、`SubpageHost` 懒加载二级子页栈、`AppOverlays`、`hooks/`）、`shared/`（`store/` 零依赖选择器 Store、`storage/` 42 键统一台账与 Backup v3、`native/nativeBridge.ts`、`theme/`、`types/`、`ui/`、`hooks/`、`utils/`）、`features/`（`sleep/`、`trends/`、`intervention/`、`widgets/`、`coach/`、`eyecare/`、`pet/`、`updates/`、`extensions/ad-skip/`）、`settings/`（偏好主菜单与二级子页）、`pond/`（"活的海"池塘引擎） |
+| `src/` | React 应用，按领域模块化：`app/`（App 根壳、`SubpageHost` 懒加载二级子页栈、`AppOverlays`、`hooks/`）、`shared/`（`store/` 零依赖选择器 Store、`storage/` 45 键统一台账与 Backup v3、`native/nativeBridge.ts`、`theme/`、`types/`、`ui/`、`hooks/`、`utils/`）、`features/`（`sleep/`、`trends/`、`intervention/`、`widgets/`、`coach/`、`eyecare/`、`pet/`、`updates/`、`extensions/ad-skip/`、`extensions/music/`）、`settings/`（偏好主菜单与二级子页）、`pond/`（"活的海"池塘引擎） |
 | `plugins/cap-sleep-core/` | 本地插件（Java）：闹钟持续响铃（`setAlarmClock` + 贪睡）、作息到点提醒、应用内更新、电池白名单、主题换图标与开机/覆盖更新重排 |
 | `plugins/cap-sleep-widgets/` | 本地插件（Java）：4 款圆角主题桌面小组件（2×1 评分 / 2×2 睡前快捷 / 4×2 7 晚节律 / 2×2 大肥鱼能量）、独立 `WidgetSnapshot` 存储与 DeepLink 路由 |
 | `plugins/cap-eye-care/` | 本地插件（Java）：数学无损单层护眼悬浮窗、原生定时日变、相机/相册/全屏视频自动暂避、20-20-20 远眺提醒、`护眼滤镜` 与 `极暗夜读` 双快捷磁贴、跨插件切换接收器 |
 | `plugins/cap-pet-overlay/` | 本地插件（Java）：鲸鱼娘桌宠悬浮窗（4 键扇面：消息 / 护眼 / 跳广告 / 缩放）、`大肥鱼桌宠` 快捷磁贴、任意本机 App 深夜高刺激刷屏劝睡、SurfaceView 独立渲染线程与 WebP 精灵图素材（保留 `NOTICE.md` 非商授权） |
 | `plugins/cap-ad-skip/` | 本地插件（Java）：开屏与应用内广告跳过无障碍服务（页面级防误点 `excludes` + 未收录 App 智能门控）、按应用排除不跳名单、`广告跳过` 快捷磁贴、显式切换广播接收器、GKD 规则表（含手动刷新）与 Shizuku 守护 |
 | `plugins/cap-usage-signal/` | 本地插件（Java）：使用行为信号（亮屏/解锁事件聚合、用眼日报、睡前一小时榜，自动提议的数据源） |
+| `plugins/cap-music-player/` | 本地插件（Java）：Media3 ExoPlayer 后台播放前台服务、原生 HTTP 代理（跨源剥离凭据头）、音频离线缓存（LRU）、睡眠渐弱定时与桌面歌词悬浮窗 |
 | `tools/` | `verify-*.mts` 静态与产物门禁（15 条）、`patch-android-host.mts` 结构化宿主补丁、GKD 规则导入/刷新、图标与开屏 PNG 生成器、`android-signing.gradle` |
-| `tests/` | `tests/unit/`（Vitest 并行领域行为单测）与 `tests/e2e/`（Playwright 端到端回归）；4 个原生插件含 `android/src/test/` JUnit 4 JVM 单测 |
+| `tests/` | `tests/unit/`（Vitest 并行领域行为单测）与 `tests/e2e/`（Playwright 端到端回归）；6 个原生插件含 `android/src/test/` JUnit 4 JVM 单测 |
 | `native-resources/` | 全密度图标、四主题图标、自适应前景、铃声（ogg）、通知小图标（`ic_stat_moon`） |
-| `.github/workflows/build-apk.yml` | 唯一 CI：构建 APK（含 6 插件快速预编译 + 4 模块 JVM 单测 + 缓存加速）；打 `v*` tag 自动提取更新日志发布 Release |
+| `.github/workflows/build-apk.yml` | 唯一 CI：构建 APK（含 7 插件快速预编译 + 6 模块 JVM 单测 + 缓存加速）；打 `v*` tag 自动提取更新日志发布 Release |
 | `docs/screenshots/` | 仅供 README 引用（无架构文档；README 本身就是最完整的说明） |
 
 ## ★ 没有 `android/` 目录：原生工程由 CI 生成
 
 `android/` 不在仓库里，CI 用 `npx cap add android && npx cap sync android` 现场生成：
 
-- **各领域权限、服务、接收器与 Provider 均已归属到 6 个本地插件各自的 `plugins/cap-*/android/src/main/AndroidManifest.xml`**，由 Android Gradle Plugin Manifest Merger 自动合并；
+- **各领域权限、服务、接收器与 Provider 均已归属到 7 个本地插件各自的 `plugins/cap-*/android/src/main/AndroidManifest.xml`**，由 Android Gradle Plugin Manifest Merger 自动合并；
 - **宿主级修补统一收口到可单测脚本 `tools/patch-android-host.mts`**（取代百行脆弱 `sed`）：负责 `file_paths.xml` 追加更新下载路径、`allowBackup="false"` 与 `usesCleartextTraffic="false"` 安全加固、`minSdkVersion >= 24`（只升不降）及 `gradle.properties` 幂等补齐；
 - 改动插件清单或宿主补丁时，须同步保持 `tools/verify-apk-build-hardening.mts` 与 `tests/unit/patchAndroidHost.test.ts` 全绿。
 
@@ -54,7 +55,7 @@ npx playwright test                 # 浏览器 e2e（自动拉起 :3000 的 vit
 
 Node 22 + JDK 21 → 命中 npm/Playwright/Gradle 缓存 → `npm ci --legacy-peer-deps` → 刷新 GKD 规则（best-effort，审计不过关自动回退内置版本）
 → `npm run lint` → `npm test` → `npm run verify` → `npm run build` → `npm run verify:css` → Playwright → `cap add/sync android`
-→ `patch-android-host.mts` + 6 插件 Java 预编译与 4 模块 JUnit 4 JVM 单测快速失败检查 → `gradlew` 出包（校验体积与资产完整性）→ **`v*` tag** 时自动生成更新说明并创建 GitHub Release。
+→ `patch-android-host.mts` + 7 插件 Java 预编译与 6 模块 JUnit 4 JVM 单测快速失败检查 → `gradlew` 出包（校验体积与资产完整性）→ **`v*` tag** 时自动生成更新说明并创建 GitHub Release。
 
 - push 到 `main`/`master` 也会构建（不进 Release）。并发组按 `${{ github.ref }}` 分组：
   **main 与 v* 标签永不互杀**（曾因固定组名竞态取消了 tag run，Release 静默未发）。
@@ -81,8 +82,7 @@ Node 22 + JDK 21 → 命中 npm/Playwright/Gradle 缓存 → `npm ci --legacy-pe
   绝不把估算写成实测。零记录时不得生成"看起来很专业"的默认报告。
 - **LLM 不许编数字**：提示词只允许引用由真实记录产出的"事实清单"，返回文案要过**数字白名单**校验，
   编造的评分/时长整条拒收并退回本地模板。
-- **离线优先**：除"用户显式点击的更新检查/APK 下载"、"用户显式点击的 GKD 规则刷新"和"用户自配的云端 AI"外，不得发起网络请求。
-  音效是 Web Audio **实时合成**（零音频文件），池塘/桌宠全部本地。
+- **核心离线优先 & 显式联网扩展边界**：核心睡眠记录、统计、规则评估、Web Audio 实时合成助眠音景与池塘/桌宠均 100% 本地离线运行。仅允许四类用户显式启用/触发的联网出口：① 更新检查/APK 下载；② 手动触发的 GKD 规则刷新；③ 用户自填 Key 的云端 AI（DeepSeek / OpenAI 兼容）；④ 用户自行导入并启用的自由音乐扩展（音源检索/流媒体/离线缓存预取及公共平台的官方歌词检索；私有曲库离线播放默认禁止自动外发第三方词库请求）。
 
 ## 授权边界（真的会卡住复用）
 
