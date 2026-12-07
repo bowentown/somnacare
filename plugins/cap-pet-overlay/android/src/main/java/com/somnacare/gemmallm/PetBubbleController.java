@@ -32,6 +32,7 @@ final class PetBubbleController {
         WindowManager.LayoutParams getPetParams();
         PetOverlayService.DisplayInfo getDisplayInfo();
         boolean isInsideFan(float rawX, float rawY);
+        boolean isInsidePet(float rawX, float rawY);
         void onTalkingChanged(boolean talking);
     }
 
@@ -55,8 +56,9 @@ final class PetBubbleController {
     private FrameLayout bubbleRoot;
     private FrameLayout closingBubble;
     private WindowManager.LayoutParams bubbleLp;
-    private boolean bubbleShown;
+    private volatile boolean bubbleShown;
     private int bubbleSerial;
+    private long lastOutsideHideAt;
     private int bubbleW;
     private int bubbleH;
     private int sayIdx;
@@ -83,6 +85,12 @@ final class PetBubbleController {
 
     boolean isShown() {
         return bubbleShown;
+    }
+
+    /** 兼容 Android 12+ ACTION_OUTSIDE 坐标归零：判定气泡是否刚因同一次点击的外部事件而收起 */
+    boolean wasRecentlyHiddenByOutside(long windowMs) {
+        return lastOutsideHideAt > 0L
+                && android.os.SystemClock.uptimeMillis() - lastOutsideHideAt <= windowMs;
     }
 
     int getSerial() {
@@ -146,7 +154,11 @@ final class PetBubbleController {
             v.setOnTouchListener((vv, e) -> {
                 if (PetOverlayGuard.isObscuredTouch(e)) return true;
                 if (e.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
-                    if (!host.isInsideFan(e.getRawX(), e.getRawY())) hideBubble(true);
+                    if (!host.isInsideFan(e.getRawX(), e.getRawY())
+                            && !host.isInsidePet(e.getRawX(), e.getRawY())) {
+                        lastOutsideHideAt = android.os.SystemClock.uptimeMillis();
+                        hideBubble(true);
+                    }
                 }
                 return false;
             });
@@ -157,7 +169,7 @@ final class PetBubbleController {
             });
             bubbleLp = new WindowManager.LayoutParams(
                     WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
-                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    PetOverlayService.overlayWindowType(),
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                             | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
                             | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN

@@ -60,9 +60,20 @@ export const AppUpdateCard: React.FC<Props> = ({ theme }) => {
   const [busy, setBusy] = useState(false);
   const [comparable, setComparable] = useState(true);
   const installBusy = useRef(false);
+  const aliveRef = useRef(true);
+  const checkAbortRef = useRef<AbortController | null>(null);
   // 仅当本次会话用户主动点了「下载并安装」时，校验就绪才自动调起系统安装器；
   // 后台恢复的 pending 项完成异步校验后只进入「待安装」态，不在用户刚进偏好页时突兀弹窗
   const autoInstallOnReadyRef = useRef(false);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      checkAbortRef.current?.abort();
+      checkAbortRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -107,12 +118,21 @@ export const AppUpdateCard: React.FC<Props> = ({ theme }) => {
       }
       const res = await installUpdate(downloadId);
       if (res.installing) {
+        if (!aliveRef.current) return;
         setDownload((prev) => (prev ? { ...prev, status: 'installing' } : prev));
         setMessage('安装包校验通过，已打开系统安装器');
       } else if (res.needPermission) {
         await openUnknownSourcesSettings();
+        if (!aliveRef.current) return;
         setMessage('请先允许「安装未知应用」，返回后点「继续安装」');
       } else {
+        // 原生安装前二次校验若判定包已缺失/损坏/过旧，会当场删包并重置状态；
+        // 回读最新原生状态并清掉陈旧 ready，避免按钮永久卡死在「继续安装」
+        const latest = await getDownloadStatus(downloadId);
+        if (!aliveRef.current) return;
+        if (latest.status === 'missing' || latest.status === 'stale' || latest.status === 'failed') {
+          setDownload(null);
+        }
         setMessage(res.reason ?? '安装没有启动，请重试');
       }
     } finally {
@@ -178,12 +198,15 @@ export const AppUpdateCard: React.FC<Props> = ({ theme }) => {
     // 网络停滞时 fetch 可能挂到系统级 TCP 超时（几十秒到几分钟）——
     // 15s 自行了断，给用户一个能读的错误而不是无限转圈（第 81 轮审计）
     const controller = new AbortController();
+    checkAbortRef.current?.abort();
+    checkAbortRef.current = controller;
     const timeout = window.setTimeout(() => controller.abort(), 15_000);
     try {
       const [version, latest] = await Promise.all([
         getInstalledVersion(),
         fetchLatestRelease(controller.signal),
       ]);
+      if (!aliveRef.current) return;
       setInstalled(version);
       setRelease(latest);
       if (latest.asset === null) {
@@ -195,13 +218,19 @@ export const AppUpdateCard: React.FC<Props> = ({ theme }) => {
       setComparable(cmp !== null);
       setPhase(cmp !== null && cmp <= 0 ? 'latest' : 'available');
     } catch (e) {
+      if (!aliveRef.current) return;
       setPhase('error');
       setError(e instanceof DOMException && e.name === 'AbortError'
         ? '网络超时（15 秒无响应），请稍后重试'
         : e instanceof Error ? e.message : '检查更新失败');
     } finally {
       window.clearTimeout(timeout);
-      setBusy(false);
+      if (checkAbortRef.current === controller) {
+        checkAbortRef.current = null;
+      }
+      if (aliveRef.current) {
+        setBusy(false);
+      }
     }
   };
 

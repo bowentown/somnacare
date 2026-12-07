@@ -104,7 +104,8 @@ public class PetOverlayService extends Service {
     private FrameLayout musicBtn;
     private FrameLayout eyeBtn;
     private FrameLayout adSkipBtn;
-    private WhaleGirlView whale;
+    private volatile WhaleGirlView whale;
+    private boolean foregroundFailed;
     /** 在跑的桌宠视图（getPetState 查询用）：同进程同包静态可达，随 whale 生命周期同步置空。 */
     static volatile WhaleGirlView sActiveView;
     private static volatile PetOverlayService sInstance;
@@ -262,6 +263,9 @@ public class PetOverlayService extends Service {
             @Override public boolean isInsideFan(float rawX, float rawY) {
                 return insideWindow(fanLp, fanW, fanH, rawX, rawY);
             }
+            @Override public boolean isInsidePet(float rawX, float rawY) {
+                return petParams != null && insideWindow(petParams, petParams.width, petParams.height, rawX, rawY);
+            }
             @Override public void onTalkingChanged(boolean talking) {
                 if (whale != null) whale.setTalking(talking);
             }
@@ -355,6 +359,10 @@ public class PetOverlayService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (foregroundFailed) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
             setNativeEnabledFlag(this, false);
             stopSelf();
@@ -412,7 +420,8 @@ public class PetOverlayService extends Service {
     private void rebuildPetWindow() {
         cancelDockAnimator();
         main.removeCallbacks(drowsyTick);
-        if (stimulusMonitor != null) stimulusMonitor.destroy();
+        // 换肤重建仅暂停定时回调，绝不调用 destroy() 永久关闭后台单线程池（否则换肤后深夜刷屏提醒永久失效）
+        if (stimulusMonitor != null) stimulusMonitor.stop();
         if (fanShown) hideFan();
         if (bubbleController != null && bubbleController.isShown()) bubbleController.hideBubble();
         if (pickerShown) hideZonePicker();
@@ -452,7 +461,7 @@ public class PetOverlayService extends Service {
 
             petParams = new WindowManager.LayoutParams(
                     dp(COLLAPSED_W_DP), dp(COLLAPSED_H_DP),
-                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    overlayWindowType(),
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                             | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                             | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
@@ -499,6 +508,9 @@ public class PetOverlayService extends Service {
     // ---- 长按桌宠：弹去向选择卡 ----
     private static final long LONG_PRESS_MS = 550;
     private long downAt;
+    private long lastFanOutsideHideAt;
+    private boolean downFanWasShown;
+    private boolean downBubbleWasShown;
     private final Runnable longPressBuzz = new Runnable() {
         @Override
         public void run() {
@@ -559,7 +571,7 @@ public class PetOverlayService extends Service {
 
             pickerLp = new WindowManager.LayoutParams(
                     WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
-                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    overlayWindowType(),
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                             | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
                             | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
@@ -636,6 +648,11 @@ public class PetOverlayService extends Service {
                 downWinY = petParams.y;
                 dragging = false;
                 downAt = android.os.SystemClock.uptimeMillis();
+                // 同步捕捉触碰瞬间扇形/气泡是否在场（兼容 Android 12+ ACTION_OUTSIDE 坐标归零导致的先关后重开竞态）
+                downFanWasShown = fanShown
+                        || (lastFanOutsideHideAt > 0L && downAt - lastFanOutsideHideAt <= 120L);
+                downBubbleWasShown = bubbleController != null
+                        && (bubbleController.isShown() || bubbleController.wasRecentlyHiddenByOutside(120L));
                 main.postDelayed(longPressBuzz, LONG_PRESS_MS);
                 return true;
             case MotionEvent.ACTION_MOVE: {
@@ -671,17 +688,20 @@ public class PetOverlayService extends Service {
                     dockToEdge();
                 } else if (whale != null) {
                     petRoot.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
-                    final boolean wasBubble = bubbleController != null && bubbleController.isShown();
+                    final boolean wasBubble = downBubbleWasShown
+                            || (bubbleController != null && bubbleController.isShown());
                     if (wasBubble) {
                         whale.cheer();
-                        bubbleController.hideBubble();
+                        if (bubbleController != null && bubbleController.isShown()) {
+                            bubbleController.hideBubble();
+                        }
                     } else {
                         tapCount++;
                         int every = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                                 .getInt(K_BUBBLE_EVERY, 8);
-                        if (fanShown) {
+                        if (downFanWasShown || fanShown) {
                             whale.cheer();
-                            hideFan();
+                            if (fanShown) hideFan();
                         } else if (every > 0 && tapCount % every == 0 && bubbleController != null) {
                             bubbleController.showBubble(bubbleController.nextSayLine(), BUBBLE_MS);
                         } else {
@@ -766,7 +786,15 @@ public class PetOverlayService extends Service {
                 if (PetOverlayGuard.isObscuredTouch(e)) return true;
                 int act = e.getActionMasked();
                 if (act == MotionEvent.ACTION_OUTSIDE || act == MotionEvent.ACTION_DOWN) {
-                    if (bubbleController == null || !bubbleController.isInsideBubble(e.getRawX(), e.getRawY())) {
+                    boolean inBubble = bubbleController != null
+                            && bubbleController.isInsideBubble(e.getRawX(), e.getRawY());
+                    boolean inPet = act == MotionEvent.ACTION_OUTSIDE
+                            && petParams != null
+                            && insideWindow(petParams, petParams.width, petParams.height, e.getRawX(), e.getRawY());
+                    if (!inBubble && !inPet) {
+                        if (act == MotionEvent.ACTION_OUTSIDE) {
+                            lastFanOutsideHideAt = android.os.SystemClock.uptimeMillis();
+                        }
                         hideFan();
                     }
                 }
@@ -774,7 +802,7 @@ public class PetOverlayService extends Service {
             });
             fanLp = new WindowManager.LayoutParams(
                     fanW, fanH,
-                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    overlayWindowType(),
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                             | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
                             | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
@@ -1327,6 +1355,13 @@ public class PetOverlayService extends Service {
         lp.y = Math.max(minY, Math.min(lp.y, maxY));
     }
 
+    @SuppressWarnings("deprecation")
+    static int overlayWindowType() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_PHONE;
+    }
+
     private void safeUpdate(View v, WindowManager.LayoutParams lp) {
         try { if (v != null) wm.updateViewLayout(v, lp); } catch (Exception ignored) { }
     }
@@ -1396,6 +1431,7 @@ public class PetOverlayService extends Service {
                         .setOngoing(true)
                         .build();
             } catch (Exception e2) {
+                foregroundFailed = true;
                 stopSelf();
                 return;
             }
@@ -1406,6 +1442,7 @@ public class PetOverlayService extends Service {
                         android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
             } catch (Exception e) {
                 android.util.Log.e("PetOverlay", "startForeground(34) 被拒绝，安全退出", e);
+                foregroundFailed = true;
                 stopSelf();
             }
             return;
@@ -1414,6 +1451,7 @@ public class PetOverlayService extends Service {
             startForeground(NOTIFICATION_ID, n);
         } catch (Exception e) {
             android.util.Log.e("PetOverlay", "startForeground 失败", e);
+            foregroundFailed = true;
             stopSelf();
         }
     }

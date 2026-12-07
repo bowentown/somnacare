@@ -49,11 +49,6 @@ public class EyeCareToggleReceiver extends BroadcastReceiver {
                 warm = 0.24f;
                 dim = 0.06f;
             }
-            sp.edit()
-                    .putBoolean("eyecare_on", true)
-                    .putBoolean(NightReadTileService.KEY_NIGHT_READ, false)
-                    .apply();
-            EyeCareScheduleReceiver.onExternalManualStart(app);
             Intent svc = new Intent(app, EyeCareService.class)
                     .setAction(EyeCareService.ACTION_APPLY)
                     .putExtra(EyeCareService.EXTRA_WARM_COLOR, color)
@@ -64,6 +59,11 @@ public class EyeCareToggleReceiver extends BroadcastReceiver {
             } else {
                 app.startService(svc);
             }
+            sp.edit()
+                    .putBoolean("eyecare_on", true)
+                    .putBoolean(NightReadTileService.KEY_NIGHT_READ, false)
+                    .apply();
+            EyeCareScheduleReceiver.onExternalManualStart(app);
             EyeCareService.notifyWidgetsChanged(app);
             EyeCareService.notifyTilesChanged(app);
         } catch (Exception ignored) {

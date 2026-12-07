@@ -82,8 +82,10 @@ final class EyeCareMediaAvoid {
             "com.le123.ysdq"
     ));
 
-    private static volatile String lastUsageFgPkg = "";
-    private static volatile long lastUsageFgTs = 0L;
+    private static final Object CACHE_LOCK = new Object();
+    private static String lastUsageFgPkg = "";
+    private static long lastUsageFgTs = 0L;
+    private static int resetEpoch = 0;
 
     private EyeCareMediaAvoid() {
     }
@@ -159,6 +161,14 @@ final class EyeCareMediaAvoid {
         String usagePkg = "";
         long usageTs = 0L;
         if (hasUsageStatsPermission(context)) {
+            final int epoch;
+            final String cachedPkg;
+            final long cachedTs;
+            synchronized (CACHE_LOCK) {
+                epoch = resetEpoch;
+                cachedPkg = lastUsageFgPkg;
+                cachedTs = lastUsageFgTs;
+            }
             try {
                 UsageStatsManager usm = (UsageStatsManager) context.getSystemService(Context.USAGE_STATS_SERVICE);
                 if (usm != null) {
@@ -182,7 +192,7 @@ final class EyeCareMediaAvoid {
                                 }
                             } else if (type == UsageEvents.Event.MOVE_TO_BACKGROUND) {
                                 String p = ev.getPackageName();
-                                if (p != null && (p.equals(latestFg) || p.equals(lastUsageFgPkg))
+                                if (p != null && (p.equals(latestFg) || p.equals(cachedPkg))
                                         && ts > latestExitTs) {
                                     sawEvent = true;
                                     latestExitTs = ts;
@@ -195,16 +205,26 @@ final class EyeCareMediaAvoid {
                         }
                     }
                     if (!latestFg.isEmpty() && latestFgTs >= latestExitTs) {
-                        lastUsageFgPkg = latestFg;
-                        lastUsageFgTs = latestFgTs;
+                        synchronized (CACHE_LOCK) {
+                            if (resetEpoch != epoch) return "";
+                            lastUsageFgPkg = latestFg;
+                            lastUsageFgTs = latestFgTs;
+                        }
                         usagePkg = latestFg;
                         usageTs = latestFgTs;
                     } else if (sawEvent && latestExitTs > latestFgTs) {
-                        lastUsageFgPkg = "";
-                        lastUsageFgTs = 0L;
-                    } else if (!lastUsageFgPkg.isEmpty()) {
-                        usagePkg = lastUsageFgPkg;
-                        usageTs = lastUsageFgTs;
+                        synchronized (CACHE_LOCK) {
+                            if (resetEpoch == epoch) {
+                                lastUsageFgPkg = "";
+                                lastUsageFgTs = 0L;
+                            }
+                        }
+                    } else if (!cachedPkg.isEmpty()) {
+                        synchronized (CACHE_LOCK) {
+                            if (resetEpoch != epoch) return "";
+                        }
+                        usagePkg = cachedPkg;
+                        usageTs = cachedTs;
                     }
                 }
             } catch (Exception ignored) {
@@ -218,8 +238,11 @@ final class EyeCareMediaAvoid {
     }
 
     static void resetCache() {
-        lastUsageFgPkg = "";
-        lastUsageFgTs = 0L;
+        synchronized (CACHE_LOCK) {
+            resetEpoch++;
+            lastUsageFgPkg = "";
+            lastUsageFgTs = 0L;
+        }
     }
 
     private static boolean hasUsageStatsPermission(Context context) {

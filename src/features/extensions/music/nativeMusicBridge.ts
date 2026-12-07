@@ -330,10 +330,11 @@ export async function musicHttpRequest(opts: MusicHttpRequestOpts): Promise<Musi
       ? setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 12000)
       : null;
   try {
+    const method = (opts.method ?? 'GET').toUpperCase();
     const resp = await fetch(safeUrl, {
-      method: opts.method ?? 'GET',
+      method,
       headers: opts.headers,
-      body: opts.body,
+      body: method !== 'GET' && method !== 'HEAD' ? opts.body : undefined,
       signal: ctrl?.signal,
     });
     const text = await resp.text();

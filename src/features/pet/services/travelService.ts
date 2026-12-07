@@ -166,7 +166,7 @@ export function processDailySleepScore(sleepScore: number, date?: string, nap?: 
   newCard?: PostcardManifestEntry;
 } {
   const state = loadTravelState();
-  const safeScore = Math.max(0, Math.min(100, Math.round(sleepScore)));
+  const safeScore = Number.isFinite(sleepScore) ? Math.max(0, Math.min(100, Math.round(sleepScore))) : 0;
   let energy = state.currentEnergy;
   if (date) {
     // counted 键按记录种类分离：夜睡用 date，小睡用 date|nap——此前同日
@@ -229,7 +229,7 @@ export function getTravelProgress(): {
   // 进度只统计插画已就绪的大洲（TRIP_POSTCARD_MANIFEST）——不然达成率永远停在 36%
   const poolIds = new Set(TRIP_POSTCARD_MANIFEST.map((c) => c.id));
   const totalCount = TRIP_POSTCARD_MANIFEST.length;
-  const unlockedCount = state.unlockedCardIds.filter((id) => poolIds.has(id)).length;
-  const percentage = totalCount > 0 ? Math.round((unlockedCount / totalCount) * 100) : 0;
+  const unlockedCount = new Set(state.unlockedCardIds.filter((id) => poolIds.has(id))).size;
+  const percentage = totalCount > 0 ? Math.min(100, Math.round((unlockedCount / totalCount) * 100)) : 0;
   return { unlockedCount, totalCount, percentage };
 }

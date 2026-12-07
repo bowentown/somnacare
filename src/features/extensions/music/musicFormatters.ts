@@ -65,3 +65,43 @@ export function buildTrackDedupeKey(title: string, artist: string): string {
   const a = normalizeTrackText(artist);
   return `${t}|${a}`;
 }
+
+/** 与原生 MusicPlayerLogic.sanitizeCacheKey 完全一致的缓存主键归一化，兼容冒号 ID 与历史缓存键 */
+export function toMusicCacheKey(trackId: string): string {
+  const cleaned = String(trackId || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+  if (!cleaned) return 'track_unknown';
+  return cleaned.length > 80 ? cleaned.slice(0, 80) : cleaned;
+}
+
+/** 查询曲目离线缓存字节数（同时兼容原始 track.id 与原生文件名清洗后的历史键） */
+export function getCachedTrackBytes(
+  cachedMap: Record<string, number>,
+  trackId: string | null | undefined,
+): number {
+  if (!trackId) return 0;
+  const exact = cachedMap[trackId];
+  if (typeof exact === 'number' && exact > 0) return exact;
+  const safeKey = toMusicCacheKey(trackId);
+  const aliased = cachedMap[safeKey];
+  return typeof aliased === 'number' && aliased > 0 ? aliased : 0;
+}
+
+/** 解码 QQ 音乐 / 酷我接口返回的常见 HTML 字符实体 */
+export function decodeHtmlEntities(input: string): string {
+  if (!input || !input.includes('&')) return input;
+  return input
+    .replace(/&#(\d+);/g, (_, num: string) => {
+      const cp = Number(num);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : _;
+    })
+    .replace(/&#x([0-9a-fA-F]+);/gi, (_, hex: string) => {
+      const cp = parseInt(hex, 16);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : _;
+    })
+    .replace(/&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&');
+}

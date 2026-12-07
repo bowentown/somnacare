@@ -108,7 +108,13 @@ export function useTabSwipe(activeTab: NavTab, hydrated: boolean) {
     const el = trackRef.current;
     if (!el) return;
     const measure = () => {
-      paneWRef.current = el.parentElement?.clientWidth || window.innerWidth;
+      const nextW = el.parentElement?.clientWidth || window.innerWidth;
+      if (nextW > 0 && nextW !== paneWRef.current) {
+        paneWRef.current = nextW;
+        if (!dragRef.current) {
+          applyTrack(-idxRef.current * nextW, false);
+        }
+      }
     };
     measure();
     const ro = new ResizeObserver(measure);

@@ -197,8 +197,8 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
     onClose();
   };
 
-  const latencyPct = Math.round(((latencyMinutes - 5) / (60 - 5)) * 100);
-  const wakePct = Math.round((wakeCount / 6) * 100);
+  const latencyPct = Math.max(0, Math.min(100, Math.round(((latencyMinutes - 5) / (60 - 5)) * 100)));
+  const wakePct = Math.max(0, Math.min(100, Math.round((wakeCount / 6) * 100)));
 
   return (
     <BottomSheet

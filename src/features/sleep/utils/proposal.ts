@@ -16,7 +16,7 @@ import { circularMedian, shortArc, clockMinutes } from '../../../shared/utils/cl
 import { nightsOnly } from './recordFilter';
 import { fitSleepModel, modelWindowStart } from './sleepModel';
 import { nightKeyOfBed } from '../../../shared/utils/dateUtils';
-import type { UsageDay } from './usageSignal';
+import { registerUsageClearListener, type UsageDay } from './usageSignal';
 
 export interface Proposal {
   targetDate: string;        // 夜归属：放下手机那晚的日历日（YYYY-MM-DD）
@@ -196,6 +196,7 @@ let fitCache: {
 export function clearProposalFitCache(): void {
   fitCache = null;
 }
+registerUsageClearListener(clearProposalFitCache);
 
 export function computeModelProposal(input: ModelProposalInput): ModelProposalResult {
   if (input.chronotype === 'irregular') return { proposal: null, fallbackAllowed: false, fit: { status: 'skipped', reason: '作息类型=不规律：自动提议整体关闭（设计内）' } };  // gate 0

@@ -2,8 +2,9 @@ import { claimAudioFocus, onAudioFocusClaimed } from '../../../shared/utils/audi
 import { showToast } from '../../../shared/store/uiStore';
 import { mergeBilingualLrc } from './lrcParser';
 import { getOrBootLxSandbox } from './lxSandboxRunner';
-import { PLATFORM_LABELS } from './musicFormatters';
+import { getCachedTrackBytes, PLATFORM_LABELS, toMusicCacheKey } from './musicFormatters';
 import {
+  isNativeMusicAvailable,
   musicBridgeCacheLyric,
   musicBridgeCacheTrack,
   musicBridgeClearCache,
@@ -220,9 +221,22 @@ export function syncNativePlaybackEngine(force = false): Promise<void> {
     );
   }
 
-  const activeSrc = st.sources.find((s) => s.id === st.activeSourceId) ?? st.sources[0];
-  const lxSourceId = activeSrc?.kind === 'lx_script' && activeSrc.scriptCode ? activeSrc.id : '';
-  const lxScriptCode = activeSrc?.kind === 'lx_script' && activeSrc.scriptCode ? activeSrc.scriptCode : '';
+  const isUsableLx = (s: MusicSourceConfig | undefined): s is MusicSourceConfig =>
+    Boolean(s && s.kind === 'lx_script' && s.scriptCode);
+  const currentTrackSrc = st.currentTrack
+    ? st.sources.find((s) => s.id === st.currentTrack?.sourceId)
+    : undefined;
+  const activeSrc = st.sources.find((s) => s.id === st.activeSourceId);
+  const queueLxSrc = st.queue
+    .map((t) => st.sources.find((s) => s.id === t.sourceId))
+    .find(isUsableLx);
+  const chosenLxSrc = isUsableLx(currentTrackSrc)
+    ? currentTrackSrc
+    : isUsableLx(activeSrc)
+      ? activeSrc
+      : queueLxSrc ?? st.sources.find(isUsableLx);
+  const lxSourceId = chosenLxSrc?.id ?? '';
+  const lxScriptCode = chosenLxSrc?.scriptCode ?? '';
   const lxSig = `${lxSourceId}|${lxScriptCode.length}|${lxScriptCode.slice(0, 24)}|${lxScriptCode.slice(-24)}`;
   if (force || lxSig !== lastSyncedLxSig) {
     lastSyncedLxSig = lxSig;
@@ -250,7 +264,7 @@ function schedulePrefetchNextTrack(expectedSeq: number): void {
     if (st.status !== 'playing') return;
     prefetchedSeq = expectedSeq;
     const next = pickNextTrackInQueue(st);
-    if (!next || st.cachedMap[next.id]) return;
+    if (!next || getCachedTrackBytes(st.cachedMap, next.id) > 0) return;
     const source = resolveSourceForTrack(st.sources, st.activeSourceId, next);
     if (!source) return;
     const key = makeStreamCacheKey(source.id, next, st.quality);
@@ -361,6 +375,18 @@ function adoptNativeTrackSwitch(trackId: string, stateSnap?: MusicStateEvent): v
   }
   if (st.currentTrack?.id === found.id) {
     if (stateSnap) {
+      if (handedOffSeq === playSeq) {
+        if (stateSnap.status === 'playing') {
+          desiredPlaying = true;
+        } else if (
+          stateSnap.status === 'paused' ||
+          stateSnap.status === 'idle' ||
+          stateSnap.status === 'error'
+        ) {
+          desiredPlaying = false;
+          clearPrefetchTimer();
+        }
+      }
       musicStore.setState((prev) => ({
         ...prev,
         status: stateSnap.status,
@@ -383,7 +409,7 @@ function adoptNativeTrackSwitch(trackId: string, stateSnap?: MusicStateEvent): v
   currentPlayedFromStreamCache = false;
   currentStreamCacheKey = '';
 
-  const isCached = Boolean(st.cachedMap[found.id]);
+  const isCached = getCachedTrackBytes(st.cachedMap, found.id) > 0;
   const cachedLyrics = lyricCache.get(found.id);
   const source = resolveSourceForTrack(st.sources, st.activeSourceId, found);
 
@@ -395,8 +421,11 @@ function adoptNativeTrackSwitch(trackId: string, stateSnap?: MusicStateEvent): v
       stateSnap?.durationMs && stateSnap.durationMs > 0
         ? stateSnap.durationMs
         : (found.durationSec ?? 0) * 1000,
-    sleepTimerEndAt:
-      stateSnap && stateSnap.sleepTimerEndAt > 0 ? stateSnap.sleepTimerEndAt : st.sleepTimerEndAt,
+    sleepTimerEndAt: stateSnap
+      ? stateSnap.sleepTimerEndAt > 0
+        ? stateSnap.sleepTimerEndAt
+        : null
+      : st.sleepTimerEndAt,
     errorMessage: null,
     lyrics: cachedLyrics ?? [],
     lyricsLoading: !cachedLyrics,
@@ -413,8 +442,27 @@ function adoptNativeTrackSwitch(trackId: string, stateSnap?: MusicStateEvent): v
 export async function syncPlaybackStateFromNative(): Promise<void> {
   ensureControllerInitialized();
   const nativeSt = await musicBridgeGetStatus();
-  if (!nativeSt || !nativeSt.trackId) return;
+  if (!nativeSt) return;
   const st = musicStore.getState();
+  if (!nativeSt.trackId) {
+    if (
+      nativeSt.status === 'idle' &&
+      handedOffSeq === playSeq &&
+      (st.status === 'playing' || st.status === 'paused' || st.status === 'loading')
+    ) {
+      desiredPlaying = false;
+      clearPrefetchTimer();
+      musicStore.setState((prev) => ({
+        ...prev,
+        status: 'idle',
+        positionMs: 0,
+        sleepTimerEndAt: null,
+        sleepTimerMinutes: null,
+      }));
+      void refreshOfflineCacheIndex();
+    }
+    return;
+  }
   if (!st.currentTrack || st.currentTrack.id !== nativeSt.trackId) {
     if (
       nativeSt.status === 'playing' ||
@@ -424,6 +472,17 @@ export async function syncPlaybackStateFromNative(): Promise<void> {
       adoptNativeTrackSwitch(nativeSt.trackId, nativeSt);
     }
     return;
+  }
+  if (handedOffSeq === playSeq) {
+    if (nativeSt.status === 'playing') {
+      desiredPlaying = true;
+    } else if (
+      nativeSt.status === 'paused' ||
+      nativeSt.status === 'idle' ||
+      nativeSt.status === 'error'
+    ) {
+      desiredPlaying = false;
+    }
   }
   musicStore.setState((prev) => ({
     ...prev,
@@ -440,8 +499,42 @@ function ensureControllerInitialized(): void {
   initialized = true;
 
   syncNativePlaybackEngine(true);
+  // 仅在队列/循环/音质/自动缓存/音源或当前曲目所属音源变化时同步原生引擎，避免 500ms 播放进度心跳重复遍历 300 首曲目
+  let prevSyncSlice = (() => {
+    const s = musicStore.getState();
+    return {
+      queue: s.queue,
+      loopMode: s.loopMode,
+      quality: s.quality,
+      autoCacheEnabled: s.autoCacheEnabled,
+      sources: s.sources,
+      activeSourceId: s.activeSourceId,
+      currentTrackSourceId: s.currentTrack?.sourceId ?? null,
+    };
+  })();
   musicStore.subscribe(() => {
-    syncNativePlaybackEngine(false);
+    const s = musicStore.getState();
+    const curTrackSourceId = s.currentTrack?.sourceId ?? null;
+    if (
+      s.queue !== prevSyncSlice.queue ||
+      s.loopMode !== prevSyncSlice.loopMode ||
+      s.quality !== prevSyncSlice.quality ||
+      s.autoCacheEnabled !== prevSyncSlice.autoCacheEnabled ||
+      s.sources !== prevSyncSlice.sources ||
+      s.activeSourceId !== prevSyncSlice.activeSourceId ||
+      curTrackSourceId !== prevSyncSlice.currentTrackSourceId
+    ) {
+      prevSyncSlice = {
+        queue: s.queue,
+        loopMode: s.loopMode,
+        quality: s.quality,
+        autoCacheEnabled: s.autoCacheEnabled,
+        sources: s.sources,
+        activeSourceId: s.activeSourceId,
+        currentTrackSourceId: curTrackSourceId,
+      };
+      syncNativePlaybackEngine(false);
+    }
   });
 
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
@@ -465,6 +558,13 @@ function ensureControllerInitialized(): void {
   subscribeMusicEvents(
     (ev) => {
       const st = musicStore.getState();
+      // 冷启动或后台桌宠起播后尚未加载前端 currentTrack 时，直接接管原生当前曲目，防止出现 status=playing 但 currentTrack=null 导致暂停失效
+      if (ev.trackId && !st.currentTrack) {
+        if (ev.status === 'playing' || ev.status === 'paused' || ev.status === 'loading') {
+          adoptNativeTrackSwitch(ev.trackId, ev);
+        }
+        return;
+      }
       // 忽略来自已被切走的旧曲目的迟到事件，彻底消除「切到下一首却被上一首状态覆写」
       if (ev.trackId && st.currentTrack && ev.trackId !== st.currentTrack.id) {
         return;
@@ -482,6 +582,18 @@ function ensureControllerInitialized(): void {
         currentStreamCacheKey = '';
         void playTrack(st.currentTrack, st.queue, { bypassStreamCache: true });
         return;
+      }
+
+      // 与原生远程播控（锁屏/通知栏/蓝牙耳机/桌面歌词/桌宠）保持 desiredPlaying 同步：
+      // 仅在当前没有更新的在途解析（handedOffSeq === playSeq）时接受外部播放/暂停态回写，
+      // 修复通知栏恢复播放后 App 内点暂停误触发重播的同步错位。
+      if (handedOffSeq === playSeq) {
+        if (ev.status === 'playing') {
+          desiredPlaying = true;
+        } else if (ev.status === 'paused' || ev.status === 'idle' || ev.status === 'error') {
+          desiredPlaying = false;
+          clearPrefetchTimer();
+        }
       }
 
       musicStore.setState((prev) => ({
@@ -534,6 +646,11 @@ function ensureControllerInitialized(): void {
       setShowTranslation(ev.showTranslation);
     }
   });
+
+  // 冷启动首次初始化时主动拉取一次原生状态，接管 App 未打开期间已由桌宠/锁屏启动或暂停的后台会话
+  if (isNativeMusicAvailable()) {
+    void syncPlaybackStateFromNative();
+  }
 }
 
 export async function refreshOfflineCacheIndex(): Promise<number> {
@@ -570,7 +687,7 @@ export async function playTrack(
   const prevTrack = st.currentTrack;
   const wasActive = st.status === 'playing' || st.status === 'loading';
   const nextQueue = queue && queue.length > 0 ? queue : st.queue.length > 0 ? st.queue : [track];
-  const isCached = Boolean(st.cachedMap[track.id]);
+  const isCached = getCachedTrackBytes(st.cachedMap, track.id) > 0;
   const cachedLyrics = lyricCache.get(track.id);
 
   // 切歌瞬间立即静音暂停上一首：绝不在新歌解析期间继续听到上一首歌
@@ -639,7 +756,11 @@ export async function playTrack(
       playSeq: seq,
     });
     startTrackLyricFetch(source, track, seq, isCached, cachedLyrics);
-    await playPromise;
+    const playRes = await playPromise;
+    if (playRes && playRes.ok === false) {
+      handedOffSeq = 0;
+      throw new Error('无法启动后台播放服务，请返回前台重试');
+    }
   } catch (err) {
     if (seq !== playSeq) return;
     desiredPlaying = false;
@@ -744,7 +865,8 @@ export async function playPrevTrack(): Promise<void> {
   const st = musicStore.getState();
   if (st.queue.length === 0) return;
   const curIdx = st.currentTrack ? st.queue.findIndex((t) => t.id === st.currentTrack?.id) : 0;
-  const prevIdx = (curIdx - 1 + st.queue.length) % st.queue.length;
+  const safeIdx = curIdx >= 0 ? curIdx : 0;
+  const prevIdx = (safeIdx - 1 + st.queue.length) % st.queue.length;
   await playTrack(st.queue[prevIdx], st.queue);
 }
 
@@ -803,10 +925,14 @@ export async function cacheTrackOffline(
     musicStore.setState((prev) => {
       const nextCaching = { ...prev.cachingIds };
       delete nextCaching[track.id];
+      const nextCached = { ...prev.cachedMap };
+      const safeKey = toMusicCacheKey(track.id);
+      if (safeKey !== track.id) delete nextCached[safeKey];
+      nextCached[track.id] = info.sizeBytes;
       return {
         ...prev,
         cachingIds: nextCaching,
-        cachedMap: { ...prev.cachedMap, [track.id]: info.sizeBytes },
+        cachedMap: nextCached,
       };
     });
     // 顺手后台缓存配套双语 LRC 歌词，飞行模式下亦能完整滚动显示
@@ -853,7 +979,7 @@ export async function cacheTracksBatchOffline(
   const pending: MusicTrack[] = [];
   let skipped = 0;
   for (const t of tracks) {
-    if (st0.cachedMap[t.id]) skipped += 1;
+    if (getCachedTrackBytes(st0.cachedMap, t.id) > 0) skipped += 1;
     else pending.push(t);
   }
   if (pending.length === 0) {
@@ -917,6 +1043,7 @@ export async function removeTrackOfflineCache(trackId: string): Promise<void> {
   musicStore.setState((prev) => {
     const next = { ...prev.cachedMap };
     delete next[trackId];
+    delete next[toMusicCacheKey(trackId)];
     return { ...prev, cachedMap: next };
   });
 }
@@ -942,7 +1069,7 @@ export async function retryFetchLyrics(allowPublicFallback = false): Promise<voi
   if (!track || st.lyricsLoading) return;
   const seq = playSeq;
   const source = resolveSourceForTrack(st.sources, st.activeSourceId, track);
-  const isCached = Boolean(st.cachedMap[track.id]);
+  const isCached = getCachedTrackBytes(st.cachedMap, track.id) > 0;
   musicStore.setState({ lyricsLoading: true });
   const bundle = await fetchTrackLyricBundle(source, track, {
     isCached,
@@ -1034,14 +1161,16 @@ export function playNextInQueue(track: MusicTrack): void {
 }
 
 /** 播放收藏歌单（供悬浮桌宠一键音乐键及冷唤醒自动播放调用） */
-export async function playFavoritePlaylist(): Promise<void> {
+export async function playFavoritePlaylist(): Promise<boolean> {
   ensureControllerInitialized();
   const { favorites } = musicStore.getState();
   if (favorites.length === 0) {
     showToast('还没有收藏的歌曲，先去自由音乐搜索添加几首吧');
-    return;
+    return false;
   }
   await playTrack(favorites[0], favorites);
+  const after = musicStore.getState();
+  return after.status === 'playing' || after.status === 'loading';
 }
 
 /** 将脱敏收藏摘要与当前主题强调色同步至原生共享偏好（严守 R04 不含任何凭据） */

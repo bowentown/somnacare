@@ -511,10 +511,10 @@ registerBackupSlice({
         })
       : current.sources;
     const incomingFavs = Array.isArray(obj.favorites)
-      ? obj.favorites.filter(isValidTrack)
+      ? obj.favorites.filter(isValidTrack).map(sanitizeTrackForBackup)
       : current.favorites;
     const incomingRecent = Array.isArray(obj.recentTracks)
-      ? obj.recentTracks.filter(isValidTrack).slice(0, MAX_RECENT_TRACKS)
+      ? obj.recentTracks.filter(isValidTrack).map(sanitizeTrackForBackup).slice(0, MAX_RECENT_TRACKS)
       : current.recentTracks;
     const next: MusicStoreState = {
       ...current,
@@ -525,6 +525,7 @@ registerBackupSlice({
           : incomingSources[0]?.id ?? null,
       favorites: incomingFavs,
       recentTracks: incomingRecent,
+      queue: current.currentTrack === null ? incomingFavs : current.queue,
       quality:
         obj.quality === '128k' || obj.quality === '320k' || obj.quality === 'flac'
           ? obj.quality

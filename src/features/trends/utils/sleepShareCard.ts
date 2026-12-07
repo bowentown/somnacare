@@ -212,16 +212,6 @@ export async function renderWeeklyCard(input: WeeklyCardInput): Promise<WeeklyCa
   const effDur = input.showDuration && avgDurationMin !== null;
   const L = planWeeklyLayout(effReg, effDur);
 
-  // ── 顶部品牌行（投影：浮在全图上；全图与幕布在下方绘制）──
-  ctx.shadowColor = 'rgba(0,0,0,0.55)';
-  ctx.shadowBlur = 12;
-  ctx.fillStyle = '#FFFFFF';
-  ctx.textAlign = 'center';
-  ctx.font = '700 44px system-ui, sans-serif';
-  ctx.fillText('🌙 极光睡眠 SomnaCare', CARD_W / 2, L.brandY);
-  ctx.shadowColor = 'transparent';
-  ctx.shadowBlur = 0;
-
   // ── 背景：明信片全图铺满整卡（Wrapped 式，仅当用户解锁过明信片时按需加载文案库）──
   const unlocked: TravelPostcard[] = [];
   const unlockedIds = loadTravelState().unlockedCardIds;
@@ -241,21 +231,27 @@ export async function renderWeeklyCard(input: WeeklyCardInput): Promise<WeeklyCa
   const bg = input.pageBgHex || '#0B1026';
   // 有明信片：全图铺满（同 3:4 ≈ 零裁切）；无：主题渐变底 + 自拍居中小像
   // （自拍原件 225px，铺满 1080 是马赛克——绝不可 cover 全卡）
-  if (chosen) {
-    drawCover(ctx, img, 0, 0, CARD_W, CARD_H, 0.35);
-  } else {
-    const fallback = ctx.createLinearGradient(0, 0, 0, CARD_H);
-    fallback.addColorStop(0, bg);
-    fallback.addColorStop(1, darken(bg, 0.55));
-    ctx.fillStyle = fallback;
-    ctx.fillRect(0, 0, CARD_W, CARD_H);
-    const avatar = Math.round(420);
-    ctx.save();
-    ctx.globalAlpha = 0.92;
-    roundedPath(ctx, (CARD_W - avatar) / 2, 200, avatar, avatar, 36);
-    ctx.clip();
-    drawCover(ctx, img, (CARD_W - avatar) / 2, 200, avatar, avatar);
-    ctx.restore();
+  try {
+    if (chosen) {
+      drawCover(ctx, img, 0, 0, CARD_W, CARD_H, 0.35);
+    } else {
+      const fallback = ctx.createLinearGradient(0, 0, 0, CARD_H);
+      fallback.addColorStop(0, bg);
+      fallback.addColorStop(1, darken(bg, 0.55));
+      ctx.fillStyle = fallback;
+      ctx.fillRect(0, 0, CARD_W, CARD_H);
+      const avatar = Math.round(420);
+      ctx.save();
+      ctx.globalAlpha = 0.92;
+      roundedPath(ctx, (CARD_W - avatar) / 2, 200, avatar, avatar, 36);
+      ctx.clip();
+      drawCover(ctx, img, (CARD_W - avatar) / 2, 200, avatar, avatar);
+      ctx.restore();
+    }
+  } finally {
+    if ('close' in img.el && typeof img.el.close === 'function') {
+      img.el.close();
+    }
   }
 
   // 顶部压暗一层（品牌行可读），底部压主题色幕布（数据/语录载体）
@@ -264,6 +260,16 @@ export async function renderWeeklyCard(input: WeeklyCardInput): Promise<WeeklyCa
   topShade.addColorStop(1, 'rgba(3,7,18,0)');
   ctx.fillStyle = topShade;
   ctx.fillRect(0, 0, CARD_W, 320);
+
+  // ── 顶部品牌行（必须画在全图与顶部压暗之后，否则会被底图整片盖掉）──
+  ctx.shadowColor = 'rgba(0,0,0,0.55)';
+  ctx.shadowBlur = 12;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.textAlign = 'center';
+  ctx.font = '700 44px system-ui, sans-serif';
+  ctx.fillText('🌙 极光睡眠 SomnaCare', CARD_W / 2, L.brandY);
+  ctx.shadowColor = 'transparent';
+  ctx.shadowBlur = 0;
   const n = parseInt(bg.replace('#', ''), 16);
   const br = (n >> 16) & 255, bgc = (n >> 8) & 255, bb = n & 255;
   const curtain = ctx.createLinearGradient(0, L.curtainTop - 140, 0, L.curtainBottom);

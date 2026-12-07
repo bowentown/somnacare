@@ -107,6 +107,7 @@ function circularMean(values: number[]): number | null {
     sx += Math.cos(a);
     sy += Math.sin(a);
   }
+  if (Math.hypot(sx, sy) < 1e-9) return null;
   let angle = Math.atan2(sy, sx);
   if (angle < 0) angle += Math.PI * 2;
   return Math.round((angle / (Math.PI * 2)) * 1440) % 1440;

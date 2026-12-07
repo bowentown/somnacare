@@ -183,6 +183,13 @@ export const MusicSourcesPanel: React.FC<MusicSourcesPanelProps> = ({
       setFormMsg('播放接口 URL 模板必须是合法 HTTPS 地址');
       return;
     }
+    if (
+      httpLyricTpl.trim() &&
+      !normalizeMusicHttpsUrl(httpLyricTpl.trim().replace(/\{[^}]+\}/g, 'test'))
+    ) {
+      setFormMsg('歌词接口 URL 模板必须是合法 HTTPS 地址');
+      return;
+    }
     tapTick();
     const cfg: MusicSourceConfig = {
       id: makeSourceId('http'),

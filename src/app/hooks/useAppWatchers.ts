@@ -145,14 +145,11 @@ export function usePetTabLaunch(tabOrder: readonly string[], setActiveTab: (tab:
         widgetListenerHandle = h;
       })
       .catch(() => {});
-    // 从后台被桌宠或小组件拉起时 App 不重新挂载，靠 visibilitychange 补一次
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') apply();
-    };
-    document.addEventListener('visibilitychange', onVisible);
+    // 从后台被桌宠或小组件拉起时 App 不重新挂载，统一订阅双通道前台恢复（visibilitychange + Capacitor appStateChange）
+    const unsubResume = subscribeAppResume(apply);
     return () => {
       cancelled = true;
-      document.removeEventListener('visibilitychange', onVisible);
+      unsubResume();
       try { widgetListenerHandle?.remove?.(); } catch { /* ignore */ }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -173,11 +170,7 @@ export function useAdSkipSystemGuardToast(): void {
       });
     };
     check();
-    const onVis = () => {
-      if (document.visibilityState === 'visible') check();
-    };
-    document.addEventListener('visibilitychange', onVis);
-    return () => document.removeEventListener('visibilitychange', onVis);
+    return subscribeAppResume(check);
   }, []);
 }
 

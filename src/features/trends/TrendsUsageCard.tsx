@@ -35,14 +35,27 @@ export const TrendsUsageCard: React.FC<TrendsUsageCardProps> = React.memo(functi
 
   useEffect(() => {
     if (!isNativePlatform()) return;
+    let cancelled = false;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
     void (async () => {
       const granted = await Promise.race([
         usageHasPermission(),
-        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3000)),
+        new Promise<boolean>((resolve) => {
+          timeoutId = setTimeout(() => resolve(false), 3000);
+        }),
       ]);
+      if (timeoutId !== null) clearTimeout(timeoutId);
+      if (cancelled) return;
       setUsagePerm(granted ? 'granted' : 'denied');
-      if (granted) setUsageDays(await forceRefreshUsage(7, chronotype));
+      if (granted) {
+        const refreshed = await forceRefreshUsage(7, chronotype);
+        if (!cancelled) setUsageDays(refreshed);
+      }
     })();
+    return () => {
+      cancelled = true;
+      if (timeoutId !== null) clearTimeout(timeoutId);
+    };
   }, [chronotype]);
 
   if (!isNativePlatform()) return null;

@@ -51,11 +51,25 @@ public final class MusicPlayerLogic {
             return null;
         }
         try {
-            URI uri = URI.create(trimmed);
+            // 兼容真实音频 CDN 偶发返回含未编码空格或竖线的 URL，避免 URI.create 直接拒收
+            String sanitized = trimmed
+                    .replace(" ", "%20")
+                    .replace("|", "%7C");
+            URI uri = URI.create(sanitized);
             String host = uri.getHost();
             if (host == null || host.trim().isEmpty()) return null;
             String lower = host.toLowerCase(Locale.ROOT);
-            if (BLOCKED_HOSTS.contains(lower) || lower.startsWith("127.") || lower.startsWith("169.254.")) {
+            while (lower.endsWith(".")) {
+                lower = lower.substring(0, lower.length() - 1);
+            }
+            if (lower.isEmpty()
+                    || BLOCKED_HOSTS.contains(lower)
+                    || lower.startsWith("127.")
+                    || lower.startsWith("169.254.")
+                    || lower.equals("[0:0:0:0:0:0:0:1]")
+                    || lower.equals("0:0:0:0:0:0:0:1")
+                    || lower.startsWith("[::ffff:127.")
+                    || lower.startsWith("::ffff:127.")) {
                 return null;
             }
             return uri.toASCIIString();
@@ -345,6 +359,20 @@ public final class MusicPlayerLogic {
      * 计算超出容量上限时需要按 LRU 淘汰的缓存键列表（按最近访问时间从旧到新排序，保护当前/刚写入曲目）。
      */
     public static List<String> selectLruEvictionKeys(List<CacheEntryMeta> entries, long maxBytes, String protectedKey) {
+        if (protectedKey == null || protectedKey.isEmpty()) {
+            return selectLruEvictionKeys(entries, maxBytes, Collections.<String>emptySet());
+        }
+        return selectLruEvictionKeys(entries, maxBytes, Collections.singleton(protectedKey));
+    }
+
+    /**
+     * 多受保护键版本：同时保护刚写入曲目与当前正在播放曲目，避免 LRU 淘汰正在读取的本地文件。
+     */
+    public static List<String> selectLruEvictionKeys(
+            List<CacheEntryMeta> entries,
+            long maxBytes,
+            Set<String> protectedKeys
+    ) {
         if (entries == null || entries.isEmpty() || maxBytes <= 0L) {
             return Collections.emptyList();
         }
@@ -363,11 +391,109 @@ public final class MusicPlayerLogic {
         java.util.ArrayList<String> evict = new java.util.ArrayList<>();
         for (CacheEntryMeta e : sorted) {
             if (total <= maxBytes) break;
-            if (protectedKey != null && protectedKey.equals(e.key)) continue;
+            if (protectedKeys != null && protectedKeys.contains(e.key)) continue;
             evict.add(e.key);
             total -= e.sizeBytes;
         }
         return evict;
+    }
+
+    /**
+     * 引号感知的酷我单引号类 JSON 规整器：
+     * 仅将处于 JSON 结构层的单引号字符串转换为标准双引号字符串，并正确转义其中内嵌的双引号，
+     * 避免盲目 replace('\'', '"') 在歌名含英文双引号或缩写撇号时破坏 JSON 结构。
+     */
+    public static String normalizeKuwoJson(String raw) {
+        if (raw == null || raw.isEmpty()) return "{}";
+        StringBuilder sb = new StringBuilder(raw.length() + 16);
+        boolean inSingle = false;
+        boolean inDouble = false;
+        int len = raw.length();
+        for (int i = 0; i < len; i++) {
+            char c = raw.charAt(i);
+            if (inSingle) {
+                if (c == '\\' && i + 1 < len) {
+                    char next = raw.charAt(++i);
+                    if (next == '\'') {
+                        sb.append('\'');
+                    } else if (next == '"') {
+                        sb.append("\\\"");
+                    } else {
+                        sb.append('\\').append(next);
+                    }
+                } else if (c == '"') {
+                    sb.append("\\\"");
+                } else if (c == '\'') {
+                    inSingle = false;
+                    sb.append('"');
+                } else {
+                    sb.append(c);
+                }
+            } else if (inDouble) {
+                if (c == '\\' && i + 1 < len) {
+                    sb.append('\\').append(raw.charAt(++i));
+                } else if (c == '"') {
+                    inDouble = false;
+                    sb.append('"');
+                } else {
+                    sb.append(c);
+                }
+            } else {
+                if (c == '\'') {
+                    inSingle = true;
+                    sb.append('"');
+                } else if (c == '"') {
+                    inDouble = true;
+                    sb.append('"');
+                } else {
+                    sb.append(c);
+                }
+            }
+        }
+        return sb.toString();
+    }
+
+    /** 解码曲目元数据中常见的 HTML 实体（如酷我/QQ 返回的 &apos; / &amp; / &quot; / 数字实体） */
+    public static String decodeHtmlEntities(String raw) {
+        if (raw == null || raw.isEmpty() || raw.indexOf('&') < 0) {
+            return raw != null ? raw : "";
+        }
+        String s = raw
+                .replace("&quot;", "\"")
+                .replace("&apos;", "'")
+                .replace("&#39;", "'")
+                .replace("&#x27;", "'")
+                .replace("&#X27;", "'")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&nbsp;", " ");
+        java.util.regex.Matcher dec = java.util.regex.Pattern.compile("&#(\\d+);").matcher(s);
+        StringBuffer sb1 = new StringBuffer();
+        while (dec.find()) {
+            try {
+                int cp = Integer.parseInt(dec.group(1));
+                if (cp > 0 && cp <= 0x10FFFF) {
+                    dec.appendReplacement(sb1, java.util.regex.Matcher.quoteReplacement(new String(Character.toChars(cp))));
+                }
+            } catch (Exception ignored) {
+                /* 保持原样 */
+            }
+        }
+        dec.appendTail(sb1);
+        java.util.regex.Matcher hex = java.util.regex.Pattern.compile("&#[xX]([0-9a-fA-F]+);").matcher(sb1.toString());
+        StringBuffer sb2 = new StringBuffer();
+        while (hex.find()) {
+            try {
+                int cp = Integer.parseInt(hex.group(1), 16);
+                if (cp > 0 && cp <= 0x10FFFF) {
+                    hex.appendReplacement(sb2, java.util.regex.Matcher.quoteReplacement(new String(Character.toChars(cp))));
+                }
+            } catch (Exception ignored) {
+                /* 保持原样 */
+            }
+        }
+        hex.appendTail(sb2);
+        return sb2.toString().replace("&amp;", "&");
     }
 
     /** 归一化曲目名/歌手名（去括号版本后缀、标点与空白），供原生后台跨平台换源严格匹配 */

@@ -117,7 +117,7 @@ public final class NativeLxEngine {
             + "    return out;\n"
             + "  }\n"
             + "  function fromBase64(str) {\n"
-            + "    var clean = String(str || '').replace(/[^A-Za-z0-9+/]/g, '');\n"
+            + "    var clean = String(str || '').replace(/-/g, '+').replace(/_/g, '/').replace(/[^A-Za-z0-9+/]/g, '');\n"
             + "    var out = [];\n"
             + "    for (var i = 0; i < clean.length; i += 4) {\n"
             + "      var c0 = B64.indexOf(clean[i]);\n"
@@ -137,6 +137,11 @@ public final class NativeLxEngine {
             + "  }\n"
             + "  function bufFrom(input, enc) {\n"
             + "    if (input instanceof Uint8Array) return input;\n"
+            + "    if (typeof ArrayBuffer !== 'undefined') {\n"
+            + "      if (input instanceof ArrayBuffer) return new Uint8Array(input);\n"
+            + "      if (ArrayBuffer.isView && ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);\n"
+            + "    }\n"
+            + "    if (Array.isArray(input)) return new Uint8Array(input);\n"
             + "    if (enc === 'base64') return fromBase64(input);\n"
             + "    if (enc === 'hex') {\n"
             + "      var h = String(input || '');\n"
@@ -147,7 +152,7 @@ public final class NativeLxEngine {
             + "    return utf8Encode(input);\n"
             + "  }\n"
             + "  function bufToString(buf, enc) {\n"
-            + "    var bytes = buf instanceof Uint8Array ? buf : utf8Encode(buf);\n"
+            + "    var bytes = buf instanceof Uint8Array ? buf : bufFrom(buf);\n"
             + "    if (enc === 'base64') return toBase64(bytes);\n"
             + "    if (enc === 'hex') return toHex(bytes);\n"
             + "    return utf8Decode(bytes);\n"
@@ -326,6 +331,8 @@ public final class NativeLxEngine {
             + "})();";
 
     private final ExecutorService jsThread = Executors.newSingleThreadExecutor();
+    // 预热与 HTTP 池严格隔离：避免多次 prewarmAsync 阻塞在 bootLock 上饿死启动期 lx.request 所需的 httpPool
+    private final ExecutorService prewarmPool = Executors.newSingleThreadExecutor();
     private final ExecutorService httpPool = Executors.newFixedThreadPool(4);
     private final ScheduledExecutorService timerPool = Executors.newSingleThreadScheduledExecutor();
     private final Object bootLock = new Object();
@@ -334,8 +341,8 @@ public final class NativeLxEngine {
     private final ConcurrentHashMap<Integer, CompletableFuture<JSONObject>> pendingCalls = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Integer, ScheduledFuture<?>> pendingTimers = new ConcurrentHashMap<>();
 
-    // 严格仅在 jsThread 单线程访问，满足 QuickJSContext.checkSameThread()
-    private QuickJSContext qjsCtx;
+    // 严格仅在 jsThread 单线程读写内容，volatile 保障跨线程空值可见性
+    private volatile QuickJSContext qjsCtx;
     private volatile String activeScriptHash = "";
     private volatile Map<String, List<String>> declaredQualities = Collections.emptyMap();
     private volatile CompletableFuture<Boolean> initedFuture;
@@ -372,13 +379,26 @@ public final class NativeLxEngine {
     /** 提前异步预热进程内 QuickJS 沙箱，消灭后台切歌时的冷启动等待 */
     public void prewarmAsync(String scriptCode) {
         if (closed || scriptCode == null || scriptCode.trim().isEmpty()) return;
-        httpPool.execute(() -> {
-            try {
-                ensureBooted(scriptCode);
-            } catch (Throwable ignored) {
-                /* 预热失败留给真实切歌时再报诊断 */
-            }
-        });
+        String hash = scriptFingerprint(scriptCode);
+        if (hash.equals(activeScriptHash) && qjsCtx != null) return;
+        if (prewarmPool.isShutdown()) return;
+        try {
+            prewarmPool.execute(() -> {
+                try {
+                    ensureBooted(scriptCode);
+                } catch (Throwable ignored) {
+                    /* 预热失败留给真实切歌时再报诊断 */
+                }
+            });
+        } catch (Exception ignored) {
+            /* close 并发期间忽略拒绝提交 */
+        }
+    }
+
+    /** 卸载当前音源脚本并释放 QuickJS 沙箱内存 */
+    public void reset() {
+        lastDiagnostic = "quickjs:idle";
+        resetContextAsync();
     }
 
     /**
@@ -513,8 +533,10 @@ public final class NativeLxEngine {
             try {
                 evalFut.get(6000, TimeUnit.MILLISECONDS);
                 Boolean ok = initFut.get(BOOT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-                if (!Boolean.TRUE.equals(ok)) {
-                    resetContextAsync();
+                if (!Boolean.TRUE.equals(ok) || closed || nextGen != ctxGen.get()) {
+                    if (nextGen == ctxGen.get()) {
+                        resetContextAsync();
+                    }
                     lastDiagnostic = "quickjs:inited_false";
                     return false;
                 }
@@ -522,7 +544,9 @@ public final class NativeLxEngine {
                 lastDiagnostic = "quickjs:ready:" + declaredQualities.keySet();
                 return true;
             } catch (Throwable t) {
-                resetContextAsync();
+                if (nextGen == ctxGen.get()) {
+                    resetContextAsync();
+                }
                 lastDiagnostic = "quickjs:boot_failed:" + (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName());
                 return false;
             }
@@ -551,7 +575,9 @@ public final class NativeLxEngine {
             });
             return fut.get(timeoutMs, TimeUnit.MILLISECONDS);
         } catch (Exception e) {
-            if (!(e instanceof java.util.concurrent.TimeoutException)) {
+            if (!(e instanceof java.util.concurrent.TimeoutException)
+                    && !(e instanceof InterruptedException)
+                    && !(e instanceof java.util.concurrent.CancellationException)) {
                 resetContextAsync();
             }
             throw e;
@@ -624,7 +650,7 @@ public final class NativeLxEngine {
         int timeoutMs = payload.optInt("timeoutMs", 12000);
         Map<String, String> headers = jsonToStringMap(payload.optJSONObject("headers"));
 
-        final String callbackJs;
+        String builtCallback;
         try {
             MusicHttpClient.HttpResult res = MusicHttpClient.execute(
                     url,
@@ -637,16 +663,17 @@ public final class NativeLxEngine {
             for (Map.Entry<String, String> e : res.headers.entrySet()) {
                 respHeaders.put(e.getKey(), e.getValue());
             }
-            callbackJs = "globalThis.__lxHttpRes("
+            builtCallback = "globalThis.__lxHttpRes("
                     + reqId + ","
                     + res.statusCode + ","
                     + respHeaders.toString() + ","
                     + jsQuote(res.body) + ",null);'ok';";
         } catch (Exception e) {
             String errMsg = e.getMessage() != null ? e.getMessage() : "HTTP 请求失败";
-            callbackJs = "globalThis.__lxHttpRes("
+            builtCallback = "globalThis.__lxHttpRes("
                     + reqId + ",0,{},''," + jsQuote(errMsg) + ");'ok';";
         }
+        final String callbackJs = builtCallback;
 
         if (closed || gen != ctxGen.get()) return;
         jsThread.execute(() -> {
@@ -662,6 +689,10 @@ public final class NativeLxEngine {
     private void destroyContextOnJsThread() {
         activeScriptHash = "";
         declaredQualities = Collections.emptyMap();
+        CompletableFuture<Boolean> initFut = initedFuture;
+        if (initFut != null && !initFut.isDone()) {
+            initFut.complete(Boolean.FALSE);
+        }
         if (qjsCtx != null) {
             try {
                 qjsCtx.destroy();
@@ -683,8 +714,16 @@ public final class NativeLxEngine {
     private void resetContextAsync() {
         ctxGen.incrementAndGet();
         activeScriptHash = "";
+        CompletableFuture<Boolean> initFut = initedFuture;
+        if (initFut != null && !initFut.isDone()) {
+            initFut.complete(Boolean.FALSE);
+        }
         if (!jsThread.isShutdown()) {
-            jsThread.execute(this::destroyContextOnJsThread);
+            try {
+                jsThread.execute(this::destroyContextOnJsThread);
+            } catch (Exception ignored) {
+                /* close 并发期间忽略拒绝提交 */
+            }
         }
     }
 
@@ -699,6 +738,7 @@ public final class NativeLxEngine {
             /* ignore */
         }
         jsThread.shutdownNow();
+        prewarmPool.shutdownNow();
         httpPool.shutdownNow();
         timerPool.shutdownNow();
     }

@@ -362,15 +362,19 @@ const REGEN_COOLDOWN_MS = 10 * 60 * 1000;
 
 export function isRegenCoolingDown(now: Date = new Date()): boolean {
   try {
-    const last = Number(localStorage.getItem('somnacare_pet_mom_regen_at'));
-    return Number.isFinite(last) && Date.now() - last < REGEN_COOLDOWN_MS;
+    const raw = localStorage.getItem('somnacare_pet_mom_regen_at');
+    if (!raw) return false;
+    const last = Number(raw);
+    if (!Number.isFinite(last) || last <= 0) return false;
+    const delta = now.getTime() - last;
+    return delta >= 0 && delta < REGEN_COOLDOWN_MS;
   } catch {
     return false;
   }
 }
 
 export function markRegenDone(now: Date = new Date()): void {
-  try { localStorage.setItem('somnacare_pet_mom_regen_at', String(Date.now())); } catch { /* ignore */ }
+  try { localStorage.setItem('somnacare_pet_mom_regen_at', String(now.getTime())); } catch { /* ignore */ }
 }
 
 /**

@@ -64,6 +64,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
   const sheetRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const backdropRef = useRef<HTMLDivElement>(null);
+  const dismissTimerRef = useRef<number | null>(null);
   const [dragging, setDragging] = useState(false);
 
   const dragRef = useRef<{
@@ -75,9 +76,15 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
     active: boolean;
   } | null>(null);
 
-  // 打开时重置内联 transform
+  // 打开时重置内联 transform；关闭或卸载时清掉延迟关闭定时器，防连击/重开误关
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      if (dismissTimerRef.current !== null) {
+        window.clearTimeout(dismissTimerRef.current);
+        dismissTimerRef.current = null;
+      }
+      return;
+    }
     if (sheetRef.current) {
       sheetRef.current.style.transform = '';
       sheetRef.current.style.transition = '';
@@ -87,6 +94,12 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
     }
     dragRef.current = null;
     setDragging(false);
+    return () => {
+      if (dismissTimerRef.current !== null) {
+        window.clearTimeout(dismissTimerRef.current);
+        dismissTimerRef.current = null;
+      }
+    };
   }, [open]);
 
   if (!open) return null;
@@ -149,7 +162,13 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
         backdropRef.current.style.transition = 'opacity 180ms ease-out';
         backdropRef.current.style.opacity = '0';
       }
-      window.setTimeout(onClose, 165);
+      if (dismissTimerRef.current !== null) {
+        window.clearTimeout(dismissTimerRef.current);
+      }
+      dismissTimerRef.current = window.setTimeout(() => {
+        dismissTimerRef.current = null;
+        onClose();
+      }, 165);
     } else {
       if (sheetRef.current) {
         sheetRef.current.style.transition = 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)';

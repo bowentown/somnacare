@@ -277,6 +277,11 @@ const BedtimeActions: React.FC<{
   onIgnore?: () => void;
 }> = ({ mcLit, onGood, onIgnore }) => {
   const [ready, setReady] = useState(false);
+  useEffect(() => {
+    // 兜底解锁：防止极端无动画环境（animation 被完全禁用）下 onAnimationEnd 不触发导致按钮永久不可点
+    const timer = window.setTimeout(() => setReady(true), 2900);
+    return () => window.clearTimeout(timer);
+  }, []);
   return (
     <div
       className="absolute left-0 right-0 flex items-center justify-center gap-3.5"

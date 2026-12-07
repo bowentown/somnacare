@@ -154,11 +154,16 @@ const SoundscapePlayerInner: React.FC<{ theme: ThemeConfig; onClose: () => void 
   const toggleLayer = (track: SoundscapeTrack) => {
     if (active[track.soundType] !== undefined) {
       sleepAudio.stopLayer(track.soundType);
+      const remainingCount = Object.keys(active).length - 1;
       setActive((prev) => {
         const next = { ...prev };
         delete next[track.soundType];
         return next;
       });
+      if (remainingCount <= 0) {
+        setTimerDeadline(null);
+        setTimerRemainingSeconds(null);
+      }
     } else {
       sleepAudio.startLayer(track.soundType, 0.6);
       setActive((prev) => ({ ...prev, [track.soundType]: 0.6 }));

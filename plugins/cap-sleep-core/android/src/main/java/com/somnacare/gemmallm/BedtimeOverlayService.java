@@ -51,7 +51,7 @@ public class BedtimeOverlayService extends Service {
     private static final int MOON_COLOR_LIT = 0xFFA8E6FF;
     private static final int MOON_COLOR_DEEP = 0xFF2563EB;
 
-    private static View overlay;
+    private static volatile View overlay;
 
     /** 悬浮卡是否正在显示。 */
     public static boolean isShowing() {
@@ -154,6 +154,9 @@ public class BedtimeOverlayService extends Service {
             }
             showOverlay();
         } catch (Exception ignored) {
+            fallbackNotification();
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelf();
         }
         return START_NOT_STICKY;
     }
@@ -179,7 +182,12 @@ public class BedtimeOverlayService extends Service {
         dismissing = false;
 
         WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
-        if (wm == null) return;
+        if (wm == null) {
+            fallbackNotification();
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelf();
+            return;
+        }
         wmRef = wm;
 
         // 深空渐变根布局
@@ -297,11 +305,15 @@ public class BedtimeOverlayService extends Service {
         ignore.setLayoutParams(igLp);
         row.addView(ignore);
 
-        // 悬浮窗参数：按钮可点、全屏
+        // 悬浮窗参数：按钮可点、全屏（API 24-25 回退 TYPE_PHONE 避免 BadTokenException）
+        @SuppressWarnings("deprecation")
+        int overlayType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_PHONE;
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                overlayType,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
@@ -425,10 +437,14 @@ public class BedtimeOverlayService extends Service {
     }
 
     @SuppressWarnings("deprecation")
-    private Notification.Builder createNotificationBuilder(String channelId) {
+    private static Notification.Builder createNotificationBuilder(Context context, String channelId) {
         return Build.VERSION.SDK_INT >= 26
-                ? new Notification.Builder(this, channelId)
-                : new Notification.Builder(this);
+                ? new Notification.Builder(context, channelId)
+                : new Notification.Builder(context);
+    }
+
+    private Notification.Builder createNotificationBuilder(String channelId) {
+        return createNotificationBuilder(this, channelId);
     }
 
     private static int resolveMoonSmallIcon(Context context, int fallbackRes) {
@@ -441,10 +457,12 @@ public class BedtimeOverlayService extends Service {
         return fallbackRes;
     }
 
-    /** 无悬浮窗权限时的兜底：独立高优先级通知渠道（不被前台静音渠道锁死）。 */
-    private void fallbackNotification() {
+    /** 无悬浮窗权限或后台 FGS 受限时的兜底：独立高优先级通知渠道（不被前台静音渠道锁死）。 */
+    static void postFallbackNotification(Context context) {
+        if (context == null) return;
         try {
-            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            Context app = context.getApplicationContext();
+            NotificationManager nm = (NotificationManager) app.getSystemService(NOTIFICATION_SERVICE);
             if (nm == null) return;
             if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(FALLBACK_CHANNEL_ID) == null) {
                 NotificationChannel ch = new NotificationChannel(FALLBACK_CHANNEL_ID, "就寝提醒",
@@ -452,13 +470,13 @@ public class BedtimeOverlayService extends Service {
                 ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
                 nm.createNotificationChannel(ch);
             }
-            Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
+            Intent launch = app.getPackageManager().getLaunchIntentForPackage(app.getPackageName());
             PendingIntent pi = launch != null
-                    ? PendingIntent.getActivity(this, 3002, launch,
+                    ? PendingIntent.getActivity(app, 3002, launch,
                             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)
                     : null;
-            Notification notif = createNotificationBuilder(FALLBACK_CHANNEL_ID)
-                    .setSmallIcon(resolveMoonSmallIcon(this, android.R.drawable.ic_lock_idle_alarm))
+            Notification notif = createNotificationBuilder(app, FALLBACK_CHANNEL_ID)
+                    .setSmallIcon(resolveMoonSmallIcon(app, android.R.drawable.ic_lock_idle_alarm))
                     .setContentTitle("夜深喽，该睡了")
                     .setContentText("距你的作息目标就寝时间已到")
                     .setContentIntent(pi)
@@ -468,6 +486,10 @@ public class BedtimeOverlayService extends Service {
             nm.notify(FALLBACK_NOTIFICATION_ID, notif);
         } catch (Exception ignored) {
         }
+    }
+
+    private void fallbackNotification() {
+        postFallbackNotification(this);
     }
 
     private boolean startForegroundCompat() {

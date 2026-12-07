@@ -197,6 +197,9 @@ public class EyeCarePlugin extends Plugin {
             ret.put("ok", true);
             ret.put("enabled", enabled);
         } catch (Exception e) {
+            if (enabled) {
+                EyeCareService.setRestEnabled(getContext(), false);
+            }
             ret.put("ok", false);
             ret.put("reason", e.getMessage());
         }

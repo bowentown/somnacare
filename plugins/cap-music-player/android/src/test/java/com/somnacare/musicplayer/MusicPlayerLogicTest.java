@@ -183,4 +183,33 @@ public class MusicPlayerLogicTest {
                 java.util.Collections.singletonList(new MusicPlayerLogic.CrossPlatformCandidate("晴天", "无关歌手"))
         ));
     }
+
+    @Test
+    public void multiProtectedLruAndKuwoJsonNormalizationWorkSafely() {
+        java.util.List<MusicPlayerLogic.CacheEntryMeta> metas = java.util.Arrays.asList(
+                new MusicPlayerLogic.CacheEntryMeta("playing_now", 200L, 100L),
+                new MusicPlayerLogic.CacheEntryMeta("newly_cached", 200L, 200L),
+                new MusicPlayerLogic.CacheEntryMeta("older_other", 200L, 300L),
+                new MusicPlayerLogic.CacheEntryMeta("newest_other", 200L, 400L)
+        );
+        java.util.Set<String> protectedSet = new java.util.HashSet<>(java.util.Arrays.asList("playing_now", "newly_cached"));
+        assertEquals(
+                java.util.Collections.singletonList("older_other"),
+                MusicPlayerLogic.selectLruEvictionKeys(metas, 600L, protectedSet)
+        );
+
+        String kuwoSingleQuoted = "{'abslist':[{'SONGNAME':'It\\'s \"Moon\"','ARTIST':'A &amp; B'}]}";
+        assertEquals(
+                "{\"abslist\":[{\"SONGNAME\":\"It's \\\"Moon\\\"\",\"ARTIST\":\"A &amp; B\"}]}",
+                MusicPlayerLogic.normalizeKuwoJson(kuwoSingleQuoted)
+        );
+        assertEquals(
+                "https://cdn.example.com/tracks/Night%20Song.mp3?sig=a%7Cb",
+                MusicPlayerLogic.normalizeHttpsUrl("https://cdn.example.com/tracks/Night Song.mp3?sig=a|b")
+        );
+        assertNull(MusicPlayerLogic.normalizeHttpsUrl("https://localhost./api"));
+        assertNull(MusicPlayerLogic.normalizeHttpsUrl("https://[0:0:0:0:0:0:0:1]/api"));
+        assertNull(MusicPlayerLogic.normalizeHttpsUrl("https://[::ffff:127.0.0.1]/api"));
+        assertEquals("It's \"Moon\" & Star", MusicPlayerLogic.decodeHtmlEntities("It&apos;s &quot;Moon&quot; &amp; Star"));
+    }
 }

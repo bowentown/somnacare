@@ -38,7 +38,7 @@ export const MusicSubpage: React.FC = () => {
   const cachingIds = useMusicStore((s) => s.cachingIds);
   const desktopLyric = useMusicStore((s) => s.desktopLyric);
   const subpageStack = useUIStore((s) => s.subpageStack);
-  const autoplayConsumedRef = useRef(false);
+  const lastAutoplayEntryRef = useRef<unknown>(null);
 
   const [tab, setTab] = useState<MusicTabKey>(() => (sources.length > 0 ? 'search' : 'sources'));
 
@@ -46,15 +46,16 @@ export const MusicSubpage: React.FC = () => {
     void refreshOfflineCacheIndex();
   }, []);
 
-  // 冷后台经由悬浮桌宠音乐键唤醒时，自动切至收藏栏并开播收藏歌单
+  // 冷后台经由悬浮桌宠音乐键唤醒时，自动切至收藏栏并开播收藏歌单（按栈项引用去重，支持二次唤醒）
   useEffect(() => {
     const top = subpageStack[subpageStack.length - 1];
     if (
-      !autoplayConsumedRef.current &&
-      top?.id === 'settings/music' &&
+      top &&
+      top !== lastAutoplayEntryRef.current &&
+      top.id === 'settings/music' &&
       top.params?.autoplay === 'favorites'
     ) {
-      autoplayConsumedRef.current = true;
+      lastAutoplayEntryRef.current = top;
       setTab('favorites');
       void playFavoritePlaylist();
     }

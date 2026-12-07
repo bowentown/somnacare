@@ -8,12 +8,22 @@ import { bootLxSandbox, parseLxScriptMeta } from '../../src/features/extensions/
 import {
   __resetMusicControllerCacheForTest,
   cacheTracksBatchOffline,
+  pauseMusic,
   playFavoritePlaylist,
+  playPrevTrack,
   playTrack,
+  removeTrackOfflineCache,
   syncFavoritesManifestToNative,
+  syncNativePlaybackEngine,
   syncPlaybackStateFromNative,
   toggleAutoCacheEnabled,
+  togglePlayPause,
 } from '../../src/features/extensions/music/musicController';
+import {
+  getCachedTrackBytes,
+  toMusicCacheKey,
+} from '../../src/features/extensions/music/musicFormatters';
+import { parseKuwoJson } from '../../src/features/extensions/music/platformSearch';
 import {
   addOrUpdateSource,
   clearRecentTracks,
@@ -886,6 +896,438 @@ describe('music extension core', () => {
       } else {
         (globalThis as any).window.Capacitor = prevCap;
       }
+    }
+  });
+
+  it('兼容原生文件名清洗后的缓存主键：离线播放零网络、批量跳过与删除清理双键无残留', async () => {
+    const track = {
+      id: 'lx_1:kw:998877',
+      rawId: '998877',
+      sourceId: 'lx_1',
+      platform: 'kw' as const,
+      title: '离线夜航',
+      artist: '极光',
+    };
+    const safeKey = toMusicCacheKey(track.id);
+    expect(safeKey).toBe('lx_1_kw_998877');
+
+    // 模拟升级前原生 listCachedTracks 回传清洗后的下划线主键，同时本地已有离线歌词
+    await musicBridgeCacheLyric(track.id, JSON.stringify({ main: '[00:01.00]离线夜航' }));
+    musicStore.setState({ cachedMap: { [safeKey]: 65536 } });
+    expect(getCachedTrackBytes(musicStore.getState().cachedMap, track.id)).toBe(65536);
+
+    // 即使未配置任何在线音源，命中历史清洗键也必须直接离线播放、零网络请求
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    await playTrack(track);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(musicStore.getState().status).not.toBe('error');
+    expect(musicStore.getState().lyrics).toEqual([{ timeSec: 1, text: '离线夜航' }]);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // 批量缓存自动跳过已命中的清洗键曲目
+    const batch = await cacheTracksBatchOffline([track]);
+    expect(batch).toEqual({ cached: 0, skipped: 1, failed: 0, cancelled: false });
+
+    // 删除缓存同时清理原始键与清洗键
+    await removeTrackOfflineCache(track.id);
+    expect(getCachedTrackBytes(musicStore.getState().cachedMap, track.id)).toBe(0);
+    expect(musicStore.getState().cachedMap).toEqual({});
+    fetchSpy.mockRestore();
+  });
+
+  it('修复远程恢复播放后 desiredPlaying 错位：通知栏/锁屏恢复后 App 内点暂停应直接暂停而非重播', async () => {
+    const prevCap = (globalThis as any).Capacitor;
+    const prevWindow = (globalThis as any).window;
+    const playSpy = vi.fn(async () => ({ ok: true, fromCache: true }));
+    const pauseSpy = vi.fn(async () => ({ ok: true }));
+    const resumeSpy = vi.fn(async () => ({ ok: true }));
+    const mockPlugin = {
+      syncPlaybackQueue: vi.fn(async () => ({ ok: true, count: 1 })),
+      syncLxScript: vi.fn(async () => ({ ok: true })),
+      play: playSpy,
+      pause: pauseSpy,
+      resume: resumeSpy,
+      setLyrics: vi.fn(async () => ({ ok: true })),
+      readCachedLyric: vi.fn(async () => ({ payload: '' })),
+      addListener: vi.fn(async () => ({ remove: async () => {} })),
+    };
+
+    try {
+      (globalThis as any).window = (globalThis as any).window || {};
+      (globalThis as any).window.Capacitor = {
+        isNativePlatform: () => true,
+        Plugins: { MusicPlayer: mockPlugin },
+      };
+
+      const track = {
+        id: 'rem:wy:1',
+        rawId: '1',
+        sourceId: 'rem',
+        platform: 'wy' as const,
+        title: '月光',
+        artist: '静夜',
+      };
+      musicStore.setState({ cachedMap: { [track.id]: 8192 } });
+
+      await playTrack(track, [track]);
+      expect(playSpy).toHaveBeenCalledTimes(1);
+
+      __emitMusicStateForTest({
+        status: 'playing',
+        trackId: track.id,
+        positionMs: 12000,
+        durationMs: 180000,
+        sleepTimerEndAt: 0,
+      });
+
+      // 用户在 App 内暂停（desiredPlaying -> false）
+      await pauseMusic();
+      expect(pauseSpy).toHaveBeenCalledTimes(1);
+      __emitMusicStateForTest({
+        status: 'paused',
+        trackId: track.id,
+        positionMs: 12000,
+        durationMs: 180000,
+        sleepTimerEndAt: 0,
+      });
+
+      // 用户通过通知栏 / 锁屏 / 桌宠恢复播放，原生回推 playing
+      __emitMusicStateForTest({
+        status: 'playing',
+        trackId: track.id,
+        positionMs: 15000,
+        durationMs: 180000,
+        sleepTimerEndAt: 0,
+      });
+
+      // 此时在 App 内再次点暂停：必须调用 pause，绝不能误判成未播放而重新调用 play 从头播放！
+      await togglePlayPause();
+      expect(pauseSpy).toHaveBeenCalledTimes(2);
+      expect(playSpy).toHaveBeenCalledTimes(1);
+      expect(resumeSpy).not.toHaveBeenCalled();
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as any).window;
+      } else {
+        (globalThis as any).window.Capacitor = prevCap;
+      }
+    }
+  });
+
+  it('洛雪沙箱支持 opts.form、opts.data、lx.utils.crypto.md5 与 URL-safe Base64', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      return new Response(
+        JSON.stringify({
+          url,
+          method: init?.method,
+          body: init?.body,
+          ct: headers['Content-Type'] ?? headers['content-type'] ?? '',
+        }),
+        { status: 200 },
+      );
+    });
+
+    const script = `
+      const { EVENT_NAMES, on, send, request, utils } = globalThis.lx;
+      on(EVENT_NAMES.request, async ({ info }) => {
+        const sig = utils.crypto.md5('abc');
+        const decoded = utils.buffer.bufToString(utils.buffer.from('5pyI5YWJ', 'base64'));
+        return new Promise((resolve, reject) => {
+          request('https://api.example.com/lx-form', {
+            method: 'POST',
+            form: { id: info.musicInfo.id, sig, tag: decoded },
+          }, (err, resp, body) => {
+            if (err) reject(err);
+            else resolve({ sig, decoded, body });
+          });
+        });
+      });
+      send(EVENT_NAMES.inited, {
+        sources: { kw: { name: '酷我', actions: ['musicUrl'], qualitys: ['320k'] } },
+      });
+    `;
+
+    const sb = await bootLxSandbox(script);
+    const res = await sb.invokeRequest<any>({
+      source: 'kw',
+      action: 'musicUrl',
+      info: { type: '320k', musicInfo: { id: '42' } },
+    });
+    expect(res.sig).toBe('900150983cd24fb0d6963f7d28e17f72');
+    expect(res.decoded).toBe('月光');
+    expect(res.body.method).toBe('POST');
+    expect(res.body.ct).toBe('application/x-www-form-urlencoded');
+    expect(res.body.body).toContain('id=42');
+    expect(res.body.body).toContain('sig=900150983cd24fb0d6963f7d28e17f72');
+    sb.dispose();
+    fetchSpy.mockRestore();
+  });
+
+  it('酷我单引号 JSON 含内嵌双引号时安全解析，且歌单解析严格校验域名防伪造子串', () => {
+    const rawKuwo = "{'abslist':[{'MUSICRID':'MUSIC_12','SONGNAME':'It\\'s \"Moon\" &amp; Star','ARTIST':'A&apos;B'}]}";
+    const parsed = parseKuwoJson(rawKuwo);
+    expect(parsed.abslist[0].SONGNAME).toBe('It\'s "Moon" &amp; Star');
+
+    // 域名严格校验：参数/路径中夹带 qq.com 或 163.com 的非官方域必须拒收
+    expect(parsePlaylistInput('https://evil.example.com/?ref=y.qq.com&id=12345')).toBeNull();
+    expect(parsePlaylistInput('https://fake-qq.com/playlist/7234567890')).toBeNull();
+    expect(parsePlaylistInput('https://evil.example.com/music.163.com/playlist?id=24381616')).toBeNull();
+  });
+
+  it('无可用音源时 playFavoritePlaylist 返回 false，避免误设助眠定时器；备份恢复自动脱敏并刷新空队列', async () => {
+    const track = {
+      id: 'imp:wy:1',
+      rawId: '1',
+      sourceId: 'imp',
+      platform: 'wy' as const,
+      title: '无源收藏',
+      artist: '夜风',
+    };
+    musicStore.setState({ favorites: [track], sources: [] });
+    const started = await playFavoritePlaylist();
+    expect(started).toBe(false);
+    expect(musicStore.getState().status).toBe('error');
+
+    // 备份导入含凭据 URL 时强制脱敏，且空闲状态下同步刷新待播队列
+    musicStore.setState({ currentTrack: null, queue: [], favorites: [] });
+    const slice = listBackupSlices().find((s) => s.id === 'music_extension')!;
+    slice.importSlice({
+      favorites: [
+        {
+          ...track,
+          coverUrl: 'https://nav.example.com/cover?id=1&t=leak&s=salt',
+          directUrl: 'https://nav.example.com/stream?id=1&p=secret',
+        },
+      ],
+      recentTracks: [],
+    });
+    const after = musicStore.getState();
+    expect(after.favorites).toHaveLength(1);
+    expect(after.favorites[0].coverUrl).toBeUndefined();
+    expect(after.favorites[0].directUrl).toBeUndefined();
+    expect(after.queue.map((t) => t.id)).toEqual(['imp:wy:1']);
+  });
+
+  it('冷启动后台接管与原生停止对齐：currentTrack 为空时收到原生 playing 立即接管并可暂停，idle 时正确归零', async () => {
+    const prevCap = (globalThis as any).Capacitor;
+    const prevWindow = (globalThis as any).window;
+    const pauseSpy = vi.fn(async () => ({ ok: true }));
+    let nativeSnap: any = {
+      status: 'playing',
+      trackId: 'cold:kw:7',
+      positionMs: 32000,
+      durationMs: 210000,
+      sleepTimerEndAt: 0,
+    };
+    const mockPlugin = {
+      syncPlaybackQueue: vi.fn(async () => ({ ok: true, count: 1 })),
+      syncLxScript: vi.fn(async () => ({ ok: true })),
+      getStatus: vi.fn(async () => nativeSnap),
+      pause: pauseSpy,
+      listCachedTracks: vi.fn(async () => ({ items: [], totalBytes: 0 })),
+      setLyrics: vi.fn(async () => ({ ok: true })),
+      readCachedLyric: vi.fn(async () => ({ payload: '' })),
+      addListener: vi.fn(async () => ({ remove: async () => {} })),
+    };
+
+    try {
+      (globalThis as any).window = (globalThis as any).window || {};
+      (globalThis as any).window.Capacitor = {
+        isNativePlatform: () => true,
+        Plugins: { MusicPlayer: mockPlugin },
+      };
+
+      const favTrack = {
+        id: 'cold:kw:7',
+        rawId: '7',
+        sourceId: 'cold',
+        platform: 'kw' as const,
+        title: '桌宠后台起播',
+        artist: '鲸鱼娘',
+      };
+      musicStore.setState({ favorites: [favTrack], queue: [favTrack], currentTrack: null, status: 'idle' });
+
+      // 模拟 App 打开时尚未有 currentTrack，原生直接推来 playing 状态事件
+      __emitMusicStateForTest(nativeSnap);
+      expect(musicStore.getState().currentTrack?.id).toBe('cold:kw:7');
+      expect(musicStore.getState().status).toBe('playing');
+
+      // 接管后 App 内点暂停必须真正调用原生 pause
+      await togglePlayPause();
+      expect(pauseSpy).toHaveBeenCalledTimes(1);
+
+      // 原生通知栏停止播放变为 idle 且 trackId 为空，回前台同步应正确归位 idle
+      nativeSnap = { status: 'idle', trackId: '', positionMs: 0, durationMs: 0, sleepTimerEndAt: 0 };
+      await syncPlaybackStateFromNative();
+      expect(musicStore.getState().status).toBe('idle');
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as any).window;
+      } else {
+        (globalThis as any).window.Capacitor = prevCap;
+      }
+    }
+  });
+
+  it('非洛雪激活源不误杀后台 QuickJS，且 playPrevTrack 在当前曲不在队列时准确落到队尾', async () => {
+    const prevCap = (globalThis as any).Capacitor;
+    const prevWindow = (globalThis as any).window;
+    const syncLxSpy = vi.fn(async () => ({ ok: true }));
+    const mockPlugin = {
+      syncPlaybackQueue: vi.fn(async () => ({ ok: true, count: 3 })),
+      syncLxScript: syncLxSpy,
+      play: vi.fn(async () => ({ ok: true, fromCache: true })),
+      pause: vi.fn(async () => ({ ok: true })),
+      setLyrics: vi.fn(async () => ({ ok: true })),
+      readCachedLyric: vi.fn(async () => ({ payload: '' })),
+      addListener: vi.fn(async () => ({ remove: async () => {} })),
+    };
+
+    try {
+      (globalThis as any).window = (globalThis as any).window || {};
+      (globalThis as any).window.Capacitor = {
+        isNativePlatform: () => true,
+        Plugins: { MusicPlayer: mockPlugin },
+      };
+
+      const lxSrc = {
+        id: 'lx_keep',
+        name: '洛雪源',
+        kind: 'lx_script' as const,
+        enabled: true,
+        scriptCode: '/* lx */ send("inited", { sources: {} });',
+        addedAt: 1,
+      };
+      const subSrc = {
+        id: 'sub_active',
+        name: 'Subsonic',
+        kind: 'subsonic' as const,
+        enabled: true,
+        serverUrl: 'https://nav.example.com',
+        addedAt: 2,
+      };
+      const mk = (n: number) => ({
+        id: `lx_keep:kw:${n}`,
+        rawId: String(n),
+        sourceId: 'lx_keep',
+        platform: 'kw' as const,
+        title: `曲目${n}`,
+        artist: '极光',
+      });
+      const q = [mk(1), mk(2), mk(3)];
+      musicStore.setState({
+        sources: [subSrc, lxSrc],
+        activeSourceId: 'sub_active',
+        queue: q,
+        currentTrack: mk(99), // 不在队列中
+        cachedMap: { [q[2].id]: 4096 },
+      });
+
+      await syncNativePlaybackEngine(true);
+      expect(syncLxSpy).toHaveBeenCalledWith({
+        sourceId: 'lx_keep',
+        scriptCode: lxSrc.scriptCode,
+      });
+
+      await playPrevTrack();
+      expect(musicStore.getState().currentTrack?.id).toBe('lx_keep:kw:3');
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as any).window;
+      } else {
+        (globalThis as any).window.Capacitor = prevCap;
+      }
+    }
+  });
+
+  it('自定义 HTTP 跨源音频流不泄露 Authorization、QQ 歌单解码 HTML 实体且洛雪沙箱容错尾随等号与 ArrayBuffer', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = String(input);
+      if (u.includes('/play?id=cross')) {
+        return new Response(JSON.stringify({ url: 'https://cdn.other-host.example/audio/1.mp3' }), { status: 200 });
+      }
+      if (u.includes('/play?id=same')) {
+        return new Response(JSON.stringify({ url: 'https://api.my-music.example/stream/1.mp3' }), { status: 200 });
+      }
+      if (u.includes('fcg_ucc_getcdinfo_byids_cp.fcg')) {
+        return new Response(
+          JSON.stringify({
+            cdlist: [
+              {
+                dissname: 'Night &amp; &quot;Moon&quot;',
+                nickname: 'Alice &amp; Bob',
+                logo: 'http://p.qpic.cn/music_cover/123/300',
+                total_song_num: 1,
+                songlist: [
+                  {
+                    mid: 'qq_html_1',
+                    name: 'It&apos;s &quot;Quiet&quot;',
+                    singer: [{ name: 'A &amp; B' }],
+                    album: { name: 'Sleep &lt;Vol.1&gt;', mid: '' },
+                    interval: 200,
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    try {
+      const httpSrc = {
+        id: 'http_auth',
+        name: '自建接口',
+        kind: 'custom_http' as const,
+        enabled: true,
+        playUrlTemplate: 'https://api.my-music.example/play?id={id}',
+        authHeader: 'Bearer secret-token-123',
+        addedAt: 1,
+      };
+      const crossStream = await resolveTrackStream(
+        httpSrc,
+        { id: 'http_auth:custom:cross', rawId: 'cross', sourceId: 'http_auth', platform: 'custom', title: '跨源', artist: 'A' },
+        '320k',
+      );
+      expect(crossStream.headers).toBeUndefined();
+
+      const sameStream = await resolveTrackStream(
+        httpSrc,
+        { id: 'http_auth:custom:same', rawId: 'same', sourceId: 'http_auth', platform: 'custom', title: '同源', artist: 'A' },
+        '320k',
+      );
+      expect(sameStream.headers).toEqual({ Authorization: 'Bearer secret-token-123' });
+
+      const pl = await fetchExternalPlaylist('https://y.qq.com/n/ryqq/playlist/777888999', 'imp');
+      expect(pl.name).toBe('Night & "Moon"');
+      expect(pl.creator).toBe('Alice & Bob');
+      expect(pl.coverUrl).toBe('https://p.qpic.cn/music_cover/123/300');
+      expect(pl.tracks[0].title).toBe('It\'s "Quiet"');
+      expect(pl.tracks[0].artist).toBe('A & B');
+      expect(pl.tracks[0].album).toBe('Sleep <Vol.1>');
+
+      const sb = await bootLxSandbox(`
+        const { EVENT_NAMES, on, send, utils } = globalThis.lx;
+        on(EVENT_NAMES.request, async () => {
+          const fromPad = utils.buffer.bufToString(utils.buffer.from('YWJj===', 'base64'));
+          const fromAb = utils.buffer.bufToString(new Uint8Array([104, 105]).buffer);
+          return { fromPad, fromAb };
+        });
+        send(EVENT_NAMES.inited, { sources: { wy: { name: '网易云', actions: ['musicUrl'], qualitys: ['320k'] } } });
+      `);
+      const out = await sb.invokeRequest<{ fromPad: string; fromAb: string }>({
+        source: 'wy',
+        action: 'musicUrl',
+        info: { type: '320k', musicInfo: { id: '1' } },
+      });
+      expect(out).toEqual({ fromPad: 'abc', fromAb: 'hi' });
+      sb.dispose();
+    } finally {
+      fetchSpy.mockRestore();
     }
   });
 });

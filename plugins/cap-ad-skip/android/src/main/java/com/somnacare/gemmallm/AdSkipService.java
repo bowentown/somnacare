@@ -567,18 +567,21 @@ public class AdSkipService extends AccessibilityService {
             }
         }
         if (!enabled()) return;
+        if (isExcludedPackage(pkg)) return;
 
         long now = SystemClock.uptimeMillis();
-        // 窗口状态变化是低频高价值信号（新 Activity/新窗口出现），不节流；
-        // 只有高频的内容变化才限流
-        if (!stateChange && now - lastEventAt < EVENT_THROTTLE_MS) return;
-        if (now - lastClickAt < CLICK_COOLDOWN_MS) return;
+        boolean pkgChanged = !pkg.equals(lastPackage);
+        // 窗口状态变化与切换包是低频高价值信号（新 Activity/新应用出现），不节流；
+        // 只有同包高频内容变化才限流
+        if (!stateChange && !pkgChanged && !returnedFromSystemUi && now - lastEventAt < EVENT_THROTTLE_MS) {
+            return;
+        }
         lastEventAt = now;
 
-        if (isExcludedPackage(pkg)) return;
         if (isUserExcludedPackage(this, pkg)) {
-            if (!pkg.equals(lastPackage)) {
+            if (pkgChanged) {
                 lastPackage = pkg;
+                lastActivity = "";
                 returnedFromSystemUi = false;
                 handler.removeCallbacks(splashPoller);
                 diagSkipThrottled(pkg, "user-excluded");
@@ -586,7 +589,7 @@ public class AdSkipService extends AccessibilityService {
             return;
         }
 
-        if (!pkg.equals(lastPackage)) {
+        if (pkgChanged) {
             diag("switch " + pkg + " (was " + lastPackage + ")");
             lastPackage = pkg;
             lastActivity = "";
@@ -631,6 +634,7 @@ public class AdSkipService extends AccessibilityService {
             }
         }
 
+        if (now - lastClickAt < CLICK_COOLDOWN_MS) return;
         long elapsed = now - packageSince;
         attemptScan(pkg, elapsed, "event", stateChange);
     }

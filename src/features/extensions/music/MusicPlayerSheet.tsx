@@ -37,6 +37,7 @@ import {
 import {
   formatBytes,
   formatTimeMs,
+  getCachedTrackBytes,
   PLATFORM_LABELS,
   QUALITY_LABELS,
   QUALITY_SHORT_LABELS,
@@ -105,6 +106,7 @@ export const MusicPlayerSheet: React.FC<MusicPlayerSheetProps> = ({ theme }) => 
   const errorMessage = useMusicStore((s) => s.errorMessage);
   const favorites = useMusicStore((s) => s.favorites);
   const sources = useMusicStore((s) => s.sources);
+  const activeSourceId = useMusicStore((s) => s.activeSourceId);
   const cachedMap = useMusicStore((s) => s.cachedMap);
   const cachingIds = useMusicStore((s) => s.cachingIds);
 
@@ -118,8 +120,13 @@ export const MusicPlayerSheet: React.FC<MusicPlayerSheetProps> = ({ theme }) => 
     [currentTrack, favorites],
   );
   const trackSource = useMemo(
-    () => (currentTrack ? sources.find((s) => s.id === currentTrack.sourceId) : undefined),
-    [currentTrack, sources],
+    () =>
+      currentTrack
+        ? (sources.find((s) => s.id === currentTrack.sourceId) ??
+            sources.find((s) => s.id === activeSourceId) ??
+            sources[0])
+        : undefined,
+    [currentTrack, sources, activeSourceId],
   );
   const supportedQualities = useMemo(
     () => getSupportedQualities(trackSource, currentTrack?.platform),
@@ -155,7 +162,7 @@ export const MusicPlayerSheet: React.FC<MusicPlayerSheetProps> = ({ theme }) => 
   const isLoading = status === 'loading';
   const effectiveDuration = Math.max(durationMs, (currentTrack.durationSec ?? 0) * 1000, 1000);
   const displayPos = Math.min(effectiveDuration, scrubMs ?? positionMs);
-  const cachedBytes = cachedMap[currentTrack.id] ?? 0;
+  const cachedBytes = getCachedTrackBytes(cachedMap, currentTrack.id);
   const isCaching = Boolean(cachingIds[currentTrack.id]);
   const LoopIcon = LOOP_META[loopMode].icon;
   const surfaceHex = SHEET_SURFACE_HEX[theme.id] ?? '#141927';

@@ -73,7 +73,8 @@ export const BreathingExercise: React.FC<BreathingExerciseProps> = ({ onRoundCom
   const [countdown, setCountdown] = useState(spec.steps[0].seconds);
   const [completedRounds, setCompletedRounds] = useState(0);
 
-  const phase: BreathPhase = isActive ? spec.steps[stepIdx].phase : 'idle';
+  const safeStep = spec.steps[stepIdx] ?? spec.steps[0];
+  const phase: BreathPhase = isActive ? safeStep.phase : 'idle';
 
   const handleSelectMode = (nextMode: BreathModeId) => {
     playGentleTap(MODE_ORDER.indexOf(nextMode));
@@ -222,7 +223,7 @@ export const BreathingExercise: React.FC<BreathingExerciseProps> = ({ onRoundCom
           {isActive ? (
             <>
               <span className="text-3xl font-display font-bold tabular-nums">{countdown}</span>
-              <span className="text-xs font-medium mt-1">{spec.steps[stepIdx].label}</span>
+              <span className="text-xs font-medium mt-1">{safeStep.label}</span>
             </>
           ) : (
             <div className="flex flex-col items-center gap-1">

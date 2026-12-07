@@ -38,8 +38,14 @@ public class AlarmRingReceiver extends BroadcastReceiver {
                 context.startService(svc);
             }
         } catch (Exception e) {
-            // FGS 后台启动限制等失败曾整段静默 → 一声都不响且无日志
-            android.util.Log.w("AlarmRing", "响铃服务启动失败", e);
+            // FGS 后台启动限制等失败曾整段静默 → 立即发独立有声高优兜底通知，确保闹钟不丢响
+            android.util.Log.w("AlarmRing", "响铃服务启动失败，回退高优通知", e);
+            AlarmRingService.postFallbackNotification(
+                    context,
+                    intent.getStringExtra("label"),
+                    intent.getStringExtra("time"),
+                    intent.getStringExtra("tone"),
+                    intent.getBooleanExtra("vibrate", true));
         }
     }
 }

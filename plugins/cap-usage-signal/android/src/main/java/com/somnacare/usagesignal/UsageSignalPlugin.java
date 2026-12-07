@@ -86,12 +86,164 @@ public class UsageSignalPlugin extends Plugin {
     /** 单夜聚合桶。dateKey = 放下手机那一夜的"日期"（跨午夜归前一天）。 */
     private static final class NightAgg {
         String dateKey;
-        long lastActive = -1;      // 最后一次"屏幕灭"
-        long firstActive = -1;     // 醒来窗第一次亮屏
+        long pendingBedOff = -1;   // 放下窗内最近一次"屏幕灭"
+        long lastActive = -1;      // 已配对主睡眠段的"放下手机"时刻
+        long firstActive = -1;     // 已配对主睡眠段的"醒来首次亮屏"时刻（严格 > lastActive）
         long lastPickupAt = -1;    // 去重：一次拿起常同时产生亮屏+解锁两事件
-        int nightPickups = 0;
-        // 窗内亮屏时刻（后处理：只数 [lastActive, firstActive) 之间的）
+        // 窗内亮屏时刻（后处理：只数 (lastActive, firstActive) 之间的）
         final java.util.List<Long> onTimes = new java.util.ArrayList<>();
+    }
+
+    /** 每日使用行为聚合纯数据行（供纯 JVM 单测与 queryDailyUsage 共用）。 */
+    static final class DailyUsageRow {
+        final String date;
+        final String lastActive;
+        final String firstActive;
+        final int nightPickups;
+
+        DailyUsageRow(String date, String lastActive, String firstActive, int nightPickups) {
+            this.date = date;
+            this.lastActive = lastActive;
+            this.firstActive = firstActive;
+            this.nightPickups = nightPickups;
+        }
+    }
+
+    /**
+     * 共享纯分桶核心（供 aggregateDailyUsageEvents 与 resolveWindDownWindowEnd 复用）：
+     * 对输入做防御性时间序排序（兼容偶发乱序事件），按夜归属分桶并配对主睡眠段 (lastActive, firstActive)，
+     * 杜绝放下窗与醒来窗重叠区（夜间 04–06 / 白天 12–18）的时序倒置与早起回锁误覆写。
+     */
+    private static LinkedHashMap<String, NightAgg> bucketDailyUsageEvents(
+            java.util.List<long[]> rawEvents,
+            boolean isDay,
+            java.util.TimeZone zone
+    ) {
+        LinkedHashMap<String, NightAgg> buckets = new LinkedHashMap<>();
+        if (rawEvents == null || rawEvents.isEmpty()) return buckets;
+
+        java.util.ArrayList<long[]> sorted = new java.util.ArrayList<>(rawEvents.size());
+        for (long[] item : rawEvents) {
+            if (item == null || item.length < 2) continue;
+            int type = (int) item[1];
+            if (type == EVT_SCREEN_INTERACTIVE || type == EVT_KEYGUARD_HIDDEN
+                    || type == EVT_SCREEN_NON_INTERACTIVE || type == EVT_KEYGUARD_SHOWN) {
+                sorted.add(item);
+            }
+        }
+        sorted.sort((a, b) -> Long.compare(a[0], b[0]));
+
+        SimpleDateFormat df = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+        df.setTimeZone(zone);
+        Calendar cal = Calendar.getInstance(zone);
+
+        for (long[] item : sorted) {
+            long t = item[0];
+            int type = (int) item[1];
+            boolean off = type == EVT_SCREEN_NON_INTERACTIVE || type == EVT_KEYGUARD_SHOWN;
+
+            cal.setTimeInMillis(t);
+            int hour = cal.get(Calendar.HOUR_OF_DAY);
+
+            // 事件归属"哪一夜"：夜间作息 12:00 前的事件归前一天自然日（与 dateUtils.nightKeyOfBed 同源，且免疫夏令时 25h 日）；
+            // 白天作息主睡在白天（放下 06–18 / 醒来 12–20），按自然日分桶。
+            if (!isDay && hour < 12) cal.add(Calendar.DAY_OF_YEAR, -1);
+            String dateKey = df.format(cal.getTime());
+
+            NightAgg agg = buckets.get(dateKey);
+            if (agg == null) {
+                agg = new NightAgg();
+                agg.dateKey = dateKey;
+                buckets.put(dateKey, agg);
+            }
+
+            if (off) {
+                // 熄屏 → 候选"放下手机"。夜间作息：18:00–次日 06:00；白天作息：06:00–18:00
+                if (isDay ? (hour >= 6 && hour < 18) : (hour >= 18 || hour < 6)) {
+                    agg.pendingBedOff = t;
+                }
+            } else {
+                // 拿起：一次拿起通常同时产生亮屏+解锁两事件，5s 内合并计 1 次。
+                if (agg.lastPickupAt < 0 || t - agg.lastPickupAt >= 5000) {
+                    agg.onTimes.add(t);
+                    agg.lastPickupAt = t;
+                }
+                // 醒来：仅与严格早于自身的放下时刻配对。夜间作息：04:00–12:00；白天作息：12:00–20:00
+                int wakeFrom = isDay ? 12 : 4;
+                int wakeTo = isDay ? 20 : 12;
+                if (hour >= wakeFrom && hour < wakeTo
+                        && agg.pendingBedOff >= 0
+                        && t > agg.pendingBedOff) {
+                    if (agg.lastActive < 0) {
+                        agg.lastActive = agg.pendingBedOff;
+                        agg.firstActive = t;
+                    } else if (agg.pendingBedOff != agg.lastActive) {
+                        long candSpan = t - agg.pendingBedOff;
+                        long bestSpan = agg.firstActive - agg.lastActive;
+                        if (candSpan > bestSpan) {
+                            agg.lastActive = agg.pendingBedOff;
+                            agg.firstActive = t;
+                        }
+                    }
+                }
+            }
+        }
+        return buckets;
+    }
+
+    /**
+     * 纯算法：将屏幕事件 [timestamp, eventType] 聚合为每日三信号。
+     */
+    static java.util.List<DailyUsageRow> aggregateDailyUsageEvents(
+            java.util.List<long[]> rawEvents,
+            boolean isDay,
+            java.util.TimeZone tz
+    ) {
+        java.util.List<DailyUsageRow> rows = new java.util.ArrayList<>();
+        if (rawEvents == null || rawEvents.isEmpty()) return rows;
+
+        java.util.TimeZone zone = tz != null ? tz : java.util.TimeZone.getDefault();
+        SimpleDateFormat hm = new SimpleDateFormat("HH:mm", Locale.US);
+        hm.setTimeZone(zone);
+        LinkedHashMap<String, NightAgg> buckets = bucketDailyUsageEvents(rawEvents, isDay, zone);
+
+        for (NightAgg a : buckets.values()) {
+            if (a.lastActive < 0 || a.firstActive <= a.lastActive) continue;
+            // 拿起次数 = (放下, 醒来) 之间的亮屏（放下前的亮屏是上床前使用，不算）
+            int pickups = 0;
+            for (Long on : a.onTimes) {
+                if (on > a.lastActive && on < a.firstActive) pickups++;
+            }
+            rows.add(new DailyUsageRow(
+                    a.dateKey,
+                    hm.format(new Date(a.lastActive)),
+                    hm.format(new Date(a.firstActive)),
+                    pickups
+            ));
+        }
+        return rows;
+    }
+
+    /**
+     * 纯算法：解析「放下手机前的一小时」的窗口终点（与 queryDailyUsage 严格同源）：
+     * 若该夜已有配对主睡眠段，取主睡眠段的 lastActive（早起 05:15 醒后 05:30 再次锁屏不再覆写 22:00）；
+     * 若仍处于入睡中尚未有醒来亮屏，则回退该夜最近一次放下时刻 pendingBedOff。
+     */
+    static long resolveWindDownWindowEnd(
+            java.util.List<long[]> rawEvents,
+            String nightKey,
+            boolean isDay,
+            java.util.TimeZone tz
+    ) {
+        if (rawEvents == null || rawEvents.isEmpty() || nightKey == null || nightKey.isEmpty()) {
+            return -1L;
+        }
+        java.util.TimeZone zone = tz != null ? tz : java.util.TimeZone.getDefault();
+        LinkedHashMap<String, NightAgg> buckets = bucketDailyUsageEvents(rawEvents, isDay, zone);
+        NightAgg agg = buckets.get(nightKey);
+        if (agg == null) return -1L;
+        if (agg.lastActive > 0L) return agg.lastActive;
+        return agg.pendingBedOff;
     }
 
     @PluginMethod
@@ -119,74 +271,29 @@ public class UsageSignalPlugin extends Plugin {
             long now = System.currentTimeMillis();
             long begin = now - days * DAY_MS;
 
-            SimpleDateFormat df = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
-            SimpleDateFormat hm = new SimpleDateFormat("HH:mm", Locale.US);
-            Calendar cal = Calendar.getInstance();
-
-            LinkedHashMap<String, NightAgg> buckets = new LinkedHashMap<>();
-
+            java.util.ArrayList<long[]> rawEvents = new java.util.ArrayList<>();
             UsageEvents events = usm.queryEvents(begin, now);
-            UsageEvents.Event ev = new UsageEvents.Event();
-            while (events.hasNextEvent()) {
-                events.getNextEvent(ev);
-                long t = ev.getTimeStamp();
-                int type = ev.getEventType();
-                boolean on = type == EVT_SCREEN_INTERACTIVE || type == EVT_KEYGUARD_HIDDEN;
-                boolean off = type == EVT_SCREEN_NON_INTERACTIVE || type == EVT_KEYGUARD_SHOWN;
-                if (!on && !off) continue;
-
-                cal.setTimeInMillis(t);
-                int hour = cal.get(Calendar.HOUR_OF_DAY);
-
-                // 事件归属"哪一夜"：夜间作息 12:00 前的事件归前一天夜里（00:30 的熄屏属于昨晚）；
-                // 白天作息主睡在白天（放下 06–18 / 醒来 12–20），必须按自然日分桶，
-                // 否则同一觉的放下（如 08:30）和醒来（16:30）会被拆进两个桶，永远配不成对
-                if (!isDay && hour < 12) cal.add(Calendar.HOUR_OF_DAY, -12);
-                String dateKey = df.format(cal.getTime());
-                cal.setTimeInMillis(t);   // 恢复，后面还要用 hour
-
-                NightAgg agg = buckets.get(dateKey);
-                if (agg == null) {
-                    agg = new NightAgg();
-                    agg.dateKey = dateKey;
-                    buckets.put(dateKey, agg);
-                }
-
-                if (off) {
-                    // 熄屏 → "放下手机"（最后一次为准）。
-                    // 夜间作息：18:00–次日 06:00；白天作息：06:00–18:00
-                    if (isDay ? (hour >= 6 && hour < 18) : (hour >= 18 || hour < 6)) agg.lastActive = t;
-                } else {
-                    // 拿起：一次拿起通常同时产生亮屏+解锁两事件，5s 内合并计 1 次。
-                    // 计数窗与放下窗一致（放下与拿起之间的亮屏 = 睡眠中的拿起），
-                    // 由后置的"lastActive < t < firstActive"判定收紧
-                    if (agg.lastPickupAt < 0 || t - agg.lastPickupAt >= 5000) {
-                        agg.onTimes.add(t);
-                        agg.lastPickupAt = t;
-                    }
-                    // 醒来：放下窗之后的第一次亮屏（口径简单可解释）。
-                    // 夜间作息：04:00–12:00；白天作息：12:00–20:00
-                    int wakeFrom = isDay ? 12 : 4;
-                    int wakeTo = isDay ? 20 : 12;
-                    if (hour >= wakeFrom && hour < wakeTo && agg.firstActive < 0) {
-                        agg.firstActive = t;
+            if (events != null) {
+                UsageEvents.Event ev = new UsageEvents.Event();
+                while (events.hasNextEvent()) {
+                    events.getNextEvent(ev);
+                    int type = ev.getEventType();
+                    if (type == EVT_SCREEN_INTERACTIVE || type == EVT_KEYGUARD_HIDDEN
+                            || type == EVT_SCREEN_NON_INTERACTIVE || type == EVT_KEYGUARD_SHOWN) {
+                        rawEvents.add(new long[]{ ev.getTimeStamp(), type });
                     }
                 }
             }
 
+            java.util.List<DailyUsageRow> rows = aggregateDailyUsageEvents(
+                    rawEvents, isDay, java.util.TimeZone.getDefault());
             JSArray arr = new JSArray();
-            for (NightAgg a : buckets.values()) {
-                if (a.lastActive < 0 || a.firstActive < 0) continue;   // 未配对成一夜，跳过
-                // 拿起次数 = [放下, 醒来) 之间的亮屏（放下前的亮屏是上床前使用，不算）
-                int pickups = 0;
-                for (Long on : a.onTimes) {
-                    if (on > a.lastActive && on < a.firstActive) pickups++;
-                }
+            for (DailyUsageRow row : rows) {
                 JSObject o = new JSObject();
-                o.put("date", a.dateKey);
-                o.put("lastActive", hm.format(new Date(a.lastActive)));
-                o.put("firstActive", hm.format(new Date(a.firstActive)));
-                o.put("nightPickups", pickups);
+                o.put("date", row.date);
+                o.put("lastActive", row.lastActive);
+                o.put("firstActive", row.firstActive);
+                o.put("nightPickups", row.nightPickups);
                 arr.put(o);
             }
             JSObject ret = new JSObject();
@@ -250,60 +357,62 @@ public class UsageSignalPlugin extends Plugin {
             long lastOtherFgTs = -1;
             String currentFgPkg = "";
 
-            while (events.hasNextEvent()) {
-                events.getNextEvent(ev);
-                long t = ev.getTimeStamp();
-                int type = ev.getEventType();
+            if (events != null) {
+                while (events.hasNextEvent()) {
+                    events.getNextEvent(ev);
+                    long t = ev.getTimeStamp();
+                    int type = ev.getEventType();
 
-                if (type == EVT_SCREEN_INTERACTIVE || type == EVT_KEYGUARD_HIDDEN) {
-                    boolean reopenedAfterOff = currentOnStart < 0;
-                    // SCREEN_INTERACTIVE 明确代表屏幕由灭变亮：重设段起点，防止此前 OEM 漏发熄屏事件或短熄再亮导致漏记起点
-                    if (type == EVT_SCREEN_INTERACTIVE || reopenedAfterOff) {
-                        currentOnStart = t;
-                    }
-                    if (!reopenedAfterOff && lastOnTs >= 0 && t - lastOnTs < 5000) continue;
-                    lastOnTs = t;
-                    modelEvents.add(t);
-                    if (t >= detailCutoff) rawOnEvents.add(t);
-                } else if (type == EVT_SCREEN_NON_INTERACTIVE || type == EVT_KEYGUARD_SHOWN) {
-                    if (lastOffTs >= 0 && t - lastOffTs < 5000) continue;
-                    lastOffTs = t;
-                    if (t >= detailCutoff) offEvents.add(t);
+                    if (type == EVT_SCREEN_INTERACTIVE || type == EVT_KEYGUARD_HIDDEN) {
+                        boolean reopenedAfterOff = currentOnStart < 0;
+                        // SCREEN_INTERACTIVE 明确代表屏幕由灭变亮：重设段起点，防止此前 OEM 漏发熄屏事件或短熄再亮导致漏记起点
+                        if (type == EVT_SCREEN_INTERACTIVE || reopenedAfterOff) {
+                            currentOnStart = t;
+                        }
+                        if (!reopenedAfterOff && lastOnTs >= 0 && t - lastOnTs < 5000) continue;
+                        lastOnTs = t;
+                        modelEvents.add(t);
+                        if (t >= detailCutoff) rawOnEvents.add(t);
+                    } else if (type == EVT_SCREEN_NON_INTERACTIVE || type == EVT_KEYGUARD_SHOWN) {
+                        if (lastOffTs >= 0 && t - lastOffTs < 5000) continue;
+                        lastOffTs = t;
+                        if (t >= detailCutoff) offEvents.add(t);
 
-                    if (currentOnStart >= 0 && t > currentOnStart) {
-                        long span = t - currentOnStart;
-                        // 保护床头夜钟：若整段长亮屏超过 15 分钟且始终停在本应用无其他 App 切换，不补清醒心跳
-                        boolean ownClockOnly = ownPkg.equals(currentFgPkg)
-                                && span > 15 * 60_000L
-                                && (lastOtherFgTs < currentOnStart);
-                        if (!ownClockOnly && span >= 2 * 60_000L) {
-                            long effectiveEnd = Math.min(t, currentOnStart + MAX_CONT_SCREEN_MS);
-                            // 超过 3h 的长亮若中途仍有其他应用切换，延展到末次切换后 30 分钟内
-                            if (t > effectiveEnd && lastOtherFgTs > currentOnStart) {
-                                effectiveEnd = Math.min(t, Math.max(effectiveEnd, lastOtherFgTs + 30 * 60_000L));
+                        if (currentOnStart >= 0 && t > currentOnStart) {
+                            long span = t - currentOnStart;
+                            // 保护床头夜钟：若整段长亮屏超过 15 分钟且始终停在本应用无其他 App 切换，不补清醒心跳
+                            boolean ownClockOnly = ownPkg.equals(currentFgPkg)
+                                    && span > 15 * 60_000L
+                                    && (lastOtherFgTs < currentOnStart);
+                            if (!ownClockOnly && span >= 2 * 60_000L) {
+                                long effectiveEnd = Math.min(t, currentOnStart + MAX_CONT_SCREEN_MS);
+                                // 超过 3h 的长亮若中途仍有其他应用切换，延展到末次切换后 30 分钟内
+                                if (t > effectiveEnd && lastOtherFgTs > currentOnStart) {
+                                    effectiveEnd = Math.min(t, Math.max(effectiveEnd, lastOtherFgTs + 30 * 60_000L));
+                                }
+                                for (long hb = currentOnStart + HEARTBEAT_STEP_MS; hb < effectiveEnd; hb += HEARTBEAT_STEP_MS) {
+                                    modelEvents.add(hb);
+                                }
+                                // 熄屏端点本身标记清醒段结束时刻（避免最后一截不足 6 分钟落空）
+                                if (effectiveEnd == t) {
+                                    modelEvents.add(t);
+                                }
                             }
-                            for (long hb = currentOnStart + HEARTBEAT_STEP_MS; hb < effectiveEnd; hb += HEARTBEAT_STEP_MS) {
-                                modelEvents.add(hb);
-                            }
-                            // 熄屏端点本身标记清醒段结束时刻（避免最后一截不足 6 分钟落空）
-                            if (effectiveEnd == t) {
+                        } else if (currentOnStart < 0) {
+                            // 跨查询起点刚熄屏：记入熄屏端点
+                            modelEvents.add(t);
+                        }
+                        currentOnStart = -1;
+                    } else if (type == EVT_FG_START) {
+                        String pkg = ev.getPackageName();
+                        if (pkg == null || pkg.isEmpty() || "com.android.systemui".equals(pkg)) continue;
+                        currentFgPkg = pkg;
+                        if (!ownPkg.equals(pkg)) {
+                            lastOtherFgTs = t;
+                            if (lastFgAddedTs < 0 || t - lastFgAddedTs >= FG_DEDUP_MS) {
+                                lastFgAddedTs = t;
                                 modelEvents.add(t);
                             }
-                        }
-                    } else if (currentOnStart < 0) {
-                        // 跨查询起点刚熄屏：记入熄屏端点
-                        modelEvents.add(t);
-                    }
-                    currentOnStart = -1;
-                } else if (type == EVT_FG_START) {
-                    String pkg = ev.getPackageName();
-                    if (pkg == null || pkg.isEmpty() || "com.android.systemui".equals(pkg)) continue;
-                    currentFgPkg = pkg;
-                    if (!ownPkg.equals(pkg)) {
-                        lastOtherFgTs = t;
-                        if (lastFgAddedTs < 0 || t - lastFgAddedTs >= FG_DEDUP_MS) {
-                            lastFgAddedTs = t;
-                            modelEvents.add(t);
                         }
                     }
                 }
@@ -654,30 +763,23 @@ public class UsageSignalPlugin extends Plugin {
             long now = System.currentTimeMillis();
             long scanBegin = now - 3 * DAY_MS;
 
-            // 第一遍：找该夜的放下时刻（与 queryDailyUsage 同规则：
-            // 夜间作息 12:00 前的事件归前一夜；放下=熄屏且落在 18:00–次日 06:00）
+            // 第一遍：找该夜的放下时刻（与 queryDailyUsage 共享同一主睡眠段配对算法，
+            // 早起 05:15 醒后 05:30 再次锁屏不再误覆写 22:00；未醒来时回退 pendingBedOff）
             UsageEvents events = usm.queryEvents(scanBegin, now);
             UsageEvents.Event ev = new UsageEvents.Event();
-            SimpleDateFormat df = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
-            Calendar cal = Calendar.getInstance();
-            long windowEnd = -1;
-            while (events.hasNextEvent()) {
-                events.getNextEvent(ev);
-                int type = ev.getEventType();
-                boolean on = type == EVT_SCREEN_INTERACTIVE || type == EVT_KEYGUARD_HIDDEN;
-                boolean off = type == EVT_SCREEN_NON_INTERACTIVE || type == EVT_KEYGUARD_SHOWN;
-                if (!on && !off) continue;
-                long t = ev.getTimeStamp();
-                cal.setTimeInMillis(t);
-                int hour = cal.get(Calendar.HOUR_OF_DAY);
-                if (!isDay && hour < 12) cal.add(Calendar.HOUR_OF_DAY, -12);
-                String key = df.format(cal.getTime());
-                // 放下窗口与 queryDailyUsage 同规则：夜间作息 18:00–次日 06:00；
-                // 白天作息（白睡者主睡在白天）06:00–18:00
-                if (key.equals(nightKey) && off && (isDay ? (hour >= 6 && hour < 18) : (hour >= 18 || hour < 6))) {
-                    windowEnd = t;   // 取最后一次（放下 = 熄屏序列的结尾）
+            java.util.ArrayList<long[]> rawEvents = new java.util.ArrayList<>();
+            if (events != null) {
+                while (events.hasNextEvent()) {
+                    events.getNextEvent(ev);
+                    int type = ev.getEventType();
+                    if (type == EVT_SCREEN_INTERACTIVE || type == EVT_KEYGUARD_HIDDEN
+                            || type == EVT_SCREEN_NON_INTERACTIVE || type == EVT_KEYGUARD_SHOWN) {
+                        rawEvents.add(new long[]{ ev.getTimeStamp(), type });
+                    }
                 }
             }
+            long windowEnd = resolveWindDownWindowEnd(
+                    rawEvents, nightKey, isDay, java.util.TimeZone.getDefault());
             if (windowEnd < 0) {
                 JSObject none = new JSObject();
                 none.put("apps", new JSArray());
@@ -689,13 +791,15 @@ public class UsageSignalPlugin extends Plugin {
             // 第二遍：窗口内按前台切换事件配对计时（RESUMED→PAUSE/STOP，防 API 29+ PAUSED+STOPPED 重复计账）
             UsageEvents fg = usm.queryEvents(windowBegin, windowEnd + 1000L);
             java.util.List<WindDownFgEvent> fgEvents = new java.util.ArrayList<>();
-            while (fg.hasNextEvent()) {
-                fg.getNextEvent(ev);
-                int type = ev.getEventType();
-                String pkg = ev.getPackageName();
-                if (pkg == null) continue;
-                if (type == EVT_FG_START || type == EVT_FG_PAUSE || type == EVT_FG_STOP) {
-                    fgEvents.add(new WindDownFgEvent(pkg, type, ev.getTimeStamp()));
+            if (fg != null) {
+                while (fg.hasNextEvent()) {
+                    fg.getNextEvent(ev);
+                    int type = ev.getEventType();
+                    String pkg = ev.getPackageName();
+                    if (pkg == null) continue;
+                    if (type == EVT_FG_START || type == EVT_FG_PAUSE || type == EVT_FG_STOP) {
+                        fgEvents.add(new WindDownFgEvent(pkg, type, ev.getTimeStamp()));
+                    }
                 }
             }
             java.util.Map<String, Long> totals = aggregateWindDownDurations(fgEvents, windowBegin, windowEnd);

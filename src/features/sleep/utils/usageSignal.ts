@@ -77,6 +77,7 @@ export async function refreshUsageDays(days = 7, chronotype: 'night' | 'day' | '
   const pl = usage();
   if (!pl) return cachedUsageDays();
   if (chronotype === 'irregular') return cachedUsageDays();   // 不规律：不做自动采样
+  const epoch = eventsCacheEpoch;
   let list: UsageDay[] | null = null;
   try {
     const res = await pl.queryDailyUsage?.({ days, chronotype });
@@ -93,6 +94,10 @@ export async function refreshUsageDays(days = 7, chronotype: 'night' | 'day' | '
   } catch (err) {
     lastUsageError = `每日聚合查询失败：${err instanceof Error ? err.message : String(err)}`;
     /* 权限/内核问题：回退缓存 */
+  }
+  if (epoch !== eventsCacheEpoch) {
+    // 查询在途期间用户触发了 clearUsageData()，丢弃过期结果，禁止回写脏缓存
+    return [];
   }
   if (list) {
     lastUsageError = null;

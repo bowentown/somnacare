@@ -74,16 +74,25 @@ public class EyeCareScheduleReceiver extends BroadcastReceiver {
                 : (curMin >= startMin || curMin < endMin);
     }
 
-    /** 与前端 eyeCare.ts withAutoStrength 完全同口径的日变系数 */
+    /** 与前端 eyeCare.ts withAutoStrength 完全同口径的日变系数（含跨午夜渐强，如 22:00 → 01:00） */
     static float autoStrengthFactor(int curMin, boolean autoEnabled, int autoStartMin, int autoEndMin) {
         if (!autoEnabled) return 1.0f;
         float startH = autoStartMin / 60f;
-        float endH = autoEndMin / 60f;
-        if (endH <= startH) endH = Math.min(23.99f, startH + 4f);
+        float rawEndH = autoEndMin / 60f;
         float h = curMin / 60f;
-        if (h >= 7f && h < startH) return 0.35f;
-        if (h >= startH && h < endH) return 0.35f + 0.65f * ((h - startH) / (endH - startH));
-        return 1.0f;
+        if (rawEndH > startH) {
+            if (h >= 7f && h < startH) return 0.35f;
+            if (h >= startH && h < rawEndH) return 0.35f + 0.65f * ((h - startH) / (rawEndH - startH));
+            return 1.0f;
+        } else if (rawEndH < startH) {
+            float span = 24f - startH + rawEndH;
+            if (h >= startH) return 0.35f + 0.65f * ((h - startH) / span);
+            if (h < rawEndH) return 0.35f + 0.65f * ((24f - startH + h) / span);
+            if (h >= 7f && h < startH) return 0.35f;
+            return 1.0f;
+        } else {
+            return (h >= 7f && h < startH) ? 0.35f : 1.0f;
+        }
     }
 
     /** 用户通过磁贴/通知/小组件/App 手动关闭滤镜：防 15 分钟日变定时在当前窗口内意外复活滤镜 */
@@ -192,10 +201,14 @@ public class EyeCareScheduleReceiver extends BroadcastReceiver {
                                 .putExtra(EyeCareService.EXTRA_WARM_COLOR, color)
                                 .putExtra(EyeCareService.EXTRA_WARM_ALPHA, warmAlpha)
                                 .putExtra(EyeCareService.EXTRA_DIM_ALPHA, dimAlpha);
-                        if (Build.VERSION.SDK_INT >= 26) {
-                            context.startForegroundService(svc);
-                        } else {
-                            context.startService(svc);
+                        try {
+                            if (Build.VERSION.SDK_INT >= 26) {
+                                context.startForegroundService(svc);
+                            } else {
+                                context.startService(svc);
+                            }
+                        } catch (Exception ignored) {
+                            // 单次后台 FGS 被拒绝不可阻断下方继续排程下一次定时闹钟
                         }
                     }
                 }
@@ -259,25 +272,30 @@ public class EyeCareScheduleReceiver extends BroadcastReceiver {
         base.set(Calendar.SECOND, 0);
         base.set(Calendar.MILLISECOND, 0);
 
-        int effAutoEnd = autoEndMin <= autoStartMin
-                ? Math.min(23 * 60 + 59, autoStartMin + 4 * 60)
-                : autoEndMin;
+        boolean crossMidnightAuto = autoEnabled && autoEndMin < autoStartMin;
+        int autoSpanMin = crossMidnightAuto ? ((1440 - autoStartMin) + autoEndMin) : (autoEndMin - autoStartMin);
 
-        for (int dayOffset = 0; dayOffset <= 1; dayOffset++) {
+        for (int dayOffset = crossMidnightAuto ? -1 : 0; dayOffset <= 1; dayOffset++) {
             Calendar day = (Calendar) base.clone();
-            if (dayOffset > 0) day.add(Calendar.DAY_OF_MONTH, dayOffset);
+            if (dayOffset != 0) day.add(Calendar.DAY_OF_MONTH, dayOffset);
             long dayStartMs = day.getTimeInMillis();
 
-            if (schedEnabled) {
+            if (schedEnabled && dayOffset >= 0) {
                 best = pickEarlier(best, dayStartMs + startMin * 60_000L, minAllowed);
                 best = pickEarlier(best, dayStartMs + endMin * 60_000L, minAllowed);
             }
             if (autoEnabled) {
-                best = pickEarlier(best, dayStartMs + 7 * 60 * 60_000L, minAllowed);
-                for (int m = autoStartMin; m <= effAutoEnd; m += RAMP_STEP_MIN) {
-                    best = pickEarlier(best, dayStartMs + m * 60_000L, minAllowed);
+                if (dayOffset >= 0) {
+                    best = pickEarlier(best, dayStartMs + 7 * 60 * 60_000L, minAllowed);
                 }
-                best = pickEarlier(best, dayStartMs + effAutoEnd * 60_000L, minAllowed);
+                if (autoSpanMin > 0) {
+                    for (int off = 0; off <= autoSpanMin; off += RAMP_STEP_MIN) {
+                        best = pickEarlier(best, dayStartMs + (autoStartMin + off) * 60_000L, minAllowed);
+                    }
+                    best = pickEarlier(best, dayStartMs + (autoStartMin + autoSpanMin) * 60_000L, minAllowed);
+                } else if (dayOffset >= 0) {
+                    best = pickEarlier(best, dayStartMs + autoStartMin * 60_000L, minAllowed);
+                }
             }
         }
         if (best == Long.MAX_VALUE) return 0L;

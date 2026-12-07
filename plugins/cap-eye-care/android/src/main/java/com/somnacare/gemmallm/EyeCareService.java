@@ -59,7 +59,7 @@ public class EyeCareService extends Service {
     private static final int NOTIFICATION_ID = 20260928;
 
     private static volatile EyeCareService sInstance;
-    private static View overlayLayer;
+    private static volatile View overlayLayer;
     private static WindowManager.LayoutParams overlayLp;
     private static WindowManager windowManager;
 
@@ -315,7 +315,9 @@ public class EyeCareService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         try {
             // 铁律先行：startForegroundService 拉起的实例必须在 5s 内调用 startForeground
-            startForegroundCompat();
+            if (!startForegroundCompat()) {
+                return START_NOT_STICKY;
+            }
 
             String action = intent != null ? intent.getAction() : ACTION_APPLY;
             if (ACTION_STOP.equals(action)) {
@@ -674,7 +676,7 @@ public class EyeCareService extends Service {
             int[] size = realDisplaySize(wm);
             restLp = new WindowManager.LayoutParams(
                     size[0], size[1],
-                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    overlayWindowType(),
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                             | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                     PixelFormat.TRANSLUCENT);
@@ -686,6 +688,7 @@ public class EyeCareService extends Service {
             wm.addView(box, restLp);
             restOverlay = box;
 
+            final View currentRest = box;
             final long endAt = android.os.SystemClock.elapsedRealtime() + REST_DURATION_MS;
             final android.widget.TextView counter = countdown;
             final Runnable ticker = new Runnable() {
@@ -693,8 +696,8 @@ public class EyeCareService extends Service {
                 public void run() {
                     try {
                         long left = endAt - android.os.SystemClock.elapsedRealtime();
-                        if (left <= 0 || restOverlay == null) {
-                            dismissRestOverlay();
+                        if (left <= 0 || restOverlay != currentRest) {
+                            if (restOverlay == currentRest) dismissRestOverlay();
                             return;
                         }
                         counter.setText(String.format(java.util.Locale.US, "%d s",
@@ -899,10 +902,17 @@ public class EyeCareService extends Service {
         lp.y = 0;
     }
 
+    @SuppressWarnings("deprecation")
+    private static int overlayWindowType() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_PHONE;
+    }
+
     private static WindowManager.LayoutParams buildLp(float alpha, int width, int height) {
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 width, height,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                overlayWindowType(),
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                         | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
@@ -965,7 +975,7 @@ public class EyeCareService extends Service {
         return fallbackRes;
     }
 
-    private void startForegroundCompat() {
+    private boolean startForegroundCompat() {
         Notification notif = null;
         try {
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
@@ -1029,23 +1039,26 @@ public class EyeCareService extends Service {
                         .build();
             } catch (Exception ignored) {
                 stopSelf();
-                return;
+                return false;
             }
         }
         if (Build.VERSION.SDK_INT >= 34) {
             try {
                 startForeground(NOTIFICATION_ID, notif,
                         android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                return true;
             } catch (Exception e) {
                 android.util.Log.w("EyeCareService", "startForeground(34) 被拒绝: " + e);
                 stopSelf();
+                return false;
             }
-            return;
         }
         try {
             startForeground(NOTIFICATION_ID, notif);
+            return true;
         } catch (Exception ignored) {
             stopSelf();
+            return false;
         }
     }
 

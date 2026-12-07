@@ -16,6 +16,7 @@ import { computeMSFsc, computeSleepNeed } from '../../features/sleep/utils/sleep
 import { computeSuggestedSchedule } from '../../features/sleep/utils/scheduleSuggestion';
 import { requestAlarmPermissions } from '../../features/sleep/utils/nativeAlarmScheduler';
 import { nativePlugin } from '../../shared/native/nativeBridge';
+import { subscribeAppResume } from '../../shared/utils/appResume';
 
 const toMin = (t: string): number => {
   const [h, m] = t.split(':').map(Number);
@@ -82,6 +83,33 @@ export const ScheduleSubpage: React.FC = () => {
   useEffect(() => {
     setDraft(null);
   }, [userProfile.targetBedtime, userProfile.targetWakeTime, userProfile.targetDurationHours]);
+
+  // 挂载及从系统授权页切回前台时刷新到点提醒悬浮窗权限，避免授权后仍残留"前往授权"横幅
+  useEffect(() => {
+    if (!userProfile.bedtimeReminderEnabled) {
+      setBedtimePerm(null);
+      return;
+    }
+    let alive = true;
+    const check = () => {
+      try {
+        const plugin = nativePlugin<{ bedtimePermission?: () => Promise<{ granted?: boolean }> }>('SleepCore');
+        if (plugin?.bedtimePermission) {
+          void plugin.bedtimePermission().then((res) => {
+            if (alive) setBedtimePerm(!!res?.granted);
+          }).catch(() => { /* ignore */ });
+        }
+      } catch {
+        /* 网页端无原生层 */
+      }
+    };
+    check();
+    const unsub = subscribeAppResume(check);
+    return () => {
+      alive = false;
+      unsub();
+    };
+  }, [userProfile.bedtimeReminderEnabled]);
 
   const bedMin = draft ? draft.bedMin : toMin(userProfile.targetBedtime);
   const wakeMin = draft ? draft.wakeMin : toMin(userProfile.targetWakeTime);

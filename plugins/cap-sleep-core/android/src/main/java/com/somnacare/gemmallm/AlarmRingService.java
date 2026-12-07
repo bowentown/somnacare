@@ -33,6 +33,11 @@ public class AlarmRingService extends Service {
     public static final String ACTION_SNOOZE = "com.somnacare.gemmallm.alarmring.SNOOZE";
     public static final String EXTRA_SNOOZE_MINUTES = "snooze_minutes";
     private static final String CHANNEL_ID = "somnacare-alarm-ring";
+    private static final String FALLBACK_CHANNEL_ID = "somnacare-alarm-fallback";
+    private static final int NOTIFICATION_ID = 20260931;
+    // 兜底通知必须使用独立 id 且不能撞车其他插件通知 id（20260927..20260931 已占用），
+    // 防止 startForeground 失败 stopSelf() 后 onDestroy -> stopRing() 把刚发出的兜底通知秒删
+    private static final int FALLBACK_NOTIFICATION_ID = 20260932;
     private static final long AUTO_STOP_MS = 5 * 60 * 1000L;   // 最长响 5 分钟
 
     // 响铃状态（同进程静态可达）：插件 alarmRingStatus / alarmRingSnooze 查询用
@@ -48,7 +53,8 @@ public class AlarmRingService extends Service {
     private AudioManager.OnAudioFocusChangeListener audioFocusListener;
     private AudioFocusRequest audioFocusRequest;
     private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
-    private final Runnable autoStop = this::stopRing;
+    private final Runnable autoStop = () -> stopRing(true);
+    private boolean keepFallbackOnDestroy = false;
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -82,7 +88,7 @@ public class AlarmRingService extends Service {
         }
         String action = intent.getAction();
         if (ACTION_STOP.equals(action)) {
-            stopRing();
+            stopRing(true);
             return START_NOT_STICKY;
         }
         if (ACTION_SNOOZE.equals(action)) {
@@ -95,18 +101,22 @@ public class AlarmRingService extends Service {
                     ? intent.getBooleanExtra("vibrate", true)
                     : ringVibrate;
             SleepCorePlugin.scheduleSnoozeAlarm(this, mins, snoozeLabel, snoozeTone, snoozeVibrate);
-            stopRing();
+            stopRing(true);
             return START_NOT_STICKY;
         }
         // 两条闹钟落在同一分钟会二次投递：先撤掉上一轮的 5 分钟自动收场回调，
         // 再释放旧 player/vibrator/wakelock
+        keepFallbackOnDestroy = false;
         main.removeCallbacks(autoStop);
         releaseRingResources();
+        cancelFallbackNotification(this);
         String label = intent.getStringExtra("label");
         String time = intent.getStringExtra("time");
         String tone = intent.getStringExtra("tone");
         boolean vibrate = intent.getBooleanExtra("vibrate", true);
-        startRingForeground(label, time, tone, vibrate);
+        if (!startRingForeground(label, time, tone, vibrate)) {
+            return START_NOT_STICKY;
+        }
         startSound(tone);
         if (vibrate) {
             startVibrate();
@@ -117,34 +127,101 @@ public class AlarmRingService extends Service {
         return START_NOT_STICKY;
     }
 
-    private PendingIntent buildSnoozePendingIntent(int requestCode, int minutes,
+    private static PendingIntent buildSnoozePendingIntent(Context context, int requestCode, int minutes,
             String label, String tone, boolean vibrate) {
-        Intent snooze = new Intent(this, AlarmRingService.class)
+        Intent snooze = new Intent(context, AlarmRingService.class)
                 .setAction(ACTION_SNOOZE)
                 .putExtra(EXTRA_SNOOZE_MINUTES, minutes)
                 .putExtra("label", label != null ? label : "")
                 .putExtra("tone", tone != null ? tone : "gentle_chime")
                 .putExtra("vibrate", vibrate);
-        return PendingIntent.getService(this, requestCode, snooze,
+        return PendingIntent.getService(context, requestCode, snooze,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
     @SuppressWarnings("deprecation")
-    private Notification.Builder createNotificationBuilder() {
+    private static Notification.Builder createNotificationBuilder(Context context, String channelId) {
         return Build.VERSION.SDK_INT >= 26
-                ? new Notification.Builder(this, CHANNEL_ID)
-                : new Notification.Builder(this);
+                ? new Notification.Builder(context, channelId)
+                : new Notification.Builder(context);
     }
 
-    private void startRingForeground(String label, String time, String tone, boolean vibrate) {
+    private static void cancelFallbackNotification(Context context) {
+        try {
+            NotificationManager nm = context.getSystemService(NotificationManager.class);
+            if (nm != null) nm.cancel(FALLBACK_NOTIFICATION_ID);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /**
+     * 前台服务被系统拒绝时的独立高优兜底通知（供 AlarmRingService 与 AlarmRingReceiver 共用）：
+     * 使用独立有声/震动高优渠道（不复用静音响铃服务渠道）与独立通知 ID（不随 onDestroy 被删）。
+     */
+    static void postFallbackNotification(Context context, String label, String time,
+            String tone, boolean vibrate) {
+        if (context == null) return;
+        try {
+            Context app = context.getApplicationContext();
+            NotificationManager nm = app.getSystemService(NotificationManager.class);
+            if (nm == null) return;
+            if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(FALLBACK_CHANNEL_ID) == null) {
+                NotificationChannel ch = new NotificationChannel(
+                        FALLBACK_CHANNEL_ID, "闹钟降级提醒", NotificationManager.IMPORTANCE_HIGH);
+                android.net.Uri alarmSound = android.media.RingtoneManager.getDefaultUri(
+                        android.media.RingtoneManager.TYPE_ALARM);
+                if (alarmSound == null) {
+                    alarmSound = android.media.RingtoneManager.getDefaultUri(
+                            android.media.RingtoneManager.TYPE_NOTIFICATION);
+                }
+                AudioAttributes attrs = new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build();
+                ch.setSound(alarmSound, attrs);
+                ch.enableVibration(true);
+                ch.setBypassDnd(true);
+                ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                nm.createNotificationChannel(ch);
+            }
+            PendingIntent snooze5Pi = buildSnoozePendingIntent(app, 8, 5, label, tone, vibrate);
+            PendingIntent snooze10Pi = buildSnoozePendingIntent(app, 9, 10, label, tone, vibrate);
+            PendingIntent launchPi = null;
+            Intent launch = app.getPackageManager().getLaunchIntentForPackage(app.getPackageName());
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                launchPi = PendingIntent.getActivity(app, 11, launch,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            }
+            Notification.Builder fallbackBuilder = createNotificationBuilder(app, FALLBACK_CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                    .setContentTitle(time != null && !time.isEmpty() ? time + " 闹钟提醒" : "闹钟提醒")
+                    .setContentText(label != null && !label.isEmpty() ? label + " · 点击打开或选择贪睡" : "点击打开或选择贪睡")
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
+                    .addAction(new Notification.Action.Builder(null, "再睡 5 分钟", snooze5Pi).build())
+                    .addAction(new Notification.Action.Builder(null, "再睡 10 分钟", snooze10Pi).build())
+                    .setCategory(Notification.CATEGORY_ALARM)
+                    .setOngoing(false)
+                    .setAutoCancel(true);
+            if (launchPi != null) {
+                fallbackBuilder.setContentIntent(launchPi);
+            }
+            nm.notify(FALLBACK_NOTIFICATION_ID, fallbackBuilder.build());
+        } catch (Exception ignored) {
+        }
+    }
+
+    private boolean startRingForeground(String label, String time, String tone, boolean vibrate) {
         // 点通知本体直接停铃，同时提供「再睡 5 分钟」「再睡 10 分钟」「停止响铃」三个显式按钮
         Intent stop = new Intent(this, AlarmRingService.class).setAction(ACTION_STOP);
         PendingIntent stopPi = PendingIntent.getService(this, 7, stop,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        PendingIntent snooze5Pi = buildSnoozePendingIntent(8, 5, label, tone, vibrate);
-        PendingIntent snooze10Pi = buildSnoozePendingIntent(9, 10, label, tone, vibrate);
+        PendingIntent snooze5Pi = buildSnoozePendingIntent(this, 8, 5, label, tone, vibrate);
+        PendingIntent snooze10Pi = buildSnoozePendingIntent(this, 9, 10, label, tone, vibrate);
 
-        Notification.Builder b = createNotificationBuilder()
+        Notification.Builder b = createNotificationBuilder(this, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
                 .setContentTitle(time != null && !time.isEmpty() ? time + " 闹钟响铃中" : "闹钟响铃中")
                 .setContentText(label != null && !label.isEmpty() ? label + " · 点击停止或选择贪睡" : "点击停止响铃或选择贪睡")
@@ -159,6 +236,7 @@ public class AlarmRingService extends Service {
                 .setOnlyAlertOnce(true);
 
         // 锁屏直达（setFullScreenIntent）：Android 14+ 若未授予全屏意图权限安全降级为高优横幅
+        PendingIntent launchPi = null;
         try {
             Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
             if (launch != null) {
@@ -166,14 +244,14 @@ public class AlarmRingService extends Service {
                         | Intent.FLAG_ACTIVITY_SINGLE_TOP
                         | Intent.FLAG_ACTIVITY_CLEAR_TOP);
                 launch.putExtra("somnacare_alarm_ringing", true);
-                PendingIntent fullScreenPi = PendingIntent.getActivity(this, 10, launch,
+                launchPi = PendingIntent.getActivity(this, 10, launch,
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
                 NotificationManager nm = getSystemService(NotificationManager.class);
                 boolean allowFullScreen = Build.VERSION.SDK_INT < 34
                         || nm == null
                         || nm.canUseFullScreenIntent();
                 if (allowFullScreen) {
-                    b.setFullScreenIntent(fullScreenPi, true);
+                    b.setFullScreenIntent(launchPi, true);
                 }
             }
         } catch (Exception ignored) {
@@ -185,29 +263,28 @@ public class AlarmRingService extends Service {
         ringLabel = label;
         ringTone = tone != null && !tone.isEmpty() ? tone : "gentle_chime";
         ringVibrate = vibrate;
-        if (Build.VERSION.SDK_INT >= 34) {
-            try {
-                startForeground(20260931, n,
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIFICATION_ID, n,
                         android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-                SleepCorePlugin.onRingStateChanged(true);
-                return;
-            } catch (Exception fgErr) {
-                // API 34+ 严禁降级两参 startForeground（必抛 MissingForegroundServiceTypeException）；
-                // 改为发出高优先级兜底通知并安全退出服务，避免前台超时崩溃
-                android.util.Log.w("AlarmRingService", "startForeground(specialUse) 被拒绝，回退高优通知: " + fgErr);
-                try {
-                    NotificationManager nm = getSystemService(NotificationManager.class);
-                    if (nm != null) nm.notify(20260931, n);
-                } catch (Exception ignored) {
-                }
-                ringing = false;
-                SleepCorePlugin.onRingStateChanged(false);
-                stopSelf();
-                return;
+            } else {
+                startForeground(NOTIFICATION_ID, n);
             }
+            SleepCorePlugin.onRingStateChanged(true);
+            return true;
+        } catch (Exception fgErr) {
+            // API 34+ 严禁降级两参 startForeground（必抛 MissingForegroundServiceTypeException）；
+            // 任何版本若前台服务被系统拒绝，改为在独立有声渠道与独立 ID 上发出可划掉兜底通知并安全退出
+            android.util.Log.w("AlarmRingService", "startForeground 被拒绝，回退高优通知并退出: " + fgErr);
+            postFallbackNotification(this, label, time, tone, vibrate);
+            keepFallbackOnDestroy = true;
+            ringing = false;
+            ringTime = null;
+            ringLabel = null;
+            SleepCorePlugin.onRingStateChanged(false);
+            stopSelf();
+            return false;
         }
-        startForeground(20260931, n);
-        SleepCorePlugin.onRingStateChanged(true);
     }
 
     private AudioAttributes buildAlarmAudioAttributes() {
@@ -328,7 +405,7 @@ public class AlarmRingService extends Service {
         }
     }
 
-    private void stopRing() {
+    private void stopRing(boolean cancelFallback) {
         boolean wasRinging = ringing;
         ringing = false;
         ringTime = null;
@@ -341,6 +418,14 @@ public class AlarmRingService extends Service {
             SleepCorePlugin.onRingStateChanged(false);
         }
         stopForeground(STOP_FOREGROUND_REMOVE);
+        try {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm != null) {
+                nm.cancel(NOTIFICATION_ID);
+                if (cancelFallback) nm.cancel(FALLBACK_NOTIFICATION_ID);
+            }
+        } catch (Exception ignored) {
+        }
         stopSelf();
     }
 
@@ -378,7 +463,7 @@ public class AlarmRingService extends Service {
 
     @Override
     public void onDestroy() {
-        stopRing();
+        stopRing(!keepFallbackOnDestroy);
         super.onDestroy();
     }
 }

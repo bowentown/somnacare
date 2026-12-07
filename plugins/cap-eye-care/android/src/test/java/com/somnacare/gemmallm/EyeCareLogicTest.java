@@ -113,6 +113,18 @@ public class EyeCareLogicTest {
         long afterExact = EyeCareScheduleReceiver.computeNextTriggerMs(
                 exactBoundary, true, 22 * 60, 7 * 60, false, 19 * 60, 23 * 60);
         assertEquals(exactBoundary + 9 * 60 * 60_000L, afterExact);
+
+        // 跨午夜自动日变渐强（22:00 -> 01:00）：与前端 eyeCare.ts 同口径
+        assertEquals(0.35f, EyeCareScheduleReceiver.autoStrengthFactor(14 * 60, true, 22 * 60, 1 * 60), 1e-4f);
+        assertEquals(0.675f, EyeCareScheduleReceiver.autoStrengthFactor(23 * 60 + 30, true, 22 * 60, 1 * 60), 1e-4f);
+        assertEquals(0.35f + 0.65f * (2.5f / 3f), EyeCareScheduleReceiver.autoStrengthFactor(30, true, 22 * 60, 1 * 60), 1e-4f);
+        assertEquals(1.0f, EyeCareScheduleReceiver.autoStrengthFactor(2 * 60, true, 22 * 60, 1 * 60), 1e-4f);
+        cal.set(2026, Calendar.NOVEMBER, 29, 0, 5, 0);
+        cal.set(Calendar.MILLISECOND, 0);
+        long afterMidnight = cal.getTimeInMillis();
+        long nextCrossMidnight = EyeCareScheduleReceiver.computeNextTriggerMs(
+                afterMidnight, false, 22 * 60, 7 * 60, true, 22 * 60, 1 * 60);
+        assertEquals(afterMidnight + 10 * 60_000L, nextCrossMidnight);
     }
 
     @Test

@@ -49,8 +49,10 @@ final class PetStimulusMonitor {
     private final java.util.concurrent.atomic.AtomicBoolean scanInFlight =
             new java.util.concurrent.atomic.AtomicBoolean(false);
 
+    private final Object stateLock = new Object();
     private int stimStreakMinutes;
     private String lastKnownFgPkg = "";
+    private int resetEpoch;
 
     private final Runnable stimulusTick = new Runnable() {
         @Override
@@ -98,8 +100,11 @@ final class PetStimulusMonitor {
 
     void onScreenOff() {
         main.removeCallbacks(stimulusTick);
-        stimStreakMinutes = 0;
-        lastKnownFgPkg = "";
+        synchronized (stateLock) {
+            resetEpoch++;
+            stimStreakMinutes = 0;
+            lastKnownFgPkg = "";
+        }
     }
 
     static int parseClockMinutes(String hhmm, int fallback) {
@@ -157,6 +162,19 @@ final class PetStimulusMonitor {
      *  - 通道 B（无障碍零额外权限）：仅在无障碍服务开启时复用 AdSkipService 写入的 fg_pkg。
      */
     String resolveForegroundPackage(SharedPreferences sp) {
+        int epoch;
+        synchronized (stateLock) {
+            epoch = resetEpoch;
+        }
+        return resolveForegroundPackage(sp, epoch);
+    }
+
+    private String resolveForegroundPackage(SharedPreferences sp, int epoch) {
+        String cachedFg;
+        synchronized (stateLock) {
+            if (resetEpoch != epoch) return "";
+            cachedFg = lastKnownFgPkg;
+        }
         try {
             AppOpsManager ops = (AppOpsManager) context.getSystemService(Context.APP_OPS_SERVICE);
             int mode = ops != null
@@ -169,25 +187,34 @@ final class PetStimulusMonitor {
                 if (usm != null) {
                     long now = System.currentTimeMillis();
                     String recent = queryLatestForegroundInRange(
-                            usm, now - SHORT_LOOKBACK_MS, now, lastKnownFgPkg);
+                            usm, now - SHORT_LOOKBACK_MS, now, cachedFg);
                     if (recent != null) {
                         // non-empty = 明确前台包；empty = 明确已退后台/息屏，立即清缓存防误报
-                        lastKnownFgPkg = recent;
+                        synchronized (stateLock) {
+                            if (resetEpoch != epoch) return "";
+                            lastKnownFgPkg = recent;
+                        }
                         return recent;
                     }
                     // recent == null 表示近 15 分钟无切页/退后台事件（持续停留同一应用）：
                     // 若已有缓存继续沿用；首次检测或重启后则扩大至 2 小时事件回溯 + UsageStats 兜底
-                    if (!lastKnownFgPkg.isEmpty()) return lastKnownFgPkg;
+                    if (!cachedFg.isEmpty()) return cachedFg;
 
                     String deeper = queryLatestForegroundInRange(
                             usm, now - LONG_LOOKBACK_MS, now, "");
                     if (deeper != null) {
-                        lastKnownFgPkg = deeper;
+                        synchronized (stateLock) {
+                            if (resetEpoch != epoch) return "";
+                            lastKnownFgPkg = deeper;
+                        }
                         return deeper;
                     }
                     String statsPkg = queryMostRecentlyUsed(usm, now - LONG_LOOKBACK_MS, now);
                     if (!statsPkg.isEmpty()) {
-                        lastKnownFgPkg = statsPkg;
+                        synchronized (stateLock) {
+                            if (resetEpoch != epoch) return "";
+                            lastKnownFgPkg = statsPkg;
+                        }
                         return statsPkg;
                     }
                 }
@@ -275,14 +302,22 @@ final class PetStimulusMonitor {
 
     private void checkLateNightStimulus() {
         if (!listener.isPetActive()) return;
+        final int epoch;
+        synchronized (stateLock) {
+            epoch = resetEpoch;
+        }
         PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
         if (pm == null || !pm.isInteractive()) {
-            stimStreakMinutes = 0;
+            synchronized (stateLock) {
+                if (resetEpoch == epoch) stimStreakMinutes = 0;
+            }
             return;
         }
         SharedPreferences sp = context.getSharedPreferences(PetOverlayService.PREFS, Context.MODE_PRIVATE);
         if (!sp.getBoolean(PetOverlayService.K_STIM_ENABLED, true)) {
-            stimStreakMinutes = 0;
+            synchronized (stateLock) {
+                if (resetEpoch == epoch) stimStreakMinutes = 0;
+            }
             return;
         }
         Calendar cal = Calendar.getInstance();
@@ -290,7 +325,9 @@ final class PetStimulusMonitor {
         int bedMin = parseClockMinutes(sp.getString(PetOverlayService.K_BEDTIME_TARGET, "23:30"), 23 * 60 + 30);
         int wakeMin = parseClockMinutes(sp.getString(PetOverlayService.K_WAKE_TARGET, "07:30"), 7 * 60 + 30);
         if (!isInSleepWindow(nowMin, bedMin, wakeMin)) {
-            stimStreakMinutes = 0;
+            synchronized (stateLock) {
+                if (resetEpoch == epoch) stimStreakMinutes = 0;
+            }
             return;
         }
 
@@ -299,28 +336,37 @@ final class PetStimulusMonitor {
                 ? sp.getInt(K_STIM_COUNT, 0) : 0;
         if (countTonight >= 2) return;
 
-        String fg = resolveForegroundPackage(sp);
+        String fg = resolveForegroundPackage(sp, epoch);
         String watched = sp.getString(PetOverlayService.K_STIM_PKGS, PetOverlayService.DEFAULT_STIM_PKGS);
         if (fg.isEmpty() || fg.equals(context.getPackageName())
                 || watched == null || !watched.contains("," + fg + ",")) {
-            stimStreakMinutes = 0;
+            synchronized (stateLock) {
+                if (resetEpoch == epoch) stimStreakMinutes = 0;
+            }
             return;
         }
 
-        stimStreakMinutes++;
         int threshold = Math.max(10, Math.min(60, sp.getInt(PetOverlayService.K_STIM_THRESHOLD, 20)));
-        if (stimStreakMinutes >= threshold && !listener.isBubbleShown()) {
-            stimStreakMinutes = 0;
-            int nextCount = countTonight + 1;
-            sp.edit()
-                    .putString(K_STIM_NIGHT, curNight)
-                    .putInt(K_STIM_COUNT, nextCount)
-                    .apply();
+        boolean triggered = false;
+        synchronized (stateLock) {
+            if (resetEpoch != epoch) return;
+            stimStreakMinutes++;
+            if (stimStreakMinutes >= threshold && !listener.isBubbleShown()) {
+                stimStreakMinutes = 0;
+                triggered = true;
+            }
+        }
+        if (triggered) {
+            final int nextCount = countTonight + 1;
             final String msg = nextCount == 1
                     ? ("鱼片，已经连刷 " + threshold + " 分钟啦～越刷越精神的，收起来歇眼睛好不好？")
                     : ("又刷了 " + threshold + " 分钟咯……本鱼困得尾巴都抬不动啦，陪我一起睡吧，晚安～");
             main.post(() -> {
                 if (listener.isPetActive() && !listener.isBubbleShown()) {
+                    sp.edit()
+                            .putString(K_STIM_NIGHT, curNight)
+                            .putInt(K_STIM_COUNT, nextCount)
+                            .apply();
                     listener.onStimulusTimeout(msg);
                 }
             });

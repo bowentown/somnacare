@@ -23,6 +23,8 @@ export const SUPPORTED_FULL_SCHEMAS = [2, 3] as const;
 export interface FullBackup {
   app: 'somnacare';
   schema: number;
+  /** 仅在运行期经 migrateV2ToV3 升迁时附带，记录原始低版本号供恢复期判断是否需重置评分迁移标记 */
+  migratedFromSchema?: number;
   exportedAt: string;
   /** 第 51 轮夜归属口径标记：导出时 records 已迁移则带 'night-v1' */
   dateSchema?: string;
@@ -139,11 +141,18 @@ export type ParsedBackup =
 export const IMPORT_MAX_BYTES = 20 * 1024 * 1024;
 export const IMPORT_MAX_RECORDS = 50000;
 
-/** 将 schema 2 备份结构无损升迁为 schema 3 */
+/** 将 schema 2 备份结构无损升迁为 schema 3（同时保留原始版本号供恢复期触发旧版评分重算） */
 export function migrateV2ToV3(raw: FullBackup): FullBackup {
+  const origin =
+    typeof raw.migratedFromSchema === 'number'
+      ? raw.migratedFromSchema
+      : typeof raw.schema === 'number' && raw.schema < BACKUP_SCHEMA
+        ? raw.schema
+        : undefined;
   return {
     ...raw,
     schema: BACKUP_SCHEMA,
+    ...(origin !== undefined ? { migratedFromSchema: origin } : {}),
     slices: raw.slices && typeof raw.slices === 'object' ? raw.slices : {},
   };
 }
@@ -169,10 +178,11 @@ export function parseBackup(raw: string): ParsedBackup {
       if (data.records.length > IMPORT_MAX_RECORDS) {
         throw new Error('too-many-records');
       }
-      return {
-        kind: 'full',
-        data: o.schema === 2 ? migrateV2ToV3(data) : data,
-      };
+      if (o.schema === 2) {
+        return { kind: 'full', data: migrateV2ToV3(data) };
+      }
+      const { migratedFromSchema: _ignored, ...cleanV3 } = data;
+      return { kind: 'full', data: cleanV3 };
     }
     throw new Error('unknown-schema');
   }
@@ -226,6 +236,7 @@ export function restoreFullBackup(data: FullBackup): {
       KEYS.bubble,
       KEYS.petEnabled,
       MIGRATION_KEY,
+      'somnacare_score_schema',
       ...sliceKeys,
     ]),
   );
@@ -283,8 +294,10 @@ function restoreFullBackupInner(
   if (alreadyNight) {
     markRecordDateMigrationDone();
   }
-  // Schema < 3（早期旧备份）恢复后重置打分迁移标记，重启后自动重算至最新评分口径
-  if (typeof data.schema === 'number' && data.schema < 3) {
+  // Schema < 3（早期旧备份，含经 parseBackup/migrateV2ToV3 升迁的 v2 备份）恢复后重置打分迁移标记，重启后自动重算至最新评分口径
+  const sourceSchema =
+    typeof data.migratedFromSchema === 'number' ? data.migratedFromSchema : data.schema;
+  if (typeof sourceSchema === 'number' && sourceSchema < 3) {
     try {
       localStorage.removeItem('somnacare_score_schema');
     } catch {
@@ -292,7 +305,7 @@ function restoreFullBackupInner(
     }
   }
 
-  if (data.profile && typeof data.profile === 'object') {
+  if (data.profile && typeof data.profile === 'object' && !Array.isArray(data.profile)) {
     let existing: Record<string, any> = {};
     try {
       const cur = localStorage.getItem(KEYS.profile);
@@ -306,7 +319,11 @@ function restoreFullBackupInner(
     for (const k of PROFILE_FIELDS) {
       if (src[k] !== undefined) merged[k] = src[k];
     }
-    const srcAi = (src.aiConfig ?? {}) as Record<string, unknown>;
+    const rawSrcAi = src.aiConfig;
+    const srcAi =
+      rawSrcAi && typeof rawSrcAi === 'object' && !Array.isArray(rawSrcAi)
+        ? (rawSrcAi as Record<string, unknown>)
+        : {};
     const restoredAi: Record<string, unknown> = { ...currentAi };
     const NEVER_FROM_BACKUP = new Set(['deepseekApiKey', 'customApiKey']);
     for (const k of AI_CONFIG_FIELDS) {
@@ -329,7 +346,7 @@ function restoreFullBackupInner(
     localStorage.setItem(KEYS.profile, JSON.stringify(merged));
   }
 
-  if (data.travel && typeof data.travel === 'object') {
+  if (data.travel && typeof data.travel === 'object' && !Array.isArray(data.travel)) {
     localStorage.setItem(KEYS.travel, JSON.stringify(data.travel));
   }
   if (Array.isArray(data.moments)) {
@@ -352,7 +369,7 @@ function restoreFullBackupInner(
 
   // 恢复已注册的可扩展切片（只接受在注册表中登记的切片，未知字段静默忽略）
   const restoredSlices: string[] = [];
-  if (data.slices && typeof data.slices === 'object') {
+  if (data.slices && typeof data.slices === 'object' && !Array.isArray(data.slices)) {
     for (const slice of listBackupSlices()) {
       if (Object.prototype.hasOwnProperty.call(data.slices, slice.id)) {
         slice.importSlice((data.slices as Record<string, unknown>)[slice.id]);
@@ -374,8 +391,8 @@ function restoreFullBackupInner(
     records: outRecords.length,
     moments: Array.isArray(data.moments) ? data.moments.length : 0,
     chat: chatCount,
-    travel: !!data.travel,
-    profile: !!data.profile,
+    travel: !!(data.travel && typeof data.travel === 'object' && !Array.isArray(data.travel)),
+    profile: !!(data.profile && typeof data.profile === 'object' && !Array.isArray(data.profile)),
     slices: restoredSlices,
     invalidRecordsSkipped: sanitized.invalidCount,
   };

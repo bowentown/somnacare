@@ -21,6 +21,7 @@ public class BedtimeAlarmReceiver extends BroadcastReceiver {
                 context.startService(svc);
             }
         } catch (Exception ignored) {
+            BedtimeOverlayService.postFallbackNotification(context);
         }
     }
 }

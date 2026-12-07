@@ -719,6 +719,12 @@ final class AppUpdateManager {
         File apk = apkFile(context);
         if (!apk.isFile() || apk.length() <= 0) {
             clearDownloadPrefs(context);
+            synchronized (STATE_LOCK) {
+                if (lastKnownId == id) {
+                    lastPhase = "missing";
+                    lastReason = "";
+                }
+            }
             ret.put("reason", "安装包已不存在，请重新下载");
             return ret;
         }
@@ -731,6 +737,12 @@ final class AppUpdateManager {
             clearDownloadPrefs(context);
             if (verified.reason != null && verified.reason.contains("不高于当前")) {
                 verified.reason = "这个安装包已经安装过了。返回后点「重新检查」下载新版";
+            }
+            synchronized (STATE_LOCK) {
+                if (lastKnownId == id) {
+                    lastPhase = verified.stale ? "stale" : "failed";
+                    lastReason = verified.reason != null ? verified.reason : "";
+                }
             }
             ret.put("reason", verified.reason);
             return ret;

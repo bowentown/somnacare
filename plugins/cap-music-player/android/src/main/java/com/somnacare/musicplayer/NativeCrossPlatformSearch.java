@@ -71,7 +71,12 @@ final class NativeCrossPlatformSearch {
                 + "&ft=music&rformat=json&encoding=utf8&rn=12&pn=0&vipver=1";
         MusicHttpClient.HttpResult res = MusicHttpClient.execute(url, "GET", Collections.emptyMap(), null, 8000);
         if (res.statusCode < 200 || res.statusCode >= 300 || res.body == null) return Collections.emptyList();
-        JSONObject json = new JSONObject(res.body.replace('\'', '"'));
+        JSONObject json;
+        try {
+            json = new JSONObject(res.body);
+        } catch (Exception ignored) {
+            json = new JSONObject(MusicPlayerLogic.normalizeKuwoJson(res.body));
+        }
         JSONArray abslist = json.optJSONArray("abslist");
         if (abslist == null) return Collections.emptyList();
         List<JSONObject> out = new ArrayList<>();
@@ -79,10 +84,12 @@ final class NativeCrossPlatformSearch {
             JSONObject s = abslist.optJSONObject(i);
             if (s == null) continue;
             String rawId = s.optString("MUSICRID", "").replaceFirst("^MUSIC_", "").trim();
-            String name = s.optString("SONGNAME", s.optString("NAME", "")).trim();
+            String rawName = s.optString("SONGNAME", "").trim();
+            if (rawName.isEmpty()) rawName = s.optString("NAME", "").trim();
+            String name = MusicPlayerLogic.decodeHtmlEntities(rawName).trim();
             if (rawId.isEmpty() || name.isEmpty()) continue;
-            String singer = s.optString("ARTIST", "未知艺人").trim();
-            String album = s.optString("ALBUM", "").trim();
+            String singer = MusicPlayerLogic.decodeHtmlEntities(s.optString("ARTIST", "未知艺人")).trim();
+            String album = MusicPlayerLogic.decodeHtmlEntities(s.optString("ALBUM", "")).trim();
             JSONObject info = new JSONObject();
             info.put("id", rawId);
             info.put("songmid", rawId);
@@ -154,7 +161,8 @@ final class NativeCrossPlatformSearch {
         for (int i = 0; i < lists.length(); i++) {
             JSONObject s = lists.optJSONObject(i);
             if (s == null) continue;
-            String hash = s.optString("FileHash", s.optString("HQFileHash", "")).trim();
+            String hash = s.optString("FileHash", "").trim();
+            if (hash.isEmpty()) hash = s.optString("HQFileHash", "").trim();
             String name = s.optString("SongName", "").replaceAll("</?em>", "").trim();
             if (hash.isEmpty() || name.isEmpty()) continue;
             String singer = s.optString("SingerName", "未知艺人").replaceAll("</?em>", "").trim();

@@ -190,9 +190,33 @@ public final class MusicPlaybackService extends Service {
 
     private static volatile Callback sCallback;
     private static volatile MusicPlaybackService sInstance;
+    private static final java.util.concurrent.atomic.AtomicBoolean sServiceStarting =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static volatile boolean sHostAppVisible = false;
 
     public static void setCallback(Callback cb) {
         sCallback = cb;
+    }
+
+    public static void setHostAppVisible(boolean visible) {
+        sHostAppVisible = visible;
+    }
+
+    /** 仅当服务尚未实例化且当前未处于启动中时原子置位，避免并发 play() 失败误清先发调用的启动态 */
+    public static boolean tryMarkServiceStarting() {
+        return sInstance == null && sServiceStarting.compareAndSet(false, true);
+    }
+
+    public static void markServiceStarting() {
+        sServiceStarting.set(true);
+    }
+
+    public static void clearServiceStarting() {
+        sServiceStarting.set(false);
+    }
+
+    public static boolean isServiceActiveOrStarting() {
+        return sInstance != null || sServiceStarting.get();
     }
 
     public static MusicPlaybackService getInstance() {
@@ -225,9 +249,11 @@ public final class MusicPlaybackService extends Service {
 
     private QueueTrackItem queuedNextTrack = null;
     private long queuedNextForGen = 0L;
-    private boolean suppressNextPlaylistTransition = false;
+    private long queuedNextForPrefetchGen = 0L;
+    // 独立预取代次：队列变更 / 音源脚本热更新时递增，立即作废在途 resolvePool 预取结果而不误伤主切歌链路
+    private volatile long prefetchGen = 0L;
 
-    private String currentTrackId = "";
+    private volatile String currentTrackId = "";
     private String currentTitle = "极光睡眠 · 自由音乐";
     private String currentArtist = "";
     private String currentCoverUrl = "";
@@ -237,10 +263,11 @@ public final class MusicPlaybackService extends Service {
     private boolean currentPlayedFromLocal = false;
     private Bitmap currentAlbumArt = null;
     private long coverLoadSeq = 0L;
-    private String status = "idle"; // idle | loading | playing | paused | error
-    private int durationMs = 0;
+    private volatile String status = "idle"; // idle | loading | playing | paused | error
+    private volatile int durationMs = 0;
+    private volatile int lastKnownPositionMs = 0;
     private float baseVolume = 0.85f;
-    private long sleepTimerEndAt = 0L;
+    private volatile long sleepTimerEndAt = 0L;
     private boolean isForeground = false;
     private long lastJsPlaySeq = 0L;
     private long nativePlaybackGen = 0L;
@@ -279,6 +306,11 @@ public final class MusicPlaybackService extends Service {
                     }
                     float fade = MusicPlayerLogic.computeFadeFactor(rem);
                     applyPlayerVolume(baseVolume * fade);
+                }
+                int exoDur = safeExoDurationMs();
+                if (exoDur > 0 && exoDur != durationMs) {
+                    durationMs = exoDur;
+                    updateMetadata();
                 }
                 int posMs = getCurrentPositionMs();
                 boolean interactive = powerManager == null || powerManager.isInteractive();
@@ -398,11 +430,8 @@ public final class MusicPlaybackService extends Service {
 
         @Override
         public void onMediaItemTransition(MediaItem mediaItem, int reason) {
-            if (suppressNextPlaylistTransition) {
-                suppressNextPlaylistTransition = false;
-                return;
-            }
             if (mediaItem == null || exoPlayer == null) return;
+            // setMediaSource 触发的是 PLAYLIST_CHANGED，此处仅响应真正的曲终自动接力与手动跳项
             if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
                     && reason != Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) {
                 return;
@@ -422,6 +451,7 @@ public final class MusicPlaybackService extends Service {
     public void onCreate() {
         super.onCreate();
         sInstance = this;
+        sServiceStarting.set(false);
         powerManager = (PowerManager) getSystemService(Context.POWER_SERVICE);
         cacheStore = new MusicCacheStore(this);
         nativeLxEngine = new NativeLxEngine();
@@ -429,6 +459,7 @@ public final class MusicPlaybackService extends Service {
         if (lxScriptCode != null && !lxScriptCode.isEmpty()) {
             nativeLxEngine.prewarmAsync(lxScriptCode);
         }
+        appVisible = sHostAppVisible;
         initExoPlayer();
         desktopLyric = new DesktopLyricOverlay(this, new DesktopLyricOverlay.Listener() {
             @Override
@@ -452,6 +483,7 @@ public final class MusicPlaybackService extends Service {
                 }
             }
         });
+        desktopLyric.setAppInForeground(appVisible);
         ensureChannel();
         initMediaSession();
     }
@@ -504,6 +536,7 @@ public final class MusicPlaybackService extends Service {
             mediaSession = null;
         }
         sInstance = null;
+        sServiceStarting.set(false);
         super.onDestroy();
     }
 
@@ -604,6 +637,7 @@ public final class MusicPlaybackService extends Service {
             }
             case ACTION_APP_VISIBILITY: {
                 boolean visible = intent.getBooleanExtra("appVisible", true);
+                sHostAppVisible = visible;
                 appVisible = visible;
                 if (desktopLyric != null) {
                     desktopLyric.setAppInForeground(visible);
@@ -621,28 +655,48 @@ public final class MusicPlaybackService extends Service {
                 break;
             }
             case ACTION_SYNC_QUEUE: {
-                String queueJson = intent.getStringExtra("queueJson");
-                String nextLoop = intent.getStringExtra("loopMode");
-                String nextQuality = intent.getStringExtra("quality");
-                if (intent.hasExtra("autoCache")) {
+                boolean fromPrefs = intent.getBooleanExtra("fromPrefs", false);
+                SharedPreferences sp = getSharedPreferences(SHARED_PREFS, Context.MODE_PRIVATE);
+                String queueJson = fromPrefs ? sp.getString(K_MUSIC_QUEUE_JSON, "[]") : intent.getStringExtra("queueJson");
+                String nextLoop = fromPrefs ? sp.getString(K_MUSIC_LOOP_MODE, loopMode) : intent.getStringExtra("loopMode");
+                String nextQuality = fromPrefs ? sp.getString(K_MUSIC_QUALITY, preferredQuality) : intent.getStringExtra("quality");
+                if (fromPrefs) {
+                    autoCacheEnabled = sp.getBoolean(K_MUSIC_AUTO_CACHE, autoCacheEnabled);
+                } else if (intent.hasExtra("autoCache")) {
                     autoCacheEnabled = intent.getBooleanExtra("autoCache", true);
                 }
-                applySyncedQueue(queueJson, nextLoop, nextQuality, true);
+                applySyncedQueue(queueJson, nextLoop, nextQuality, !fromPrefs);
+                if (fromPrefs && "playing".equals(status)) {
+                    clearQueuedNextItems();
+                    scheduleNativePrefetchNext();
+                }
                 break;
             }
             case ACTION_SYNC_LX_SCRIPT: {
-                String srcId = intent.getStringExtra("sourceId");
-                String code = intent.getStringExtra("scriptCode");
+                boolean fromPrefs = intent.getBooleanExtra("fromPrefs", false);
+                SharedPreferences sp = getSharedPreferences(SHARED_PREFS, Context.MODE_PRIVATE);
+                String srcId = fromPrefs ? sp.getString(K_MUSIC_LX_SOURCE_ID, "") : intent.getStringExtra("sourceId");
+                String code = fromPrefs ? sp.getString(K_MUSIC_LX_SCRIPT, "") : intent.getStringExtra("scriptCode");
                 lxSourceId = srcId != null ? srcId : "";
                 lxScriptCode = code != null ? code : "";
                 jsPreloadedNext = null;
                 nativeResolvedNext = null;
-                getSharedPreferences(SHARED_PREFS, Context.MODE_PRIVATE).edit()
-                        .putString(K_MUSIC_LX_SOURCE_ID, lxSourceId)
-                        .putString(K_MUSIC_LX_SCRIPT, lxScriptCode)
-                        .apply();
-                if (nativeLxEngine != null && !lxScriptCode.isEmpty()) {
-                    nativeLxEngine.prewarmAsync(lxScriptCode);
+                if (!fromPrefs) {
+                    sp.edit()
+                            .putString(K_MUSIC_LX_SOURCE_ID, lxSourceId)
+                            .putString(K_MUSIC_LX_SCRIPT, lxScriptCode)
+                            .apply();
+                }
+                if (nativeLxEngine != null) {
+                    if (!lxScriptCode.isEmpty()) {
+                        nativeLxEngine.prewarmAsync(lxScriptCode);
+                    } else {
+                        nativeLxEngine.reset();
+                    }
+                }
+                if ("playing".equals(status)) {
+                    clearQueuedNextItems();
+                    scheduleNativePrefetchNext();
                 }
                 break;
             }
@@ -695,10 +749,16 @@ public final class MusicPlaybackService extends Service {
     }
 
     public int getCurrentPositionMs() {
+        // Media3 ExoPlayer 严格限定在创建线程（主线程）访问；插件后台线程调用 getStatus() 时安全回读最近主线程快照
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            return lastKnownPositionMs;
+        }
         try {
-            return exoPlayer != null ? (int) Math.max(0L, exoPlayer.getCurrentPosition()) : 0;
+            int pos = exoPlayer != null ? (int) Math.max(0L, exoPlayer.getCurrentPosition()) : 0;
+            lastKnownPositionMs = pos;
+            return pos;
         } catch (Exception e) {
-            return 0;
+            return lastKnownPositionMs;
         }
     }
 
@@ -753,6 +813,10 @@ public final class MusicPlaybackService extends Service {
         currentStreamExt = "mp3";
         currentPlayedFromLocal = false;
         durationMs = 0;
+        lastKnownPositionMs = 0;
+        if (sleepTimerEndAt > 0L && System.currentTimeMillis() >= sleepTimerEndAt) {
+            sleepTimerEndAt = 0L;
+        }
         desiredPlaying = true;
         status = "loading";
 
@@ -805,13 +869,11 @@ public final class MusicPlaybackService extends Service {
                 source = buildMediaSource(metaTrack, null, safeUrl, headers, currentStreamExt);
             }
 
-            suppressNextPlaylistTransition = true;
             exoPlayer.setMediaSource(source);
             exoPlayer.setVolume(baseVolume);
             exoPlayer.prepare();
             exoPlayer.setPlayWhenReady(true);
         } catch (Exception e) {
-            suppressNextPlaylistTransition = false;
             releaseTransitionWakeLock();
             status = "error";
             emitState("播放器初始化失败: " + e.getMessage());
@@ -868,6 +930,8 @@ public final class MusicPlaybackService extends Service {
         }
         queuedNextTrack = null;
         queuedNextForGen = 0L;
+        queuedNextForPrefetchGen = 0L;
+        prefetchGen++;
         nativePlaybackGen++;
         currentTrackRetried = false;
         consecutiveAutoErrors = 0;
@@ -882,7 +946,11 @@ public final class MusicPlaybackService extends Service {
         currentPlayedFromLocal = meta.fromLocalFile;
         currentAlbumArt = null;
         currentCoverUrl = "";
+        if (sleepTimerEndAt > 0L && System.currentTimeMillis() >= sleepTimerEndAt) {
+            sleepTimerEndAt = 0L;
+        }
         desiredPlaying = true;
+        lastKnownPositionMs = 0;
         durationMs = safeExoDurationMs();
         status = (exoPlayer != null && exoPlayer.getPlaybackState() == Player.STATE_READY) ? "playing" : "loading";
         releaseTransitionWakeLock();
@@ -991,6 +1059,8 @@ public final class MusicPlaybackService extends Service {
     private void clearQueuedNextItems() {
         queuedNextTrack = null;
         queuedNextForGen = 0L;
+        queuedNextForPrefetchGen = 0L;
+        prefetchGen++;
         if (exoPlayer != null) {
             try {
                 int curIdx = exoPlayer.getCurrentMediaItemIndex();
@@ -1005,9 +1075,23 @@ public final class MusicPlaybackService extends Service {
     }
 
     private void skipToNextOrAdvance() {
-        if (exoPlayer != null && queuedNextTrack != null && exoPlayer.hasNextMediaItem()) {
+        if (sleepTimerEndAt > 0L && System.currentTimeMillis() >= sleepTimerEndAt) {
+            sleepTimerEndAt = 0L;
+        }
+        int qSize;
+        synchronized (nativeQueue) {
+            qSize = nativeQueue.size();
+        }
+        // 单曲循环下 queuedNextTrack 预挂的是当前曲目（专供曲终自动重播）；用户主动点「下一首」必须绕过并推进队列
+        boolean canUseQueued = exoPlayer != null
+                && queuedNextTrack != null
+                && exoPlayer.hasNextMediaItem()
+                && !("single".equalsIgnoreCase(loopMode) && qSize > 1)
+                && !(queuedNextTrack.id.equals(currentTrackId) && qSize > 1);
+        if (canUseQueued) {
             try {
                 desiredPlaying = true;
+                applyPlayerVolume(baseVolume);
                 exoPlayer.seekToNextMediaItem();
                 exoPlayer.play();
                 return;
@@ -1116,6 +1200,7 @@ public final class MusicPlaybackService extends Service {
         releaseTransitionWakeLock();
         if (exoPlayer != null) {
             try {
+                getCurrentPositionMs();
                 exoPlayer.pause();
             } catch (Exception ignored) {
                 /* ignore */
@@ -1135,6 +1220,9 @@ public final class MusicPlaybackService extends Service {
 
     private void resumeInternal() {
         if (exoPlayer == null) return;
+        if (sleepTimerEndAt > 0L && System.currentTimeMillis() >= sleepTimerEndAt) {
+            sleepTimerEndAt = 0L;
+        }
         desiredPlaying = true;
         try {
             applyPlayerVolume(baseVolume);
@@ -1167,6 +1255,7 @@ public final class MusicPlaybackService extends Service {
         if (exoPlayer == null) return;
         try {
             int clamped = Math.max(0, durationMs > 0 ? Math.min(durationMs, posMs) : posMs);
+            lastKnownPositionMs = clamped;
             exoPlayer.seekTo(clamped);
             if (desktopLyric != null) desktopLyric.updatePosition(clamped);
             updateMediaSessionState();
@@ -1189,6 +1278,8 @@ public final class MusicPlaybackService extends Service {
         releaseTransitionWakeLock();
         queuedNextTrack = null;
         queuedNextForGen = 0L;
+        queuedNextForPrefetchGen = 0L;
+        prefetchGen++;
         sleepTimerEndAt = 0L;
         if (desktopLyric != null) {
             desktopLyric.setPlayingState(false, currentTitle, currentArtist);
@@ -1204,6 +1295,7 @@ public final class MusicPlaybackService extends Service {
         status = "idle";
         currentTrackId = "";
         durationMs = 0;
+        lastKnownPositionMs = 0;
         updateMediaSessionState();
         emitState(null);
         syncPetSharedState(null);
@@ -1315,7 +1407,11 @@ public final class MusicPlaybackService extends Service {
         int favCount = getSharedPreferences(SHARED_PREFS, Context.MODE_PRIVATE)
                 .getInt(K_MUSIC_FAVS_COUNT, favs.size());
 
-        if (!nativeQueue.isEmpty() && currentTrackId != null && !currentTrackId.isEmpty()) {
+        boolean hasQueue;
+        synchronized (nativeQueue) {
+            hasQueue = !nativeQueue.isEmpty();
+        }
+        if (hasQueue && currentTrackId != null && !currentTrackId.isEmpty()) {
             armPetBubble();
             skipToNextOrAdvance();
             return;
@@ -1518,9 +1614,19 @@ public final class MusicPlaybackService extends Service {
         );
     }
 
+    private static int resolveMoonSmallIcon(Context context, int fallbackRes) {
+        try {
+            int resId = context.getResources().getIdentifier("ic_stat_moon", "drawable", context.getPackageName());
+            if (resId != 0) return resId;
+        } catch (Exception ignored) {
+            /* ignore */
+        }
+        return fallbackRes;
+    }
+
     private void promoteForeground() {
         boolean playingNow = "playing".equals(status) || "loading".equals(status);
-        int iconRes = getApplicationInfo().icon;
+        int iconRes = resolveMoonSmallIcon(this, getApplicationInfo().icon);
 
         Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
         PendingIntent contentPi = launch != null
@@ -1755,6 +1861,19 @@ public final class MusicPlaybackService extends Service {
                     }
                 }
             }
+            if (forward && "shuffle".equalsIgnoreCase(loopMode) && size > 1) {
+                // 随机模式下优先复用前端已预解析的下一首，避免双端各随机一首导致重复解析
+                PreloadedStream pre = jsPreloadedNext;
+                if (pre != null
+                        && System.currentTimeMillis() < pre.expiresAtMs
+                        && !pre.trackId.equals(currentTrackId)) {
+                    for (int i = 0; i < size; i++) {
+                        if (pre.trackId.equals(nativeQueue.get(i).id)) {
+                            return nativeQueue.get(i);
+                        }
+                    }
+                }
+            }
             int nextIdx = forward
                     ? MusicPlayerLogic.pickNextQueueIndex(size, curIdx, loopMode, autoAdvance, shuffleRng.nextInt(100_000))
                     : MusicPlayerLogic.pickPrevQueueIndex(size, curIdx);
@@ -1770,9 +1889,13 @@ public final class MusicPlaybackService extends Service {
     private void prefetchNextTrackInBackground() {
         if (!desiredPlaying || !"playing".equals(status)) return;
         final long gen = nativePlaybackGen;
+        final long pGen = prefetchGen;
         final QueueTrackItem target = pickQueueTarget(true, true);
         if (target == null) return;
-        if (queuedNextTrack != null && target.id.equals(queuedNextTrack.id) && queuedNextForGen == gen) {
+        if (queuedNextTrack != null
+                && target.id.equals(queuedNextTrack.id)
+                && queuedNextForGen == gen
+                && queuedNextForPrefetchGen == pGen) {
             return;
         }
 
@@ -1798,11 +1921,12 @@ public final class MusicPlaybackService extends Service {
             }
         }
 
+        final String playingTrackId = currentTrackId;
         resolvePool.execute(() -> {
-            if (gen != nativePlaybackGen || !desiredPlaying) return;
+            if (gen != nativePlaybackGen || pGen != prefetchGen || !desiredPlaying) return;
             ResolvedNativeSource resolved = resolveTrackSourceNatively(target, false);
             if (resolved == null) return;
-            if (gen != nativePlaybackGen || !desiredPlaying) return;
+            if (gen != nativePlaybackGen || pGen != prefetchGen || !desiredPlaying) return;
 
             // 先记下已解析好的新鲜直链：即使还没下载完曲目就结束，也能 0ms 免脚本直接起播
             if (resolved.url != null && !resolved.url.isEmpty()) {
@@ -1823,12 +1947,12 @@ public final class MusicPlaybackService extends Service {
                 try {
                     if (autoCacheEnabled) {
                         MusicCacheStore.CachedItem item = cacheStore.downloadToCache(
-                                target.id, resolved.url, resolved.headers, resolved.ext
+                                target.id, resolved.url, resolved.headers, resolved.ext, playingTrackId
                         );
                         localFilePath = item.path;
                     } else {
                         File rolled = cacheStore.downloadToRollingPrefetch(
-                                target.id, resolved.url, resolved.headers, resolved.ext
+                                target.id, resolved.url, resolved.headers, resolved.ext, playingTrackId
                         );
                         localFilePath = rolled.getAbsolutePath();
                     }
@@ -1845,7 +1969,7 @@ public final class MusicPlaybackService extends Service {
             );
 
             handler.post(() -> {
-                if (gen != nativePlaybackGen || !desiredPlaying || exoPlayer == null) return;
+                if (gen != nativePlaybackGen || pGen != prefetchGen || !desiredPlaying || exoPlayer == null) return;
                 if (exoPlayer.getPlaybackState() == Player.STATE_ENDED || !"playing".equals(status)) return;
                 appendNextMediaSourceToExo(target, finalSrc, gen);
             });
@@ -1860,6 +1984,7 @@ public final class MusicPlaybackService extends Service {
             exoPlayer.addMediaSource(nextSource);
             queuedNextTrack = target;
             queuedNextForGen = forGen;
+            queuedNextForPrefetchGen = prefetchGen;
         } catch (Exception ignored) {
             clearQueuedNextItems();
         }
@@ -1939,6 +2064,27 @@ public final class MusicPlaybackService extends Service {
             return;
         }
 
+        if (!autoAdvance) {
+            // 手动切上一首/下一首时立即拆除已预挂的下一项并暂停旧曲输出，避免旧曲尾声自动触发无缝切歌覆盖本次手动切歌
+            handler.removeCallbacks(ticker);
+            handler.removeCallbacks(prefetchNextRunnable);
+            handler.removeCallbacks(autoCacheCurrentRunnable);
+            clearQueuedNextItems();
+            if (sleepTimerEndAt > 0L && System.currentTimeMillis() >= sleepTimerEndAt) {
+                sleepTimerEndAt = 0L;
+            }
+            if (exoPlayer != null) {
+                try {
+                    exoPlayer.pause();
+                } catch (Exception ignored) {
+                    /* ignore */
+                }
+            }
+            status = "loading";
+            updateMediaSessionState();
+            if (appVisible) emitState(null);
+        }
+
         final QueueTrackItem resolvedTarget = target;
         acquireTransitionWakeLock();
         final long gen = ++nativePlaybackGen;
@@ -2000,7 +2146,9 @@ public final class MusicPlaybackService extends Service {
         autoCachePool.execute(() -> {
             try {
                 if (cacheStore.findCachedFile(tid) != null) return;
-                cacheStore.downloadToCache(tid, url, hdrs, ext);
+                // 同步透传当前在播曲目 ID，避免后台切歌后自动缓存淘汰正在播放的本地文件
+                String livePlayingId = currentTrackId;
+                cacheStore.downloadToCache(tid, url, hdrs, ext, livePlayingId);
             } catch (Exception ignored) {
                 /* 后台静默自动缓存失败不影响播放 */
             }

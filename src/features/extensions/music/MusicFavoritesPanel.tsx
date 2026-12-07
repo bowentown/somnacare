@@ -24,7 +24,7 @@ import {
   playTrack,
   toggleAutoCacheEnabled,
 } from './musicController';
-import { formatBytes, formatDuration } from './musicFormatters';
+import { formatBytes, formatDuration, getCachedTrackBytes } from './musicFormatters';
 import { clearRecentTracks, removeFavoriteTracks, useMusicStore } from './musicStore';
 import { MusicTrackRow } from './MusicTrackRow';
 import type { MusicTrack, PlaybackStatus } from './types';
@@ -452,7 +452,7 @@ export const MusicFavoritesPanel: React.FC<MusicFavoritesPanelProps> = ({
             <div className="space-y-1.5">
               {filteredFavorites.map((track) => {
                 const checked = selectedIds.has(track.id);
-                const cached = Boolean(cachedMap[track.id]);
+                const cached = getCachedTrackBytes(cachedMap, track.id) > 0;
                 return (
                   <button
                     key={track.id}
@@ -504,7 +504,7 @@ export const MusicFavoritesPanel: React.FC<MusicFavoritesPanelProps> = ({
                   isCurrent={currentTrack?.id === track.id}
                   status={status}
                   isFav={favIdSet.has(track.id)}
-                  cachedBytes={cachedMap[track.id] ?? 0}
+                  cachedBytes={getCachedTrackBytes(cachedMap, track.id)}
                   isCaching={Boolean(cachingIds[track.id])}
                 />
               ))}
@@ -564,7 +564,7 @@ export const MusicFavoritesPanel: React.FC<MusicFavoritesPanelProps> = ({
                   isCurrent={currentTrack?.id === track.id}
                   status={status}
                   isFav={favIdSet.has(track.id)}
-                  cachedBytes={cachedMap[track.id] ?? 0}
+                  cachedBytes={getCachedTrackBytes(cachedMap, track.id)}
                   isCaching={Boolean(cachingIds[track.id])}
                 />
               ))}

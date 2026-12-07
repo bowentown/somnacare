@@ -107,6 +107,7 @@ export const CoachClinicalCard: React.FC<CoachClinicalCardProps> = React.memo(fu
   const lastAnalysisFpRef = useRef(analysisFingerprint);
   const analysisFingerprintRef = useRef(analysisFingerprint);
   analysisFingerprintRef.current = analysisFingerprint;
+  const reqSeqRef = useRef(0);
 
   useEffect(() => {
     if (lastAnalysisFpRef.current === analysisFingerprint) return;
@@ -114,22 +115,28 @@ export const CoachClinicalCard: React.FC<CoachClinicalCardProps> = React.memo(fu
     setAnalysis(null);
   }, [analysisFingerprint]);
 
+  const isValidAnalysisShape = (d: unknown): d is SleepAnalysisResult => {
+    if (!d || typeof d !== 'object') return false;
+    const o = d as Record<string, unknown>;
+    const m = o.clinicalMetricsAnalysis as Record<string, unknown> | undefined;
+    return (
+      typeof o.scoreSummary === 'string' &&
+      !!m &&
+      typeof m === 'object' &&
+      typeof m.deepSleepAssessment === 'string' &&
+      typeof m.efficiencyAssessment === 'string'
+    );
+  };
+
   const readAnalysisCache = (): { data: SleepAnalysisResult; provider?: string } | null => {
     try {
       const raw = localStorage.getItem(ANALYSIS_CACHE_KEY);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       const d = parsed?.data;
-      const shapeOk =
-        !!d &&
-        typeof d === 'object' &&
-        typeof d.scoreSummary === 'string' &&
-        !!d.clinicalMetricsAnalysis &&
-        typeof d.clinicalMetricsAnalysis.deepSleepAssessment === 'string' &&
-        typeof d.clinicalMetricsAnalysis.efficiencyAssessment === 'string';
-      if (parsed?.fp === analysisFingerprint && shapeOk && Date.now() - parsed.at < ANALYSIS_TTL_MS) {
+      if (parsed?.fp === analysisFingerprint && isValidAnalysisShape(d) && Date.now() - parsed.at < ANALYSIS_TTL_MS) {
         return {
-          data: d as SleepAnalysisResult,
+          data: d,
           provider: typeof parsed.provider === 'string' ? parsed.provider : undefined,
         };
       }
@@ -140,6 +147,7 @@ export const CoachClinicalCard: React.FC<CoachClinicalCardProps> = React.memo(fu
   };
 
   const fetchAIAnalysis = async () => {
+    const reqSeq = ++reqSeqRef.current;
     setIsLoadingAnalysis(true);
 
     if (!analysis) {
@@ -154,7 +162,7 @@ export const CoachClinicalCard: React.FC<CoachClinicalCardProps> = React.memo(fu
 
     const requestFp = analysisFingerprint;
     const commit = (data: SleepAnalysisResult, providerName: string) => {
-      if (requestFp !== analysisFingerprintRef.current) return;
+      if (requestFp !== analysisFingerprintRef.current || reqSeq !== reqSeqRef.current) return;
       setAnalysis(data);
       onProviderNameChange(providerName);
       try {
@@ -249,7 +257,7 @@ export const CoachClinicalCard: React.FC<CoachClinicalCardProps> = React.memo(fu
             }
           }
         }
-        if (parsed?.chronotype) {
+        if (isValidAnalysisShape(parsed) && parsed.chronotype) {
           commit(parsed, isCustom ? `自建 API (${modelToUse})` : `DeepSeek (${modelToUse})`);
           return;
         }
@@ -259,7 +267,7 @@ export const CoachClinicalCard: React.FC<CoachClinicalCardProps> = React.memo(fu
       const localResult = generateLocalClinicalAnalysis(nightsOnly(records).slice(0, 7), userProfile);
       commit(localResult, '本地临床规则引擎');
     } catch (err) {
-      if (requestFp !== analysisFingerprintRef.current) return;
+      if (requestFp !== analysisFingerprintRef.current || reqSeq !== reqSeqRef.current) return;
       const reason =
         err instanceof Error && err.name !== 'AbortError' && !/failed to fetch/i.test(err.message)
           ? err.message
@@ -269,7 +277,9 @@ export const CoachClinicalCard: React.FC<CoachClinicalCardProps> = React.memo(fu
       setAnalysis(localResult);
       onProviderNameChange('本地临床规则引擎');
     } finally {
-      setIsLoadingAnalysis(false);
+      if (reqSeq === reqSeqRef.current) {
+        setIsLoadingAnalysis(false);
+      }
     }
   };
 

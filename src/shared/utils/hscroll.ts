@@ -33,9 +33,18 @@ const states = new WeakMap<Element, State>();
 
 /** 把横滑区域挂上 JS 拖拽。返回一个清理函数。 */
 export function attachHScroll(el: HTMLElement): () => void {
+  let glideRaf = 0;
+  const cancelGlide = () => {
+    if (glideRaf) {
+      cancelAnimationFrame(glideRaf);
+      glideRaf = 0;
+    }
+  };
+
   const onDown = (e: PointerEvent) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (e.pointerType !== 'mouse' && !e.isPrimary) return;
+    cancelGlide();
     const prev = states.get(el);
     if (prev?.raf) cancelAnimationFrame(prev.raf);
     const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
@@ -97,13 +106,20 @@ export function attachHScroll(el: HTMLElement): () => void {
     const s = states.get(el);
     if (!s || s.id !== e.pointerId) return;
     states.delete(el);
-    el.releasePointerCapture?.(e.pointerId);
+    try {
+      if (el.hasPointerCapture?.(e.pointerId)) {
+        el.releasePointerCapture?.(e.pointerId);
+      }
+    } catch { /* ignore */ }
     if (s.locked !== 'h' || Math.abs(s.v) < MIN_V) return;
 
     // 惯性滑行：每帧按摩擦衰减推进，撞到边界直接停
     const glide = () => {
       const cur = states.get(el);
-      if (cur) return; // 新的触摸已开始
+      if (cur) {
+        glideRaf = 0;
+        return; // 新的触摸已开始
+      }
       let pos = el.scrollLeft + s.v * 16;
       if (pos < 0 || pos > s.maxScroll) {
         pos = Math.max(0, Math.min(s.maxScroll, pos));
@@ -112,12 +128,12 @@ export function attachHScroll(el: HTMLElement): () => void {
       el.scrollLeft = pos;
       s.v *= FRICTION;
       if (Math.abs(s.v) < MIN_V) {
-        s.raf = 0;
+        glideRaf = 0;
         return;
       }
-      s.raf = requestAnimationFrame(glide);
+      glideRaf = requestAnimationFrame(glide);
     };
-    s.raf = requestAnimationFrame(glide);
+    glideRaf = requestAnimationFrame(glide);
   };
 
   el.addEventListener('pointerdown', onDown);
@@ -128,6 +144,7 @@ export function attachHScroll(el: HTMLElement): () => void {
   window.addEventListener('pointerup', end);
   window.addEventListener('pointercancel', end);
   return () => {
+    cancelGlide();
     const s = states.get(el);
     if (s?.raf) cancelAnimationFrame(s.raf);
     states.delete(el);

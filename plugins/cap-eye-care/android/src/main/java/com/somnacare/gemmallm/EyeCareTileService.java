@@ -37,6 +37,7 @@ public class EyeCareTileService extends TileService {
             }
             return;
         }
+        boolean nextOn = !on;
         try {
             if (on) {
                 // 先落盘 eyecare_on=false 并安全停服，杜绝 Android 8+ 后台 startService 抛异常卡死
@@ -51,8 +52,6 @@ public class EyeCareTileService extends TileService {
                     warm = 0.24f;
                     dim = 0.06f;
                 }
-                sp.edit().putBoolean(NightReadTileService.KEY_NIGHT_READ, false).apply();
-                EyeCareScheduleReceiver.onExternalManualStart(c);
                 Intent svc = new Intent(c, EyeCareService.class)
                         .setAction(EyeCareService.ACTION_APPLY)
                         .putExtra(EyeCareService.EXTRA_WARM_COLOR, color)
@@ -63,14 +62,17 @@ public class EyeCareTileService extends TileService {
                 } else {
                     c.startService(svc);
                 }
+                sp.edit().putBoolean(NightReadTileService.KEY_NIGHT_READ, false).apply();
+                EyeCareScheduleReceiver.onExternalManualStart(c);
             }
         } catch (Exception ignored) {
+            nextOn = on;
         }
         NightReadTileService.requestRefresh(c);
         Tile t = getQsTile();
         if (t != null) {
-            t.setState(on ? Tile.STATE_INACTIVE : Tile.STATE_ACTIVE);
-            if (Build.VERSION.SDK_INT >= 29) t.setSubtitle(on ? "已关闭" : "已开启");
+            t.setState(nextOn ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
+            if (Build.VERSION.SDK_INT >= 29) t.setSubtitle(nextOn ? "已开启" : "已关闭");
             t.updateTile();
         }
     }

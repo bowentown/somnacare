@@ -334,6 +334,11 @@ export async function applyEyeCare(cfg: EyeCareConfig | undefined, force = false
     scheduleNativeApply(cfg);
     return cfg.enabled && isInEyeCareWindow(cfg);
   }
+  // 强制生效前立即取消尚未触发的节流尾随定时器，防止旧配置在 150ms 后反盖本次显式开关/滑杆值
+  if (pendingApply) {
+    clearTimeout(pendingApply);
+    pendingApply = null;
+  }
 
   const autoAvoidMedia = cfg.autoAvoidMedia !== false;
   const scheduleSig = [
@@ -367,7 +372,7 @@ export async function applyEyeCare(cfg: EyeCareConfig | undefined, force = false
         autoAvoidMedia,
       });
     } catch {
-      /* ignore */
+      lastScheduleSig = '';
     }
   }
 

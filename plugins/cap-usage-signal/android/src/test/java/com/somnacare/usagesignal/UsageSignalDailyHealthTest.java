@@ -140,4 +140,127 @@ public class UsageSignalDailyHealthTest {
         assertEquals(Long.valueOf(5_000L), totals.get("com.demo.brief"));
         assertEquals(Long.valueOf(10 * 60_000L), totals.get("com.demo.tail"));
     }
+
+    private static final int EVT_SCREEN_NON_INTERACTIVE = 16;
+
+    @Test
+    public void aggregateDailyUsageEvents_handlesNightOverlapWithoutInversion() {
+        TimeZone utc = TimeZone.getTimeZone("UTC");
+        // 早起用户在 04–06 交叠窗内先醒（05:15），随后 05:30 锁屏、05:45 再亮屏：
+        // 绝不能被 05:30 熄屏覆写 lastActive 导致 firstActive < lastActive 倒置丢夜
+        List<long[]> earlyRiser = Arrays.asList(
+                new long[]{utcMs(2026, Calendar.NOVEMBER, 27, 22, 0, 0), EVT_SCREEN_NON_INTERACTIVE},
+                new long[]{utcMs(2026, Calendar.NOVEMBER, 28, 5, 15, 0), EVT_SCREEN_INTERACTIVE},
+                new long[]{utcMs(2026, Calendar.NOVEMBER, 28, 5, 30, 0), EVT_SCREEN_NON_INTERACTIVE},
+                new long[]{utcMs(2026, Calendar.NOVEMBER, 28, 5, 45, 0), EVT_SCREEN_INTERACTIVE}
+        );
+        List<UsageSignalPlugin.DailyUsageRow> rows =
+                UsageSignalPlugin.aggregateDailyUsageEvents(earlyRiser, false, utc);
+        assertEquals(1, rows.size());
+        assertEquals("2026-11-27", rows.get(0).date);
+        assertEquals("22:00", rows.get(0).lastActive);
+        assertEquals("05:15", rows.get(0).firstActive);
+
+        // 熬夜用户在 04:30 才真正放下、11:30 醒来：应取更长的 04:30→11:30 睡眠主段
+        List<long[]> nightOwl = Arrays.asList(
+                new long[]{utcMs(2026, Calendar.NOVEMBER, 27, 23, 30, 0), EVT_SCREEN_NON_INTERACTIVE},
+                new long[]{utcMs(2026, Calendar.NOVEMBER, 28, 4, 10, 0), EVT_SCREEN_INTERACTIVE},
+                new long[]{utcMs(2026, Calendar.NOVEMBER, 28, 4, 30, 0), EVT_SCREEN_NON_INTERACTIVE},
+                new long[]{utcMs(2026, Calendar.NOVEMBER, 28, 11, 30, 0), EVT_SCREEN_INTERACTIVE}
+        );
+        List<UsageSignalPlugin.DailyUsageRow> owlRows =
+                UsageSignalPlugin.aggregateDailyUsageEvents(nightOwl, false, utc);
+        assertEquals(1, owlRows.size());
+        assertEquals("2026-11-27", owlRows.get(0).date);
+        assertEquals("04:30", owlRows.get(0).lastActive);
+        assertEquals("11:30", owlRows.get(0).firstActive);
+    }
+
+    @Test
+    public void aggregateDailyUsageEvents_handlesDayChronotypeOverlapAndEmptyInput() {
+        TimeZone utc = TimeZone.getTimeZone("UTC");
+        // 白天作息（放下 06–18 / 醒来 12–20，交叠 12–18）：
+        // 08:30 睡下 → 15:30 醒来 → 16:00 锁屏 → 16:20 再看手机，必须保留 08:30→15:30
+        List<long[]> dayShift = Arrays.asList(
+                new long[]{utcMs(2026, Calendar.NOVEMBER, 28, 8, 30, 0), EVT_SCREEN_NON_INTERACTIVE},
+                new long[]{utcMs(2026, Calendar.NOVEMBER, 28, 15, 30, 0), EVT_SCREEN_INTERACTIVE},
+                new long[]{utcMs(2026, Calendar.NOVEMBER, 28, 16, 0, 0), EVT_SCREEN_NON_INTERACTIVE},
+                new long[]{utcMs(2026, Calendar.NOVEMBER, 28, 16, 20, 0), EVT_SCREEN_INTERACTIVE}
+        );
+        List<UsageSignalPlugin.DailyUsageRow> rows =
+                UsageSignalPlugin.aggregateDailyUsageEvents(dayShift, true, utc);
+        assertEquals(1, rows.size());
+        assertEquals("2026-11-28", rows.get(0).date);
+        assertEquals("08:30", rows.get(0).lastActive);
+        assertEquals("15:30", rows.get(0).firstActive);
+
+        // 空事件/null 输入与无配对亮屏均安全返回空列表
+        assertEquals(0, UsageSignalPlugin.aggregateDailyUsageEvents(null, false, utc).size());
+        assertEquals(0, UsageSignalPlugin.aggregateDailyUsageEvents(Collections.emptyList(), false, utc).size());
+        List<long[]> onOnly = Collections.singletonList(
+                new long[]{utcMs(2026, Calendar.NOVEMBER, 28, 7, 0, 0), EVT_SCREEN_INTERACTIVE}
+        );
+        assertEquals(0, UsageSignalPlugin.aggregateDailyUsageEvents(onOnly, false, utc).size());
+    }
+
+    @Test
+    public void aggregateDailyUsageEvents_preservesNightKeyAcrossDstFallBackDay() {
+        // 2026-11-01 为 America/New_York 夏令时回拨日（25 小时日）：
+        // 11:30 EST 若按旧实现 -12h 会落回 11-01 00:30 EDT 导致错桶；按 DAY_OF_YEAR -1 正确归属 10-31
+        TimeZone ny = TimeZone.getTimeZone("America/New_York");
+        Calendar cBed = Calendar.getInstance(ny);
+        cBed.set(2026, Calendar.OCTOBER, 31, 23, 30, 0);
+        cBed.set(Calendar.MILLISECOND, 0);
+        Calendar cWake = Calendar.getInstance(ny);
+        cWake.set(2026, Calendar.NOVEMBER, 1, 11, 30, 0);
+        cWake.set(Calendar.MILLISECOND, 0);
+
+        List<long[]> dstEvents = Arrays.asList(
+                new long[]{cBed.getTimeInMillis(), EVT_SCREEN_NON_INTERACTIVE},
+                new long[]{cWake.getTimeInMillis(), EVT_SCREEN_INTERACTIVE}
+        );
+        List<UsageSignalPlugin.DailyUsageRow> rows =
+                UsageSignalPlugin.aggregateDailyUsageEvents(dstEvents, false, ny);
+        assertEquals(1, rows.size());
+        assertEquals("2026-10-31", rows.get(0).date);
+        assertEquals("23:30", rows.get(0).lastActive);
+        assertEquals("11:30", rows.get(0).firstActive);
+    }
+
+    @Test
+    public void resolveWindDownWindowEnd_prefersPairedBedOffForEarlyRiserAndFallsBackBeforeWake() {
+        TimeZone utc = TimeZone.getTimeZone("UTC");
+        long bedTs = utcMs(2026, Calendar.NOVEMBER, 27, 22, 0, 0);
+        long wakeTs = utcMs(2026, Calendar.NOVEMBER, 28, 5, 15, 0);
+        long relockTs = utcMs(2026, Calendar.NOVEMBER, 28, 5, 30, 0);
+
+        // 早起 05:15 醒来并在 05:30 再次锁屏：睡前一小时窗口终点必须锚定 22:00 而非 05:30
+        List<long[]> earlyRiser = Arrays.asList(
+                new long[]{bedTs, EVT_SCREEN_NON_INTERACTIVE},
+                new long[]{wakeTs, EVT_SCREEN_INTERACTIVE},
+                new long[]{relockTs, EVT_SCREEN_NON_INTERACTIVE}
+        );
+        assertEquals(bedTs, UsageSignalPlugin.resolveWindDownWindowEnd(earlyRiser, "2026-11-27", false, utc));
+
+        // 尚未醒来的进行中夜晚：回退到最近一次放下时刻 pendingBedOff
+        List<long[]> inProgress = Collections.singletonList(
+                new long[]{bedTs, EVT_SCREEN_NON_INTERACTIVE}
+        );
+        assertEquals(bedTs, UsageSignalPlugin.resolveWindDownWindowEnd(inProgress, "2026-11-27", false, utc));
+    }
+
+    @Test
+    public void aggregateDailyUsageEvents_handlesUnsortedEventsDeterministically() {
+        TimeZone utc = TimeZone.getTimeZone("UTC");
+        List<long[]> unsorted = Arrays.asList(
+                new long[]{utcMs(2026, Calendar.NOVEMBER, 28, 7, 10, 0), EVT_SCREEN_INTERACTIVE},
+                new long[]{utcMs(2026, Calendar.NOVEMBER, 27, 23, 20, 0), EVT_SCREEN_NON_INTERACTIVE}
+        );
+        List<UsageSignalPlugin.DailyUsageRow> rows =
+                UsageSignalPlugin.aggregateDailyUsageEvents(unsorted, false, utc);
+        assertEquals(1, rows.size());
+        assertEquals("2026-11-27", rows.get(0).date);
+        assertEquals("23:20", rows.get(0).lastActive);
+        assertEquals("07:10", rows.get(0).firstActive);
+    }
 }

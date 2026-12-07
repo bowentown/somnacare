@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Loader2, Music2, Plus, Search } from 'lucide-react';
 import type { ThemeConfig } from '../../../shared/theme/themeStyles';
 import { tapTick } from '../../../shared/utils/haptics';
-import { PLATFORM_LABELS } from './musicFormatters';
+import { getCachedTrackBytes, PLATFORM_LABELS } from './musicFormatters';
 import { setActiveSource } from './musicStore';
 import { MusicTrackRow } from './MusicTrackRow';
 import { searchTracks } from './sourceAdapters';
@@ -200,7 +200,7 @@ export const MusicSearchPanel: React.FC<MusicSearchPanelProps> = ({
               isCurrent={currentTrack?.id === track.id}
               status={status}
               isFav={favIdSet.has(track.id)}
-              cachedBytes={cachedMap[track.id] ?? 0}
+              cachedBytes={getCachedTrackBytes(cachedMap, track.id)}
               isCaching={Boolean(cachingIds[track.id])}
             />
           ))}

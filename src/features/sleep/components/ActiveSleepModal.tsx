@@ -4,7 +4,8 @@ import { Volume2, Sparkles, X, CloudRain, Waves, Flower2, ListMusic } from 'luci
 import MoonDisc from '../../../shared/ui/MoonDisc';
 import { getMoonInfo } from '../../../shared/utils/moonPhase';
 import { sleepAudio } from '../../intervention/utils/audioSynth';
-import { useMusicStore } from '../../extensions/music/musicStore';
+import { onAudioFocusClaimed } from '../../../shared/utils/audioFocusBus';
+import { musicStore, useMusicStore } from '../../extensions/music/musicStore';
 import { buildRecordFromWindow } from '../utils/recordBuilder';
 import { SleepRecord, WakingMood } from '../../../shared/types/sleep';
 import { ThemeConfig } from '../../../shared/theme/themeStyles';
@@ -55,7 +56,6 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
   const musicFavCount = useMusicStore((s) => s.favorites.length);
   const musicStatus = useMusicStore((s) => s.status);
   const musicTrack = useMusicStore((s) => s.currentTrack);
-  const musicTimerEndAt = useMusicStore((s) => s.sleepTimerEndAt);
   const isMusicBedtimePlaying = musicStatus === 'playing' || musicStatus === 'loading';
   // 会话恢复标记：从进程死亡中续上的会话，展示一行"计时未中断"提示
   const [sessionRestored, setSessionRestored] = useState(false);
@@ -122,6 +122,15 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
     setStartTime(new Date(startTimestamp));
     setElapsedSeconds(0);
     setIsWakingUp(false);
+    // 每次重新开启监测会话时清空上次残留的晨检表单与声级历史，避免跨夜串用梦境/习惯/滑块状态
+    setSelectedMood('refreshed');
+    setDreamNotes('');
+    setWakeCount(1);
+    setLatencyMinutes(15);
+    setLatencyTouched(false);
+    setSelectedHabits([]);
+    splHistoryRef.current = [];
+    setSplHistory([]);
 
     const updateClock = () => {
       const d = new Date();
@@ -151,7 +160,7 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
       try {
         const wl = (navigator as any).wakeLock;
         if (!wl) return;
-        // 已持有但被系统释放过的 sentinel 重复 request 是安全的（返回新句柄）
+        if (wakeLock && !wakeLock.released) return;
         const sentinel = await wl.request('screen');
         if (wakeLockCancelled) {
           sentinel?.release?.().catch(() => {});
@@ -351,6 +360,17 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
     setDecibels(null);
   };
 
+  // 自由音乐在外部启动时自动互斥停止白噪音并同步按钮态
+  useEffect(() => {
+    if (!isOpen) return;
+    return onAudioFocusClaimed((channel) => {
+      if (channel === 'music') {
+        sleepAudio.stop();
+        setIsAudioPlaying(false);
+      }
+    });
+  }, [isOpen]);
+
   const toggleSound = (type: 'rain' | 'ocean' | 'bowl') => {
     if (isAudioPlaying && activeSound === type) {
       sleepAudio.stop();
@@ -369,14 +389,11 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
       await ctrl.pauseMusic();
       return;
     }
-    if (isAudioPlaying) {
-      sleepAudio.stop();
-      setIsAudioPlaying(false);
-    }
-    if (musicFavCount > 0 && !musicTimerEndAt) {
+    const started = await ctrl.playFavoritePlaylist();
+    const curTimer = musicStore.getState().sleepTimerEndAt;
+    if (started && musicFavCount > 0 && (!curTimer || curTimer <= Date.now())) {
       await ctrl.setMusicSleepTimer(30);
     }
-    await ctrl.playFavoritePlaylist();
   };
 
   const handleFinishSleep = () => {
@@ -385,6 +402,18 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
     setIsAudioPlaying(false);
 
     const endTime = new Date();
+
+    // 结算时若正好处于已确认的连续高噪段（尚未满 5s 静音封段），将其一并落入声事件清单
+    const pendingEv = soundEventRef.current;
+    if (pendingEv.startAt !== 0 && pendingEv.confirmed && pendingEv.peak >= 45 && soundEventsRef.current.length < 50) {
+      const d = new Date(pendingEv.startAt);
+      soundEventsRef.current.push({
+        time: `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
+        decibel: pendingEv.peak,
+        label: pendingEv.peak >= 70 ? '很吵' : pendingEv.peak >= 55 ? '吵闹' : '轻微',
+      });
+      soundEventRef.current = { startAt: 0, peak: 0, lastLoud: 0, confirmed: false };
+    }
 
     // 共享构建器（recordBuilder）：16h 截断 / kind 归类 / "分期-评分-字段同源"
     // 都只在那一处实现。此前这里留了第三份内联构建：无 kind 的"夜睡"会在

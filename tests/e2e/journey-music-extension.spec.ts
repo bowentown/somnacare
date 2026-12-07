@@ -29,7 +29,7 @@ const MOCK_LX_SCRIPT = `
  * @version 1.2.0
  * @author SomnaTest
  */
-const { EVENT_NAMES, on, send } = globalThis.lx;
+const { EVENT_NAMES, on, send, request, utils } = globalThis.lx;
 on(EVENT_NAMES.request, async ({ action, info }) => {
   if (action === 'search') {
     return [
@@ -38,7 +38,17 @@ on(EVENT_NAMES.request, async ({ action, info }) => {
     ];
   }
   if (action === 'musicUrl') {
-    return 'https://mock.music.example/' + info.musicInfo.id + '.wav';
+    const sig = utils.crypto.md5(info.musicInfo.id);
+    const tag = utils.buffer.bufToString(utils.buffer.from('5pyI5YWJ===', 'base64'));
+    return new Promise((resolve, reject) => {
+      request('https://mock.music.example/resolve', {
+        method: 'POST',
+        form: { id: info.musicInfo.id, sig, tag },
+      }, (err, resp, body) => {
+        if (err) reject(err);
+        else resolve(body && body.url ? body.url : '');
+      });
+    });
   }
   if (action === 'lyric') {
     return {
@@ -61,7 +71,27 @@ test('自由音乐全链路：导入洛雪音源 → 搜索 → 收藏 → 播�
   page.on('pageerror', (err) => pageErrors.push(err.message));
 
   const wavBytes = makeSilentWavBuffer();
-  await page.route('https://mock.music.example/**', async (route) => {
+  const workerFormBodies: string[] = [];
+  await page.route('https://mock.music.example/resolve', async (route) => {
+    const req = route.request();
+    const body = req.postData() || '';
+    workerFormBodies.push(body);
+    const params = new URLSearchParams(body);
+    const id = params.get('id') || 'moon_1';
+    const sig = params.get('sig') || '';
+    const tag = params.get('tag') || '';
+    const ct = req.headers()['content-type'] || '';
+    if (!ct.includes('application/x-www-form-urlencoded') || sig.length !== 32 || tag !== '月光') {
+      await route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'bad worker form/md5' }) });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ url: `https://mock.music.example/${id}.wav` }),
+    });
+  });
+  await page.route('https://mock.music.example/*.wav', async (route) => {
     await route.fulfill({
       status: 200,
       contentType: 'audio/wav',
@@ -232,9 +262,12 @@ test('自由音乐全链路：导入洛雪音源 → 搜索 → 收藏 → 播�
   await dlDialog.getByRole('button', { name: '单行极简' }).click();
   await dlDialog.getByRole('button', { name: /关闭/ }).click();
 
-  // 8. 停止并关闭播放器 → Mini 胶囊完全隐藏
+  // 8. 停止并关闭播放器 → Mini 胶囊完全隐藏，且确认真实 Web Worker 路径执行了 md5 + base64 + form POST
   await page.getByRole('button', { name: '停止并关闭播放器' }).click();
   await expect(miniBar).toHaveCount(0);
+  expect(workerFormBodies.length).toBeGreaterThanOrEqual(1);
+  expect(workerFormBodies[0]).toContain('id=moon_1');
+  expect(workerFormBodies[0]).toContain('sig=');
 
   expect(pageErrors).toEqual([]);
 });

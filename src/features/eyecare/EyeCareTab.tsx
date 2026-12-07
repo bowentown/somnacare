@@ -162,7 +162,16 @@ const EyeCareTabInner: React.FC = () => {
     const latest = { ...(profileStore.getState().profile.eyeCare ?? DEFAULT_EYE_CARE), enabled: next };
     patch({ enabled: next });
     if (next) {
-      const applied = await applyEyeCare(latest);
+      if (!native) {
+        if (latest.scheduleEnabled && !isInEyeCareWindow(latest)) {
+          onToast('护眼滤镜将在定时窗口内自动生效');
+        } else {
+          onToast('护眼滤镜已开启（应用内生效）');
+        }
+        return;
+      }
+      // 显式 force=true，等待真实原生启停结果而非节流乐观返回值
+      const applied = await applyEyeCare(latest, true);
       setNativeStatus((prev) => (prev ? { ...prev, active: applied, nightRead: false } : prev));
       if (applied) {
         onToast('护眼滤镜已开启，全局生效');

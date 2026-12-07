@@ -127,6 +127,82 @@ describe('统一 Storage 注册表与 Backup v3 向下兼容迁移', () => {
     expect(upgraded.schema).toBe(3);
   });
 
+  it('恢复经 parseBackup 升级后的 schema 2 备份会重置 somnacare_score_schema，而原生 v3 备份保留且失败可回滚', () => {
+    storage.map.set('somnacare_score_schema', 'v2-personal');
+
+    const v2Raw = JSON.stringify({
+      app: 'somnacare',
+      schema: 2,
+      exportedAt: '2026-10-01T08:00:00.000Z',
+      records: [
+        {
+          id: 'v2-score-1',
+          date: '2026-09-30',
+          bedtime: '23:00',
+          wakeTime: '07:00',
+          durationMinutes: 480,
+          sleepScore: 85,
+          deepSleepMinutes: 100,
+          remSleepMinutes: 95,
+          lightSleepMinutes: 265,
+          awakeMinutes: 20,
+          latencyMinutes: 12,
+        },
+      ],
+      profile: null,
+      travel: null,
+      moments: [],
+      chat: [],
+    });
+
+    const parsedV2 = parseBackup(v2Raw);
+    expect(parsedV2.kind).toBe('full');
+    if (parsedV2.kind !== 'full') throw new Error('expected full');
+    expect(parsedV2.data.schema).toBe(3);
+    expect(parsedV2.data.migratedFromSchema).toBe(2);
+
+    restoreFullBackup(parsedV2.data);
+    // 关键回归：schema 2 备份经 parseBackup 升级后恢复时必须清除 somnacare_score_schema 以触发重算
+    expect(storage.map.has('somnacare_score_schema')).toBe(false);
+
+    // 原生 schema 3 备份（即使文件被恶意注入 migratedFromSchema）必须保留 somnacare_score_schema
+    storage.map.set('somnacare_score_schema', 'v2-personal');
+    const v3Raw = JSON.stringify({
+      app: 'somnacare',
+      schema: 3,
+      migratedFromSchema: 2,
+      exportedAt: '2026-12-01T08:00:00.000Z',
+      records: [],
+      profile: null,
+      travel: null,
+      moments: [],
+      chat: [],
+    });
+    const parsedV3 = parseBackup(v3Raw);
+    expect(parsedV3.kind).toBe('full');
+    if (parsedV3.kind !== 'full') throw new Error('expected full');
+    expect(parsedV3.data.migratedFromSchema).toBeUndefined();
+    restoreFullBackup(parsedV3.data);
+    expect(storage.map.get('somnacare_score_schema')).toBe('v2-personal');
+
+    // 恢复中途抛错时，somnacare_score_schema 也必须原子回滚
+    registerBackupSlice({
+      id: 'testCustomSlice',
+      storageKeys: ['somnacare_test_winddown'],
+      exportSlice: () => undefined,
+      importSlice: () => {
+        throw new Error('rollback-score-schema-check');
+      },
+    });
+    expect(() =>
+      restoreFullBackup({
+        ...parsedV2.data,
+        slices: { testCustomSlice: { trigger: true } },
+      }),
+    ).toThrow('rollback-score-schema-check');
+    expect(storage.map.get('somnacare_score_schema')).toBe('v2-personal');
+  });
+
   it('内置 careNotifications 切片与新注册扩展切片支持 v3 导出、恢复与失败原子回滚', () => {
     storage.map.set('somnacare_notify_morning', '0');
     storage.map.set('somnacare_notify_recall', '1');

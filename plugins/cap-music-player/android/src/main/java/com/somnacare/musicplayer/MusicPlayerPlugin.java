@@ -42,6 +42,7 @@ public class MusicPlayerPlugin extends Plugin {
     @Override
     public void load() {
         cacheStore = new MusicCacheStore(getContext());
+        MusicPlaybackService.setHostAppVisible(true);
         MusicPlaybackService.setCallback(new MusicPlaybackService.Callback() {
             @Override
             public void onStateChanged(String status, String trackId, int posMs, int durMs, long timerEndAt, String error) {
@@ -98,6 +99,7 @@ public class MusicPlayerPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        MusicPlaybackService.setHostAppVisible(false);
         MusicPlaybackService.setCallback(null);
         httpPool.shutdownNow();
         cachePool.shutdownNow();
@@ -105,6 +107,7 @@ public class MusicPlayerPlugin extends Plugin {
     }
 
     private void notifyAppVisibility(boolean visible) {
+        MusicPlaybackService.setHostAppVisible(visible);
         if (MusicPlaybackService.getInstance() == null) return;
         try {
             Intent intent = new Intent(getContext(), MusicPlaybackService.class);
@@ -126,12 +129,18 @@ public class MusicPlayerPlugin extends Plugin {
         return map;
     }
 
-    private void sendServiceIntent(Intent intent, boolean foreground) {
-        Context ctx = getContext();
-        if (foreground && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            ctx.startForegroundService(intent);
-        } else {
-            ctx.startService(intent);
+    private boolean sendServiceIntent(Intent intent, boolean foreground) {
+        try {
+            Context ctx = getContext();
+            if (foreground && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ctx.startForegroundService(intent);
+            } else {
+                ctx.startService(intent);
+            }
+            return true;
+        } catch (Exception ignored) {
+            /* 后台限制下避免未捕获 IllegalStateException 崩坏插件调用 */
+            return false;
         }
     }
 
@@ -193,65 +202,81 @@ public class MusicPlayerPlugin extends Plugin {
             intent.putExtra("cachedPath", cached.getAbsolutePath());
         }
         intent.putExtra("headers", headers);
-        sendServiceIntent(intent, true);
+        boolean markedStarting = MusicPlaybackService.tryMarkServiceStarting();
+        boolean started = sendServiceIntent(intent, true);
+        if (!started && markedStarting) {
+            MusicPlaybackService.clearServiceStarting();
+        }
 
         JSObject ret = new JSObject();
-        ret.put("ok", true);
+        ret.put("ok", started);
         ret.put("fromCache", cached != null);
         call.resolve(ret);
     }
 
     @PluginMethod
     public void pause(PluginCall call) {
-        Intent intent = new Intent(getContext(), MusicPlaybackService.class);
-        intent.setAction(MusicPlaybackService.ACTION_PAUSE);
-        sendServiceIntent(intent, false);
+        if (MusicPlaybackService.isServiceActiveOrStarting()) {
+            Intent intent = new Intent(getContext(), MusicPlaybackService.class);
+            intent.setAction(MusicPlaybackService.ACTION_PAUSE);
+            sendServiceIntent(intent, false);
+        }
         call.resolve(new JSObject().put("ok", true));
     }
 
     @PluginMethod
     public void resume(PluginCall call) {
-        Intent intent = new Intent(getContext(), MusicPlaybackService.class);
-        intent.setAction(MusicPlaybackService.ACTION_RESUME);
-        sendServiceIntent(intent, false);
+        if (MusicPlaybackService.isServiceActiveOrStarting()) {
+            Intent intent = new Intent(getContext(), MusicPlaybackService.class);
+            intent.setAction(MusicPlaybackService.ACTION_RESUME);
+            sendServiceIntent(intent, false);
+        }
         call.resolve(new JSObject().put("ok", true));
     }
 
     @PluginMethod
     public void stop(PluginCall call) {
-        Intent intent = new Intent(getContext(), MusicPlaybackService.class);
-        intent.setAction(MusicPlaybackService.ACTION_STOP);
-        sendServiceIntent(intent, false);
+        if (MusicPlaybackService.isServiceActiveOrStarting()) {
+            Intent intent = new Intent(getContext(), MusicPlaybackService.class);
+            intent.setAction(MusicPlaybackService.ACTION_STOP);
+            sendServiceIntent(intent, false);
+        }
         call.resolve(new JSObject().put("ok", true));
     }
 
     @PluginMethod
     public void seek(PluginCall call) {
-        int positionMs = call.getInt("positionMs", 0);
-        Intent intent = new Intent(getContext(), MusicPlaybackService.class);
-        intent.setAction(MusicPlaybackService.ACTION_SEEK);
-        intent.putExtra("positionMs", positionMs);
-        sendServiceIntent(intent, false);
+        if (MusicPlaybackService.isServiceActiveOrStarting()) {
+            int positionMs = call.getInt("positionMs", 0);
+            Intent intent = new Intent(getContext(), MusicPlaybackService.class);
+            intent.setAction(MusicPlaybackService.ACTION_SEEK);
+            intent.putExtra("positionMs", positionMs);
+            sendServiceIntent(intent, false);
+        }
         call.resolve(new JSObject().put("ok", true));
     }
 
     @PluginMethod
     public void setVolume(PluginCall call) {
-        Float vol = call.getFloat("volume", 0.85f);
-        Intent intent = new Intent(getContext(), MusicPlaybackService.class);
-        intent.setAction(MusicPlaybackService.ACTION_SET_VOLUME);
-        intent.putExtra("volume", vol != null ? vol : 0.85f);
-        sendServiceIntent(intent, false);
+        if (MusicPlaybackService.isServiceActiveOrStarting()) {
+            Float vol = call.getFloat("volume", 0.85f);
+            Intent intent = new Intent(getContext(), MusicPlaybackService.class);
+            intent.setAction(MusicPlaybackService.ACTION_SET_VOLUME);
+            intent.putExtra("volume", vol != null ? vol : 0.85f);
+            sendServiceIntent(intent, false);
+        }
         call.resolve(new JSObject().put("ok", true));
     }
 
     @PluginMethod
     public void setSleepTimer(PluginCall call) {
-        int durationSec = call.getInt("durationSec", 0);
-        Intent intent = new Intent(getContext(), MusicPlaybackService.class);
-        intent.setAction(MusicPlaybackService.ACTION_SET_TIMER);
-        intent.putExtra("durationSec", Math.max(0, durationSec));
-        sendServiceIntent(intent, false);
+        if (MusicPlaybackService.isServiceActiveOrStarting()) {
+            int durationSec = call.getInt("durationSec", 0);
+            Intent intent = new Intent(getContext(), MusicPlaybackService.class);
+            intent.setAction(MusicPlaybackService.ACTION_SET_TIMER);
+            intent.putExtra("durationSec", Math.max(0, durationSec));
+            sendServiceIntent(intent, false);
+        }
         call.resolve(new JSObject().put("ok", true));
     }
 
@@ -260,7 +285,7 @@ public class MusicPlayerPlugin extends Plugin {
         String trackId = call.getString("trackId", "");
         String lyricsJson = call.getString("lyricsJson", "[]");
         Long offsetMs = call.getLong("offsetMs", 0L);
-        if (MusicPlaybackService.getInstance() != null) {
+        if (MusicPlaybackService.isServiceActiveOrStarting()) {
             Intent intent = new Intent(getContext(), MusicPlaybackService.class);
             intent.setAction(MusicPlaybackService.ACTION_SET_LYRICS);
             intent.putExtra("trackId", trackId);
@@ -274,7 +299,7 @@ public class MusicPlayerPlugin extends Plugin {
     @PluginMethod
     public void setLyricOffset(PluginCall call) {
         Long offsetMs = call.getLong("offsetMs", 0L);
-        if (MusicPlaybackService.getInstance() != null) {
+        if (MusicPlaybackService.isServiceActiveOrStarting()) {
             Intent intent = new Intent(getContext(), MusicPlaybackService.class);
             intent.setAction(MusicPlaybackService.ACTION_SET_LYRIC_OFFSET);
             intent.putExtra("offsetMs", offsetMs != null ? offsetMs.longValue() : 0L);
@@ -390,7 +415,9 @@ public class MusicPlayerPlugin extends Plugin {
 
         cachePool.execute(() -> {
             try {
-                MusicCacheStore.CachedItem item = cacheStore.downloadToCache(trackId, url, headers, ext);
+                MusicPlaybackService svc = MusicPlaybackService.getInstance();
+                String playingId = svc != null ? svc.getCurrentTrackId() : null;
+                MusicCacheStore.CachedItem item = cacheStore.downloadToCache(trackId, url, headers, ext, playingId);
                 JSObject ret = new JSObject();
                 ret.put("trackId", item.trackId);
                 ret.put("sizeBytes", item.sizeBytes);
@@ -568,12 +595,10 @@ public class MusicPlayerPlugin extends Plugin {
             ed.apply();
 
             if (MusicPlaybackService.getInstance() != null) {
+                // 队列 JSON 已同步写入同进程 SharedPreferences，仅发送轻量信号 Intent 彻底规避 Binder TransactionTooLargeException
                 Intent intent = new Intent(getContext(), MusicPlaybackService.class);
                 intent.setAction(MusicPlaybackService.ACTION_SYNC_QUEUE);
-                intent.putExtra("queueJson", queueJson);
-                if (loopMode != null) intent.putExtra("loopMode", loopMode);
-                if (quality != null) intent.putExtra("quality", quality);
-                if (autoCache != null) intent.putExtra("autoCache", autoCache.booleanValue());
+                intent.putExtra("fromPrefs", true);
                 sendServiceIntent(intent, false);
             }
 
@@ -602,10 +627,10 @@ public class MusicPlayerPlugin extends Plugin {
                     .apply();
 
             if (MusicPlaybackService.getInstance() != null) {
+                // 洛雪脚本常达数百 KB，经同进程 SharedPreferences 交接避免 Binder Intent 越界抛 TransactionTooLargeException
                 Intent intent = new Intent(getContext(), MusicPlaybackService.class);
                 intent.setAction(MusicPlaybackService.ACTION_SYNC_LX_SCRIPT);
-                intent.putExtra("sourceId", safeSourceId);
-                intent.putExtra("scriptCode", safeCode);
+                intent.putExtra("fromPrefs", true);
                 sendServiceIntent(intent, false);
             }
             call.resolve(new JSObject().put("ok", true));
@@ -621,7 +646,7 @@ public class MusicPlayerPlugin extends Plugin {
         String url = call.getString("url", "");
         String ext = call.getString("ext", "mp3");
         HashMap<String, String> headers = extractHeaders(call.getObject("headers"));
-        if (MusicPlaybackService.getInstance() != null
+        if (MusicPlaybackService.isServiceActiveOrStarting()
                 && trackId != null && !trackId.isEmpty()
                 && url != null && !url.isEmpty()) {
             Intent intent = new Intent(getContext(), MusicPlaybackService.class);

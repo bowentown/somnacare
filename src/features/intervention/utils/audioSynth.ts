@@ -259,6 +259,9 @@ class SleepAudioSynthesizer {
     if (this.layers.size === 0 && this.currentType !== 'alarm') {
       this.isPlaying = false;
       this.currentType = null;
+      if (immediate && this.ctx && this.ctx.state === 'running' && typeof this.ctx.suspend === 'function') {
+        this.ctx.suspend().catch(() => { /* ignore */ });
+      }
     }
   }
 

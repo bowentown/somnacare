@@ -1,7 +1,10 @@
 import { getOrBootLxSandbox } from './lxSandboxRunner';
+import { decodeHtmlEntities } from './musicFormatters';
 import { musicHttpRequest, normalizeMusicHttpsUrl } from './nativeMusicBridge';
 import { buildSubsonicAuthParams, fillUrlTemplate } from './platformSearch';
 import type { FetchedLyricBundle, MusicSourceConfig, MusicTrack } from './types';
+
+export { decodeHtmlEntities };
 
 export interface FetchLyricOptions {
   /** 是否正从本地离线缓存播放：私有源缓存播放不触发外部网络请求 */
@@ -24,18 +27,6 @@ export function decodeBase64Utf8(b64: string): string {
   } catch {
     return '';
   }
-}
-
-/** 解码 QQ 音乐等接口返回的常见 HTML 字符实体 */
-export function decodeHtmlEntities(input: string): string {
-  return input
-    .replace(/&#(\d+);/g, (_, num: string) => String.fromCharCode(Number(num)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
-    .replace(/&apos;/g, "'")
-    .replace(/&quot;/g, '"')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&');
 }
 
 /** 将酷我 lrclist（[{ time: "12.34", lineLyric: "..." }]）转换为标准 LRC 文本 */

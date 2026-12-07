@@ -72,13 +72,15 @@ export const ShareCardModal: React.FC<Props> = ({ open, onClose, records, theme 
         records, accentHex: theme.accentHex, pageBgHex, showRegularity, showDuration,
       });
       const fs = nativePlugin('Filesystem');
-      if (fs) {
+      const share = nativePlugin('Share');
+      if (fs && share) {
         const b64 = out.dataUrl.split(',')[1];
         const name = `somnacare-week-card-${Date.now()}.jpg`;
         const res = await fs.writeFile({
           path: name, data: b64, directory: 'DOCUMENTS', recursive: true,
         });
-        await nativePlugin('Share')?.share({ title: '我的每周睡眠卡', url: res.uri, dialogTitle: '分享睡眠卡' });
+        if (!res?.uri) throw new Error('文件写入失败');
+        await share.share({ title: '我的每周睡眠卡', url: res.uri, dialogTitle: '分享睡眠卡' });
       } else {
         const url = URL.createObjectURL(out.blob);
         const a = document.createElement('a');

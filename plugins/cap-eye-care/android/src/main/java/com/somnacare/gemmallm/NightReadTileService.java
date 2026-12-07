@@ -51,6 +51,7 @@ public class NightReadTileService extends TileService {
             return;
         }
 
+        boolean nextNightOn = !nightOn;
         try {
             if (nightOn) {
                 sp.edit().putBoolean(KEY_NIGHT_READ, false).apply();
@@ -86,14 +87,6 @@ public class NightReadTileService extends TileService {
                     curWarm = 0.24f;
                     curDim = 0.06f;
                 }
-                sp.edit()
-                        .putBoolean(KEY_NIGHT_READ, true)
-                        .putBoolean(KEY_PREV_ON, wasOn)
-                        .putString(KEY_PREV_COLOR, curColor)
-                        .putFloat(KEY_PREV_WARM, curWarm)
-                        .putFloat(KEY_PREV_DIM, curDim)
-                        .apply();
-
                 Intent svc = new Intent(c, EyeCareService.class)
                         .setAction(EyeCareService.ACTION_APPLY)
                         .putExtra(EyeCareService.EXTRA_WARM_COLOR, NIGHT_COLOR)
@@ -101,15 +94,23 @@ public class NightReadTileService extends TileService {
                         .putExtra(EyeCareService.EXTRA_DIM_ALPHA, NIGHT_DIM_ALPHA)
                         .putExtra(EyeCareService.EXTRA_SKIP_PERSIST_PARAMS, true);
                 startEyeService(c, svc);
+                sp.edit()
+                        .putBoolean(KEY_NIGHT_READ, true)
+                        .putBoolean(KEY_PREV_ON, wasOn)
+                        .putString(KEY_PREV_COLOR, curColor)
+                        .putFloat(KEY_PREV_WARM, curWarm)
+                        .putFloat(KEY_PREV_DIM, curDim)
+                        .apply();
             }
         } catch (Exception ignored) {
+            nextNightOn = nightOn;
         }
 
         EyeCareTileService.requestRefresh(c);
         Tile t = getQsTile();
         if (t != null) {
-            t.setState(nightOn ? Tile.STATE_INACTIVE : Tile.STATE_ACTIVE);
-            if (Build.VERSION.SDK_INT >= 29) t.setSubtitle(nightOn ? "一键夜读" : "深橙减光中");
+            t.setState(nextNightOn ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
+            if (Build.VERSION.SDK_INT >= 29) t.setSubtitle(nextNightOn ? "深橙减光中" : "一键夜读");
             t.updateTile();
         }
     }

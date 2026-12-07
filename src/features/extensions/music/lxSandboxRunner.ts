@@ -1,5 +1,52 @@
 import { musicHttpRequest } from './nativeMusicBridge';
+import { md5Hex } from './platformSearch';
 import type { LxDeclaredSource, MusicQuality } from './types';
+
+function encodeLxFormBody(obj: unknown): string {
+  if (typeof obj === 'string') return obj;
+  if (!obj || typeof obj !== 'object') return '';
+  const parts: string[] = [];
+  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    if (v != null) {
+      parts.push(`${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);
+    }
+  }
+  return parts.join('&');
+}
+
+function normalizeLxRequestOptions(opts: any): {
+  method: 'GET' | 'POST' | 'PUT' | 'HEAD';
+  headers: Record<string, string>;
+  body: string | undefined;
+  timeoutMs: number;
+} {
+  const headers: Record<string, string> = {};
+  if (opts?.headers && typeof opts.headers === 'object') {
+    for (const [k, v] of Object.entries(opts.headers as Record<string, unknown>)) {
+      if (v != null) headers[k] = String(v);
+    }
+  }
+  let body: string | undefined;
+  if (opts?.body != null) {
+    body = typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body);
+  } else if (opts?.data != null) {
+    body = typeof opts.data === 'string' ? opts.data : JSON.stringify(opts.data);
+  } else if (opts?.form != null) {
+    body = encodeLxFormBody(opts.form);
+    if (!headers['Content-Type'] && !headers['content-type']) {
+      headers['Content-Type'] = 'application/x-www-form-urlencoded';
+    }
+  }
+  const rawMethod = String(opts?.method || 'GET').toUpperCase();
+  const method: 'GET' | 'POST' | 'PUT' | 'HEAD' =
+    rawMethod === 'POST' || rawMethod === 'PUT' || rawMethod === 'HEAD' ? rawMethod : 'GET';
+  return {
+    method,
+    headers,
+    body,
+    timeoutMs: Number(opts?.timeout) || 12000,
+  };
+}
 
 export interface LxScriptMeta {
   name: string;
@@ -88,27 +135,86 @@ const WORKER_BOOTSTRAP = `
     return btoa(bin);
   }
   function fromBase64(b64) {
-    var bin = atob(String(b64));
+    var clean = String(b64 || '').replace(/-/g, '+').replace(/_/g, '/').replace(/\\s+/g, '').replace(/=+$/, '');
+    var pad = clean.length % 4;
+    if (pad) clean += '='.repeat(4 - pad);
+    var bin = atob(clean);
     var arr = new Uint8Array(bin.length);
     for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
     return arr;
   }
   function bufFrom(input, enc) {
     if (input instanceof Uint8Array) return input;
+    if (typeof ArrayBuffer !== 'undefined') {
+      if (input instanceof ArrayBuffer) return new Uint8Array(input);
+      if (ArrayBuffer.isView && ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+    }
+    if (Array.isArray(input)) return new Uint8Array(input);
     if (enc === 'base64') return fromBase64(input);
     if (enc === 'hex') {
-      var h = String(input);
-      var out = new Uint8Array(h.length / 2);
+      var h = String(input || '');
+      var out = new Uint8Array(Math.floor(h.length / 2));
       for (var i = 0; i < out.length; i++) out[i] = parseInt(h.substr(i * 2, 2), 16) || 0;
       return out;
     }
-    return toUtf8Bytes(input);
+    return toUtf8Bytes(input == null ? '' : input);
   }
   function bufToString(buf, enc) {
-    var bytes = buf instanceof Uint8Array ? buf : toUtf8Bytes(buf);
+    var bytes = buf instanceof Uint8Array ? buf : bufFrom(buf);
     if (enc === 'base64') return toBase64(bytes);
     if (enc === 'hex') return toHex(bytes);
     return fromUtf8Bytes(bytes);
+  }
+  function encodeForm(obj) {
+    if (typeof obj === 'string') return obj;
+    if (!obj || typeof obj !== 'object') return '';
+    var parts = [];
+    for (var k in obj) {
+      if (Object.prototype.hasOwnProperty.call(obj, k) && obj[k] != null) {
+        parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(String(obj[k])));
+      }
+    }
+    return parts.join('&');
+  }
+  function md5Hex(input) {
+    var bytes = toUtf8Bytes(input == null ? '' : input);
+    var len = bytes.length;
+    var wc = (((len + 8) >>> 6) + 1) * 16;
+    var words = new Uint32Array(wc);
+    for (var i = 0; i < len; i++) words[i >>> 2] |= bytes[i] << ((i & 3) * 8);
+    words[len >>> 2] |= 0x80 << ((len & 3) * 8);
+    words[wc - 2] = (len * 8) >>> 0;
+    words[wc - 1] = Math.floor((len * 8) / 0x100000000);
+    var a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+    var s = [7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21];
+    var K = new Uint32Array(64);
+    for (var ki = 0; ki < 64; ki++) K[ki] = Math.floor(Math.abs(Math.sin(ki + 1)) * 0x100000000) >>> 0;
+    for (var off = 0; off < wc; off += 16) {
+      var A = a0, B = b0, C = c0, D = d0;
+      for (var r = 0; r < 64; r++) {
+        var F, g;
+        if (r < 16) { F = (B & C) | (~B & D); g = r; }
+        else if (r < 32) { F = (D & B) | (~D & C); g = (5 * r + 1) % 16; }
+        else if (r < 48) { F = B ^ C ^ D; g = (3 * r + 5) % 16; }
+        else { F = C ^ (B | ~D); g = (7 * r) % 16; }
+        var tmp = D;
+        D = C; C = B;
+        var sum = (A + F + K[r] + words[off + g]) >>> 0;
+        B = (B + ((sum << s[r]) | (sum >>> (32 - s[r])))) >>> 0;
+        A = tmp;
+      }
+      a0 = (a0 + A) >>> 0; b0 = (b0 + B) >>> 0; c0 = (c0 + C) >>> 0; d0 = (d0 + D) >>> 0;
+    }
+    var out = '';
+    var st = [a0, b0, c0, d0];
+    for (var si = 0; si < 4; si++) {
+      var v = st[si];
+      for (var bi = 0; bi < 4; bi++) {
+        var b = (v >>> (bi * 8)) & 0xff;
+        out += (b < 16 ? '0' : '') + b.toString(16);
+      }
+    }
+    return out;
   }
 
   globalThis.lx = {
@@ -128,11 +234,30 @@ const WORKER_BOOTSTRAP = `
       var cb = typeof options === 'function' ? options : callback;
       var id = ++httpSeq;
       pendingHttp[id] = cb;
+      var hdrs = {};
+      if (opts.headers && typeof opts.headers === 'object') {
+        for (var hk in opts.headers) {
+          if (Object.prototype.hasOwnProperty.call(opts.headers, hk) && opts.headers[hk] != null) {
+            hdrs[hk] = String(opts.headers[hk]);
+          }
+        }
+      }
+      var reqBody;
+      if (opts.body != null) {
+        reqBody = typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body);
+      } else if (opts.data != null) {
+        reqBody = typeof opts.data === 'string' ? opts.data : JSON.stringify(opts.data);
+      } else if (opts.form != null) {
+        reqBody = encodeForm(opts.form);
+        if (!hdrs['Content-Type'] && !hdrs['content-type']) {
+          hdrs['Content-Type'] = 'application/x-www-form-urlencoded';
+        }
+      }
       var payload = {
         url: String(url || ''),
         method: (opts.method || 'GET').toUpperCase(),
-        headers: opts.headers || {},
-        body: opts.body != null ? (typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body)) : undefined,
+        headers: hdrs,
+        body: reqBody,
         timeoutMs: opts.timeout || 12000,
       };
       self.postMessage({ kind: 'http_req', id: id, payload: payload });
@@ -146,6 +271,7 @@ const WORKER_BOOTSTRAP = `
         bufToString: bufToString,
       },
       crypto: {
+        md5: md5Hex,
         randomBytes: function (size) {
           var arr = new Uint8Array(size);
           if (globalThis.crypto && globalThis.crypto.getRandomValues) {
@@ -391,12 +517,13 @@ async function bootFallbackSandbox(code: string, meta: LxScriptMeta): Promise<Lx
     ) => {
       const opts = typeof options === 'function' ? {} : (options || {});
       const cb = typeof options === 'function' ? options : callback;
+      const norm = normalizeLxRequestOptions(opts);
       void musicHttpRequest({
         url,
-        method: opts.method || 'GET',
-        headers: opts.headers,
-        body: typeof opts.body === 'string' ? opts.body : opts.body ? JSON.stringify(opts.body) : undefined,
-        timeoutMs: opts.timeout || 12000,
+        method: norm.method,
+        headers: norm.headers,
+        body: norm.body,
+        timeoutMs: norm.timeoutMs,
       })
         .then((res) => {
           let parsed: unknown = res.body;
@@ -412,11 +539,58 @@ async function bootFallbackSandbox(code: string, meta: LxScriptMeta): Promise<Lx
     },
     utils: {
       buffer: {
-        from: (s: string) => new TextEncoder().encode(s),
-        bufToString: (b: Uint8Array) => new TextDecoder().decode(b),
+        from: (input: unknown, enc?: string) => {
+          if (input instanceof Uint8Array) return input;
+          if (input instanceof ArrayBuffer) return new Uint8Array(input);
+          if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+          if (Array.isArray(input)) return new Uint8Array(input as number[]);
+          if (enc === 'base64') {
+            const clean = String(input ?? '').replace(/-/g, '+').replace(/_/g, '/').replace(/\s+/g, '').replace(/=+$/, '');
+            const padded = clean.length % 4 ? clean + '='.repeat(4 - (clean.length % 4)) : clean;
+            const bin = atob(padded);
+            const arr = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i += 1) arr[i] = bin.charCodeAt(i);
+            return arr;
+          }
+          if (enc === 'hex') {
+            const h = String(input ?? '');
+            const out = new Uint8Array(Math.floor(h.length / 2));
+            for (let i = 0; i < out.length; i += 1) out[i] = parseInt(h.slice(i * 2, i * 2 + 2), 16) || 0;
+            return out;
+          }
+          return new TextEncoder().encode(String(input ?? ''));
+        },
+        bufToString: (buf: unknown, enc?: string) => {
+          const bytes =
+            buf instanceof Uint8Array
+              ? buf
+              : buf instanceof ArrayBuffer
+                ? new Uint8Array(buf)
+                : ArrayBuffer.isView(buf)
+                  ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
+                  : Array.isArray(buf)
+                    ? new Uint8Array(buf as number[])
+                    : new TextEncoder().encode(String(buf ?? ''));
+          if (enc === 'base64') {
+            let bin = '';
+            for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+            return btoa(bin);
+          }
+          if (enc === 'hex') {
+            return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+          }
+          return new TextDecoder().decode(bytes);
+        },
       },
       crypto: {
-        randomBytes: (size: number) => new Uint8Array(size),
+        md5: (str: unknown) => md5Hex(String(str ?? '')),
+        randomBytes: (size: number) => {
+          const arr = new Uint8Array(size);
+          if (globalThis.crypto && globalThis.crypto.getRandomValues) {
+            globalThis.crypto.getRandomValues(arr);
+          }
+          return arr;
+        },
       },
     },
   };

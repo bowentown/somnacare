@@ -18,7 +18,7 @@ import { hapticConfirm, hapticSwitch, tapTick } from '../../shared/utils/haptics
 import { playConfirmChord, playGentleTap } from '../../shared/utils/monumentAudio';
 import { useSleepStore } from '../sleep/store/sleepStore';
 import { openActiveSleepModal, popSubpage, pushSubpage } from '../../shared/store/uiStore';
-import { useMusicStore } from '../extensions/music/musicStore';
+import { musicStore, useMusicStore } from '../extensions/music/musicStore';
 import { BreathingExercise } from './BreathingExercise';
 import { SoundscapePlayer } from './SoundscapePlayer';
 import { CBTI_LESSONS } from './data/cbtiCatalog';
@@ -48,7 +48,6 @@ export const WindDownSubpage: React.FC = () => {
   const musicFavCount = useMusicStore((s) => s.favorites.length);
   const musicTrack = useMusicStore((s) => s.currentTrack);
   const musicStatus = useMusicStore((s) => s.status);
-  const musicTimerEndAt = useMusicStore((s) => s.sleepTimerEndAt);
   const musicPlaying = musicStatus === 'playing' || musicStatus === 'loading';
 
   const handleToggleBedtimeMusic = async () => {
@@ -61,10 +60,11 @@ export const WindDownSubpage: React.FC = () => {
     if (musicPlaying) {
       await ctrl.togglePlayPause();
     } else {
-      if (!musicTimerEndAt) {
+      const started = await ctrl.playFavoritePlaylist();
+      const curTimer = musicStore.getState().sleepTimerEndAt;
+      if (started && (!curTimer || curTimer <= Date.now())) {
         await ctrl.setMusicSleepTimer(30);
       }
-      await ctrl.playFavoritePlaylist();
     }
   };
 

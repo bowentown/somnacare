@@ -126,7 +126,7 @@ const SettingsTabInner: React.FC = () => {
         ? `DeepSeek (${userProfile.aiConfig.deepseekModel || 'deepseek-flash'})`
         : '本地规则引擎'
       : userProfile.aiConfig?.provider === 'custom_openai'
-        ? userProfile.aiConfig.customApiKey
+        ? userProfile.aiConfig.customApiKey && userProfile.aiConfig.customBaseUrl
           ? '自建 API'
           : '本地规则引擎'
         : '本地规则引擎';

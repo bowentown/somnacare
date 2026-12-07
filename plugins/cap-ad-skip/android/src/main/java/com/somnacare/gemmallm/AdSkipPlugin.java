@@ -189,7 +189,7 @@ public class AdSkipPlugin extends Plugin {
 
     @PluginMethod
     public void adSkipInstalledApps(PluginCall call) {
-        final Context ctx = getContext();
+        final Context ctx = getContext().getApplicationContext();
         new Thread(() -> {
             JSArray apps = new JSArray();
             try {
@@ -354,7 +354,7 @@ public class AdSkipPlugin extends Plugin {
 
     @PluginMethod
     public void shizukuRepairAccessibility(PluginCall call) {
-        final Context ctx = getContext();
+        final Context ctx = getContext().getApplicationContext();
         new Thread(() -> call.resolve(ShizukuGuard.repairAccessibility(ctx)), "shizuku-repair").start();
     }
 

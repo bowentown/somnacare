@@ -1,5 +1,61 @@
+import { decodeHtmlEntities } from './musicFormatters';
 import { musicHttpRequest } from './nativeMusicBridge';
 import type { LxPlatformCode, MusicQuality, MusicSourceConfig, MusicTrack } from './types';
+
+/**
+ * 引号感知的酷我单引号类 JSON 规整器：
+ * 仅将结构层单引号转换为双引号并转义内嵌双引号，避免盲目全局替换破坏合法双引号或歌名引号。
+ */
+export function normalizeKuwoJson(raw: string): string {
+  if (!raw) return '{}';
+  let out = '';
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const c = raw[i];
+    if (inSingle) {
+      if (c === '\\' && i + 1 < raw.length) {
+        const next = raw[++i];
+        if (next === "'") out += "'";
+        else if (next === '"') out += '\\"';
+        else out += `\\${next}`;
+      } else if (c === '"') {
+        out += '\\"';
+      } else if (c === "'") {
+        inSingle = false;
+        out += '"';
+      } else {
+        out += c;
+      }
+    } else if (inDouble) {
+      if (c === '\\' && i + 1 < raw.length) {
+        out += `\\${raw[++i]}`;
+      } else if (c === '"') {
+        inDouble = false;
+        out += '"';
+      } else {
+        out += c;
+      }
+    } else if (c === "'") {
+      inSingle = true;
+      out += '"';
+    } else if (c === '"') {
+      inDouble = true;
+      out += '"';
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+
+export function parseKuwoJson(raw: string): any {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return JSON.parse(normalizeKuwoJson(raw));
+  }
+}
 
 /** 纯 TypeScript RFC1321 MD5（专用于 OpenSubsonic / Navidrome 与咪咕检索签名，零外部依赖） */
 export function md5Hex(input: string): string {
@@ -316,13 +372,13 @@ export async function searchPublicMetadataForPlatform(
   if (platform === 'kw') {
     const url = `https://search.kuwo.cn/r.s?all=${encodeURIComponent(query)}&ft=music&rformat=json&encoding=utf8&rn=20&pn=0&vipver=1`;
     const res = await musicHttpRequest({ url });
-    const normalizedBody = res.body.replace(/'/g, '"');
-    const json = JSON.parse(normalizedBody);
+    const json = parseKuwoJson(res.body);
     const list: any[] = json?.abslist || [];
     return list.map((s) => {
       const rawId = String(s.MUSICRID || '').replace(/^MUSIC_/i, '');
-      const title = String(s.SONGNAME || s.NAME || '').trim();
-      const artist = String(s.ARTIST || '未知艺人').trim();
+      const title = decodeHtmlEntities(String(s.SONGNAME || s.NAME || '')).trim();
+      const artist = decodeHtmlEntities(String(s.ARTIST || '未知艺人')).trim();
+      const album = s.ALBUM ? decodeHtmlEntities(String(s.ALBUM)).trim() : '';
       const rawPic = String(s.hts_MVPIC || s.web_albumpic_short || '').trim();
       const coverUrl = rawPic
         ? rawPic.startsWith('http')
@@ -336,7 +392,7 @@ export async function searchPublicMetadataForPlatform(
         platform: 'kw' as const,
         title,
         artist,
-        album: s.ALBUM ? String(s.ALBUM) : undefined,
+        album: album || undefined,
         durationSec: s.DURATION ? Number(s.DURATION) : undefined,
         coverUrl,
         extra: {
@@ -344,7 +400,7 @@ export async function searchPublicMetadataForPlatform(
           id: rawId,
           name: title,
           singer: artist,
-          albumName: s.ALBUM ? String(s.ALBUM) : '',
+          albumName: album,
         },
       };
     }).filter((t) => t.rawId && t.title);

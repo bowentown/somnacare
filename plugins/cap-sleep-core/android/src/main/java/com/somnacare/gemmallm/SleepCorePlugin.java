@@ -459,9 +459,9 @@ public class SleepCorePlugin extends Plugin {
                         new Intent(getContext(), BedtimeAlarmReceiver.class),
                         android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
                 am.cancel(pi);
-                getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                        .edit().putBoolean("bedtime_reminder_on", false).apply();
             }
+            getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .edit().putBoolean("bedtime_reminder_on", false).apply();
             JSObject ret = new JSObject();
             ret.put("ok", true);
             call.resolve(ret);
@@ -733,7 +733,8 @@ public class SleepCorePlugin extends Plugin {
                     } else {
                         kept.put(a);
                         for (int d = 0; d < days.length(); d++) {
-                            int isoDay = days.optInt(d, 1);
+                            int isoDay = days.optInt(d, -1);
+                            if (isoDay < 1 || isoDay > 7) continue;
                             int isoToday = ((now.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7) + 1;
                             int delta = (isoDay - isoToday + 7) % 7;
                             java.util.Calendar cal = (java.util.Calendar) now.clone();

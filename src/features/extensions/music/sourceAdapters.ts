@@ -53,6 +53,14 @@ function splitArtistTokens(artist: string): string[] {
     .filter((s) => s.length >= 1);
 }
 
+function isSameOriginUrl(urlA: string, urlB: string): boolean {
+  try {
+    return new URL(urlA).origin === new URL(urlB).origin;
+  } catch {
+    return false;
+  }
+}
+
 /** 严格评估跨平台候选曲目匹配度，拒收无关翻唱误配 */
 export function pickBestCrossPlatformMatch(
   target: MusicTrack,
@@ -235,9 +243,12 @@ export async function resolveTrackStream(
     if (track.directUrl) {
       const safe = normalizeMusicHttpsUrl(track.directUrl);
       if (safe) {
+        const refTpl = source.playUrlTemplate || source.searchUrlTemplate;
+        const refUrl = refTpl ? normalizeMusicHttpsUrl(refTpl.replace(/\{[^}]+\}/g, 'test')) : null;
+        const sameOrigin = !refUrl || isSameOriginUrl(safe, refUrl);
         return {
           url: safe,
-          headers: source.authHeader ? { Authorization: source.authHeader } : undefined,
+          headers: source.authHeader && sameOrigin ? { Authorization: source.authHeader } : undefined,
           quality: preferredQuality,
           ext: inferExtFromUrl(safe, preferredQuality),
         };
@@ -261,9 +272,11 @@ export async function resolveTrackStream(
     }
     const safe = normalizeMusicHttpsUrl(resolvedUrl);
     if (!safe) throw new Error('自定义接口未返回合法 HTTPS 音频链接');
+    // 仅在解析出的音频流与自定义接口同源时透传 Authorization，防止向第三方 CDN 泄露私有凭据或触发签名冲突
+    const sameOrigin = isSameOriginUrl(safe, endpoint);
     return {
       url: safe,
-      headers: source.authHeader ? { Authorization: source.authHeader } : undefined,
+      headers: source.authHeader && sameOrigin ? { Authorization: source.authHeader } : undefined,
       quality: preferredQuality,
       ext: inferExtFromUrl(safe, preferredQuality),
     };

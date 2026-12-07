@@ -23,9 +23,9 @@ export async function callLlm(cfg: any, system: string, user: string, kind?: str
     const ctrl = new AbortController();
     const deadline = Date.now() + 25000;
     const timer = setTimeout(() => ctrl.abort(), 25000);
-    let res: Response;
+    let data: any;
     try {
-      res = await fetch(endpoint, {
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -43,15 +43,13 @@ export async function callLlm(cfg: any, system: string, user: string, kind?: str
         }),
         signal: ctrl.signal,
       });
-    } catch (e) {
+      if (!res.ok) return null;
+      // body 读取也在 25s 保护内：此前 200 头一到就 clearTimeout，body 卡住曾永久挂起
+      if (Date.now() > deadline) return null;
+      data = await res.json();
+    } finally {
       clearTimeout(timer);
-      throw e;
     }
-    if (!res.ok) { clearTimeout(timer); return null; }
-    // body 读取也在 25s 保护内：此前 200 头一到就 clearTimeout，body 卡住曾永久挂起
-    if (Date.now() > deadline) { clearTimeout(timer); return null; }
-    const data = await res.json();
-    clearTimeout(timer);
     // 用量对账（第 45 轮）：朋友圈/语录各自日刷一次，量小但也要能对上账单——
     // 与 AIAdvicePanel 的 [llm usage] 同格式，远程调试可直接过滤
     const u = data.usage;

@@ -77,13 +77,14 @@ const TodayTabInner: React.FC = () => {
   const onOpenAutoCheck = openAutoCheckSubpage;
   const onOpenCodex = useCallback(() => uiStore.setState({ codexOpen: true }), []);
 
+  const phaseNow = useMinuteTick();
+  const phaseDate = useMemo(() => toLocalDateString(phaseNow), [phaseNow]);
   const latestRecord = useMemo(() => nightsOnly(records)[0] || null, [records]);
   const todayNaps = useMemo(
-    () => napsOnly(records).filter((r) => r.date === toLocalDateString()),
-    [records],
+    () => napsOnly(records).filter((r) => r.date === phaseDate),
+    [records, phaseDate],
   );
 
-  const phaseNow = useMinuteTick();
   const dayPhase = getDayPhase(phaseNow);
   const isEvening = dayPhase === 'evening' || dayPhase === 'late';
   const [sleepExpanded, setSleepExpanded] = useState(() => !isEvening);
@@ -96,9 +97,8 @@ const TodayTabInner: React.FC = () => {
   const streak = useMemo(() => computeWeekReport(records).streak, [records]);
 
   const [windDown, setWindDown] = useState<WindDownResult | null>(null);
-  const phaseDate = useMemo(() => toLocalDateString(phaseNow), [phaseNow]);
   const windDownKey = useMemo(
-    () => (userProfile.chronotype === 'day' ? toLocalDateString() : localDateOffset(-1)),
+    () => (userProfile.chronotype === 'day' ? phaseDate : localDateOffset(-1, phaseNow)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [userProfile.chronotype, phaseDate],
   );
@@ -167,6 +167,7 @@ const TodayTabInner: React.FC = () => {
     }
     const [bh, bm] = latestRecord.bedtime.split(':').map(Number);
     const [th, tm] = userProfile.targetBedtime.split(':').map(Number);
+    if (![bh, bm, th, tm].every(Number.isFinite)) return null;
     let diff = bh * 60 + bm - (th * 60 + tm);
     if (diff > 720) diff -= 1440;
     if (diff < -720) diff += 1440;
@@ -344,8 +345,11 @@ const TodayTabInner: React.FC = () => {
             wDebt && wDebt.debtMinutes >= 60
               ? `近 7 晚欠下 ${formatDurationChinese(wDebt.debtMinutes)} 睡债——今晚建议提前 30 分钟放下手机。`
               : null;
-          const putDown = new Date(windDown.windowEnd);
-          const hm = `${String(putDown.getHours()).padStart(2, '0')}:${String(putDown.getMinutes()).padStart(2, '0')}`;
+          const hasPutDown = Number.isFinite(windDown.windowEnd) && windDown.windowEnd > 0;
+          const putDown = hasPutDown ? new Date(windDown.windowEnd) : null;
+          const hm = putDown
+            ? `${String(putDown.getHours()).padStart(2, '0')}:${String(putDown.getMinutes()).padStart(2, '0')}`
+            : null;
           return (
             <div
               className={`${theme.cardBg} rounded-[24px] p-4 border ${theme.cardBorder} surface-specular space-y-2.5`}
@@ -356,7 +360,7 @@ const TodayTabInner: React.FC = () => {
                   <Hourglass className={`w-3.5 h-3.5 ${theme.accentText}`} />
                   <h3 className="text-[13px] font-medium text-slate-200">放下手机前的一小时</h3>
                 </div>
-                <span className="text-[11px] text-slate-400 font-mono shrink-0">{hm} 放下</span>
+                {hm && <span className="text-[11px] text-slate-400 font-mono shrink-0">{hm} 放下</span>}
               </div>
               <div className="flex items-baseline gap-2">
                 <span className={`text-[30px] leading-none font-medium font-display tabular-nums ${theme.accentText}`}>
@@ -553,9 +557,10 @@ const TodayTabInner: React.FC = () => {
               type="button"
               onClick={() => {
                 tapTick();
-                void import('../../extensions/music/musicController').then((m) =>
-                  musicPlaying ? m.togglePlayPause() : m.playFavoritePlaylist(),
-                );
+                void import('../../extensions/music/musicController').then(async (m) => {
+                  if (musicPlaying) await m.togglePlayPause();
+                  else await m.playFavoritePlaylist();
+                });
               }}
               aria-label={musicPlaying ? '暂停睡前歌单' : '一键播放收藏歌单'}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11.5px] font-semibold shrink-0 active:scale-95 transition-transform cursor-pointer ${

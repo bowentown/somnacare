@@ -41,7 +41,6 @@ public class PetOverlayTileService extends TileService {
         }
 
         boolean next = !running;
-        PetOverlayService.setNativeEnabledFlag(c, next);
         try {
             Intent svc = new Intent(c, PetOverlayService.class);
             if (next) {
@@ -55,7 +54,9 @@ public class PetOverlayTileService extends TileService {
                 // 使用 stopService 而非后台 startService(ACTION_STOP)，杜绝 Android 8+ 后台抛异常
                 c.stopService(svc);
             }
+            PetOverlayService.setNativeEnabledFlag(c, next);
         } catch (Exception ignored) {
+            next = running;
         }
 
         Tile t = getQsTile();

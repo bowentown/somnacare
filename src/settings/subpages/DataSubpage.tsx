@@ -338,11 +338,12 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
         }
         const skippedNote =
           sanitizedFull.invalidCount > 0 ? `（另有 ${sanitizedFull.invalidCount} 条格式无效将跳过）` : '';
+        const momentsCount = Array.isArray(parsed.data.moments) ? parsed.data.moments.length : 0;
         const ok = await confirmDialog({
           title: '导入全量备份',
           message:
             `全量备份导入将覆盖当前的睡眠记录、朋友圈与聊天历史（图鉴与档案按文件内容恢复）。\n` +
-            `包含：记录 ${sanitizedFull.validRecords.length} 条${skippedNote} · 朋友圈 ${parsed.data.moments.length} 条 · 聊天 ${chatCountText}。\n` +
+            `包含：记录 ${sanitizedFull.validRecords.length} 条${skippedNote} · 朋友圈 ${momentsCount} 条 · 聊天 ${chatCountText}。\n` +
             `API 密钥与私服密码不包含在备份中：覆盖安装会保留本机已填的值；卸载/换机迁移后需重新填写。\n` +
             `手机使用信号数据也不参与备份，换机后需重新积累。继续？`,
           confirmText: '覆盖导入',
@@ -389,9 +390,10 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
             message: '导入失败：备份内容超过 20MB 上限',
           });
         } else if (
-          typeof DOMException !== 'undefined' &&
-          err instanceof DOMException &&
-          (err.name === 'QuotaExceededError' || err.name === 'NS_ERROR_DOM_QUOTA_REACHED')
+          (typeof DOMException !== 'undefined' &&
+            err instanceof DOMException &&
+            (err.name === 'QuotaExceededError' || err.name === 'NS_ERROR_DOM_QUOTA_REACHED')) ||
+          /QuotaExceeded|NS_ERROR_DOM_QUOTA_REACHED|rollback-incomplete/i.test(msg)
         ) {
           await alertDialog({
             title: '导入失败',

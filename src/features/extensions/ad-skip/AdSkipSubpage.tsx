@@ -3,6 +3,7 @@ import { ChevronDown, History, MousePointerClick, RefreshCw, Search, ShieldOff }
 import { SubpageShell } from '../../../shared/ui/SubpageShell';
 import { getCurrentTheme, useProfileStore } from '../../../shared/store/profileStore';
 import { isNativePlatform } from '../../sleep/utils/nativeAlarmScheduler';
+import { subscribeAppResume } from '../../../shared/utils/appResume';
 import { tapTick } from '../../../shared/utils/haptics';
 import {
   copyAdSkipDiag,
@@ -126,16 +127,17 @@ export const AdSkipSubpage: React.FC = () => {
     if (!adSkipNative) return;
     void refreshAdSkip();
     void refreshSystemGuard();
-    const onVis = () => {
-      if (document.visibilityState === 'visible') {
-        void refreshAdSkip();
-        void refreshSystemGuard();
-      }
+    const onResume = () => {
+      void refreshAdSkip();
+      void refreshSystemGuard();
     };
-    document.addEventListener('visibilitychange', onVis);
+    const unsubResume = subscribeAppResume(onResume);
     return () => {
-      document.removeEventListener('visibilitychange', onVis);
-      if (adSkipPollRef.current !== null) window.clearInterval(adSkipPollRef.current);
+      unsubResume();
+      if (adSkipPollRef.current !== null) {
+        window.clearInterval(adSkipPollRef.current);
+        adSkipPollRef.current = null;
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [adSkipNative]);
@@ -144,6 +146,10 @@ export const AdSkipSubpage: React.FC = () => {
     if (!adSkipNative || adSkipBusy) return;
     tapTick();
     const next = !adSkip.enabled;
+    if (!next && adSkipPollRef.current !== null) {
+      window.clearInterval(adSkipPollRef.current);
+      adSkipPollRef.current = null;
+    }
     setAdSkipBusy(true);
     try {
       const st = await setAdSkipEnabled(next);

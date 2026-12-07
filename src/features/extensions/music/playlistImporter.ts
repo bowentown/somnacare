@@ -1,4 +1,4 @@
-import { buildTrackDedupeKey, normalizeTrackText } from './musicFormatters';
+import { buildTrackDedupeKey, decodeHtmlEntities, normalizeTrackText } from './musicFormatters';
 import { musicHttpRequest, normalizeMusicHttpsUrl } from './nativeMusicBridge';
 import { computeTxSign } from './platformSearch';
 import type { MusicTrack } from './types';
@@ -90,14 +90,19 @@ export function parsePlaylistInput(
     const rawUrl = urlMatch[0].replace(/[.,;!?，。；！？]+$/, '');
     const safeUrl = normalizeMusicHttpsUrl(rawUrl);
     if (!safeUrl) return null;
-    const lower = safeUrl.toLowerCase();
+    let host = '';
+    try {
+      host = new URL(safeUrl).hostname.toLowerCase();
+    } catch {
+      return null;
+    }
 
-    if (lower.includes('y.qq.com') || lower.includes('qq.com')) {
+    if (host === 'qq.com' || host.endsWith('.qq.com')) {
       const id = extractQqIdFromUrl(safeUrl);
       if (id) return { platform: 'tx', id };
       return { platform: 'tx', shortUrl: safeUrl };
     }
-    if (lower.includes('163.com') || lower.includes('163cn.tv')) {
+    if (host === '163.com' || host.endsWith('.163.com') || host === '163cn.tv' || host.endsWith('.163cn.tv')) {
       const id = extractWyIdFromUrl(safeUrl);
       if (id) return { platform: 'wy', id };
       return { platform: 'wy', shortUrl: safeUrl };
@@ -119,13 +124,16 @@ export function parsePlaylistInput(
 function mapQqSongToTrack(s: any, sourceId: string): MusicTrack | null {
   if (!s || typeof s !== 'object') return null;
   const mid = String(s.mid || s.songmid || s.id || s.songid || '').trim();
-  const title = String(s.name || s.title || s.songname || '').trim();
+  const title = decodeHtmlEntities(String(s.name || s.title || s.songname || '')).trim();
   if (!mid || !title) return null;
 
   const artist = Array.isArray(s.singer)
-    ? s.singer.map((a: any) => a?.name).filter(Boolean).join(' / ')
-    : String(s.singer || '').trim();
-  const albumName = String(s.album?.name || s.albumname || '').trim();
+    ? s.singer
+        .map((a: any) => (a?.name ? decodeHtmlEntities(String(a.name)).trim() : ''))
+        .filter(Boolean)
+        .join(' / ')
+    : decodeHtmlEntities(String(s.singer || '')).trim();
+  const albumName = decodeHtmlEntities(String(s.album?.name || s.albumname || '')).trim();
   const albumMid = String(s.album?.mid || s.albummid || '').trim();
   const interval = Number(s.interval);
   const durationSec = Number.isFinite(interval) && interval > 0 ? Math.round(interval) : undefined;
@@ -165,7 +173,7 @@ function mapWySongToTrack(s: any, sourceId: string): MusicTrack | null {
   const albumObj = s.al || s.album;
   const album = albumObj?.name ? String(albumObj.name).trim() : undefined;
   const picRaw = typeof albumObj?.picUrl === 'string' ? albumObj.picUrl : '';
-  const coverUrl = picRaw ? picRaw.replace(/^http:/i, 'https:') : undefined;
+  const coverUrl = picRaw ? (normalizeMusicHttpsUrl(picRaw) ?? undefined) : undefined;
   const dt = Number(s.dt ?? s.duration);
   const durationSec = Number.isFinite(dt) && dt > 0 ? Math.round(dt > 10000 ? dt / 1000 : dt) : undefined;
 
@@ -285,10 +293,13 @@ async function fetchQqDissPageViaMusicu(
   const dir = data.dirinfo || {};
   const songs: any[] = Array.isArray(data.songlist) ? data.songlist : [];
   const total = Number(data.total_song_num ?? dir.songnum ?? songs.length) || songs.length;
-  const logo = typeof dir.picurl === 'string' && dir.picurl ? dir.picurl.replace(/^http:/i, 'https:') : undefined;
+  const logo =
+    typeof dir.picurl === 'string' && dir.picurl
+      ? (normalizeMusicHttpsUrl(dir.picurl) ?? undefined)
+      : undefined;
   return {
-    name: dir.title ? String(dir.title).trim() : undefined,
-    creator: dir.creator?.nick ? String(dir.creator.nick).trim() : undefined,
+    name: dir.title ? decodeHtmlEntities(String(dir.title)).trim() : undefined,
+    creator: dir.creator?.nick ? decodeHtmlEntities(String(dir.creator.nick)).trim() : undefined,
     coverUrl: logo,
     total,
     songs,
@@ -331,10 +342,10 @@ async function fetchQqPlaylist(playlistId: string, sourceId: string): Promise<Im
       const json = parseJsonOrJsonp(res.body);
       const cd = Array.isArray(json?.cdlist) ? json.cdlist[0] : null;
       if (cd && typeof cd === 'object') {
-        if (cd.dissname) name = String(cd.dissname).trim();
-        if (cd.nickname) creator = String(cd.nickname).trim();
+        if (cd.dissname) name = decodeHtmlEntities(String(cd.dissname)).trim();
+        if (cd.nickname) creator = decodeHtmlEntities(String(cd.nickname)).trim();
         if (typeof cd.logo === 'string' && cd.logo) {
-          coverUrl = cd.logo.replace(/^http:/i, 'https:');
+          coverUrl = normalizeMusicHttpsUrl(cd.logo) ?? undefined;
         }
         const songlist: any[] = Array.isArray(cd.songlist) ? cd.songlist : [];
         totalDeclared = Number(cd.total_song_num ?? cd.songnum ?? songlist.length) || songlist.length;
@@ -413,7 +424,7 @@ async function fetchNeteasePlaylist(playlistId: string, sourceId: string): Promi
   const creator = pl.creator?.nickname ? String(pl.creator.nickname).trim() : undefined;
   const coverUrl =
     typeof pl.coverImgUrl === 'string' && pl.coverImgUrl
-      ? pl.coverImgUrl.replace(/^http:/i, 'https:')
+      ? (normalizeMusicHttpsUrl(pl.coverImgUrl) ?? undefined)
       : undefined;
 
   const seen = new Set<string>();

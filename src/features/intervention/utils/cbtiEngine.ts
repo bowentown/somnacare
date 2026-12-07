@@ -55,10 +55,10 @@ export function computeCbtiPrescription(
   }
 
   const avgLatencyMin = Math.round(
-    recent.reduce((sum, r) => sum + (r.latencyMinutes || 15), 0) / recent.length,
+    recent.reduce((sum, r) => sum + (r.latencyMinutes ?? 15), 0) / recent.length,
   );
   const avgEfficiencyPct = Math.round(
-    recent.reduce((sum, r) => sum + (r.sleepEfficiency || 90), 0) / recent.length,
+    recent.reduce((sum, r) => sum + (r.sleepEfficiency ?? 90), 0) / recent.length,
   );
   const avgDurationMin = Math.round(
     recent.reduce((sum, r) => sum + r.durationMinutes, 0) / recent.length,
