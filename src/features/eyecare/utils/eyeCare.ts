@@ -3,6 +3,7 @@
  */
 import { EyeCareConfig } from '../../../shared/types/sleep';
 import { nativePlugin } from '../../../shared/native/nativeBridge';
+import { consumePostRestoreNativeSync, isStoragePersistFrozen } from '../../../shared/storage/persistGuard';
 
 /** 护眼滤镜原生插件（Phase 3 拆分为独立 EyeCare 插件） */
 const gemma = (): any | null => nativePlugin('EyeCare');
@@ -162,6 +163,7 @@ export function isInEyeCareWindow(cfg: EyeCareConfig, now: Date = new Date()): b
 const STARTED_KEY = 'somnacare_eyecare_started';
 
 function markStarted(v: boolean) {
+  if (isStoragePersistFrozen()) return;
   try {
     localStorage.setItem(STARTED_KEY, v ? '1' : '0');
   } catch {
@@ -269,6 +271,16 @@ export async function syncEyeCareFromNative(
   onSyncEnabled: (nextEnabled: boolean) => void,
   now: Date = new Date(),
 ): Promise<EyeCareNativeStatus | null> {
+  if (isStoragePersistFrozen()) return null;
+  // F25：刚完成全量备份恢复后的首次同步以恢复后的配置为真值正向应用到原生，绝不被旧原生运行态反盖
+  if (consumePostRestoreNativeSync('eyeCare')) {
+    const shouldRun = cfg.enabled && isInEyeCareWindow(cfg, now);
+    if (!shouldRun) {
+      await stopEyeCareNow();
+    }
+    await applyEyeCare(cfg, true);
+    return getEyeCareNativeStatus();
+  }
   const st = await getEyeCareNativeStatus();
   if (!st) return null;
   const inWindow = isInEyeCareWindow(cfg, now);

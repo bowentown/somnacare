@@ -193,20 +193,22 @@ const CoachTabInner: React.FC = () => {
 
   const personalCtx = useMemo(() => {
     const recent = nightsOnly(records).slice(0, 7);
-    if (recent.length === 0) return '';
+    if (recent.length === 0) {
+      return '【用户真实数据】当前暂无任何睡眠记录（0晚）。切勿编造用户的睡眠时长、评分、深睡占比或起卧时刻；若用户询问昨晚睡眠，请明确告知目前还没有记录，仅提供一般睡眠科普建议。';
+    }
     const latestNight = recent[0];
     const avg = (f: (r: SleepRecord) => number) =>
       Math.round(recent.reduce((a, r) => a + f(r), 0) / recent.length);
     const parts = [
-      `用户近${recent.length}晚平均评分${avg((r) => r.sleepScore)}分、平均时长${(avg((r) => r.durationMinutes) / 60).toFixed(1)}小时、深睡占比${Math.round(
+      `用户近${recent.length}晚平均评分${avg((r) => r.sleepScore)}分、平均时长${(avg((r) => r.durationMinutes) / 60).toFixed(1)}小时、深睡占比估算${Math.round(
         (avg((r) => r.deepSleepMinutes) / Math.max(1, avg((r) => r.durationMinutes))) * 100,
-      )}%`,
-      `最近一晚：就寝${latestNight.bedtime}、醒来${latestNight.wakeTime}、评分${latestNight.sleepScore}分`,
+      )}%（节律模型估算，非传感器实测）`,
+      `最近一晚（${latestNight.date}）：就寝${latestNight.bedtime}、醒来${latestNight.wakeTime}、评分${latestNight.sleepScore}分、效率估算${latestNight.sleepEfficiency}%`,
     ];
     if (insights.length > 0 && insights[0].id !== 'start') {
       parts.push(`关键洞察：${insights[0].title}——${insights[0].body}`);
     }
-    return `【用户真实数据】${parts.join('；')}。回答时请引用这些真实数字，给出针对该用户的具体建议。`;
+    return `【用户真实数据】${parts.join('；')}。回答时仅可引用这些真实数字，且不可将模型估算称作传感器实测。`;
   }, [records, insights]);
 
   const handleSendMessage = async (textToSend?: string) => {

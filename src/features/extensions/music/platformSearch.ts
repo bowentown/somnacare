@@ -1,6 +1,32 @@
 import { decodeHtmlEntities, normalizeTrackText } from './musicFormatters';
-import { musicHttpRequest } from './nativeMusicBridge';
-import type { LxPlatformCode, MusicQuality, MusicSourceConfig, MusicTrack } from './types';
+import { musicHttpRequest, type MusicHttpResponse } from './nativeMusicBridge';
+import type { LxPlatformCode, MusicQuality, MusicSourceConfig, MusicSourceKind, MusicTrack } from './types';
+
+/** 校验音源 HTTP 响应状态码（F16）：将 401/403/429/5xx 等错误明确区分于“零结果”，绝不在报错中泄露凭据 URL 或请求头 */
+export function assertMusicHttpOk(res: MusicHttpResponse, label: string): void {
+  const code = res?.statusCode;
+  if (typeof code === 'number' && code >= 200 && code < 300) return;
+  if (code === 401 || code === 403) {
+    throw new Error(`${label}鉴权失败（HTTP ${code}），请检查音源凭据或访问令牌`);
+  }
+  if (code === 429) {
+    throw new Error(`${label}请求过于频繁（HTTP 429），请稍后再试`);
+  }
+  if (typeof code === 'number' && code >= 500) {
+    throw new Error(`${label}服务异常（HTTP ${code}），请稍后重试`);
+  }
+  throw new Error(`${label}请求失败（HTTP ${Number.isFinite(code) ? code : '未知状态'}）`);
+}
+
+/** 先校 HTTP 2xx 再解析 JSON，解析失败给出可读中文提示而非裸 SyntaxError */
+export function parseJsonHttpResponse(res: MusicHttpResponse, label: string): any {
+  assertMusicHttpOk(res, label);
+  try {
+    return JSON.parse(res.body);
+  } catch {
+    throw new Error(`${label}返回数据格式异常，请检查音源接口配置`);
+  }
+}
 
 /**
  * 引号感知的酷我单引号类 JSON 规整器：
@@ -181,6 +207,7 @@ export function normalizeTrackList(
   rawItems: unknown[],
   sourceId: string,
   platform: LxPlatformCode,
+  sourceKind?: MusicSourceKind,
 ): MusicTrack[] {
   const out: MusicTrack[] = [];
   for (const item of rawItems) {
@@ -210,6 +237,7 @@ export function normalizeTrackList(
       id: `${sourceId}:${platform}:${rawId}`,
       rawId,
       sourceId,
+      ...(sourceKind ? { sourceKind } : {}),
       platform,
       title,
       artist: artist || '未知艺人',
@@ -343,7 +371,7 @@ export async function searchPublicMetadataForPlatform(
       url,
       headers: { Referer: 'https://music.163.com/' },
     });
-    const json = JSON.parse(res.body);
+    const json = parseJsonHttpResponse(res, '网易云搜索');
     const songs: any[] = json?.result?.songs || [];
     return songs.map((s) => {
       const rawId = String(s.id);
@@ -372,7 +400,13 @@ export async function searchPublicMetadataForPlatform(
   if (platform === 'kw') {
     const url = `https://search.kuwo.cn/r.s?all=${encodeURIComponent(query)}&ft=music&rformat=json&encoding=utf8&rn=20&pn=0&vipver=1`;
     const res = await musicHttpRequest({ url });
-    const json = parseKuwoJson(res.body);
+    assertMusicHttpOk(res, '酷我搜索');
+    let json: any;
+    try {
+      json = parseKuwoJson(res.body);
+    } catch {
+      throw new Error('酷我搜索返回数据格式异常，请稍后重试');
+    }
     const list: any[] = json?.abslist || [];
     return list.map((s) => {
       const rawId = String(s.MUSICRID || '').replace(/^MUSIC_/i, '');
@@ -409,7 +443,7 @@ export async function searchPublicMetadataForPlatform(
   if (platform === 'kg') {
     const url = `https://songsearch.kugou.com/song_search_v2?keyword=${encodeURIComponent(query)}&page=1&pagesize=20&platform=WebFilter`;
     const res = await musicHttpRequest({ url });
-    const json = JSON.parse(res.body);
+    const json = parseJsonHttpResponse(res, '酷狗搜索');
     const list: any[] = json?.data?.lists || [];
     return list.map((s) => {
       const hash = String(s.FileHash || s.HQFileHash || '');
@@ -451,7 +485,7 @@ export async function searchPublicMetadataForPlatform(
         channel: '0146921',
       },
     });
-    const json = JSON.parse(res.body);
+    const json = parseJsonHttpResponse(res, '咪咕搜索');
     const rawNested: any[] = json?.songResultData?.resultList || [];
     const list: any[] = [];
     for (const group of rawNested) {
@@ -542,7 +576,7 @@ export async function searchPublicMetadataForPlatform(
     },
     body: bodyStr,
   });
-  const json = JSON.parse(res.body);
+  const json = parseJsonHttpResponse(res, 'QQ 音乐搜索');
   const list: any[] = json?.['music.search.SearchCgiService']?.data?.body?.song?.list || [];
   return list.map((s) => {
     const mid = String(s.mid || s.songmid || s.id || '');

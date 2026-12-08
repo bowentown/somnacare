@@ -27,6 +27,8 @@ export interface ManualLogPrefill {
   date: string;
   bedtime: string;
   wakeTime: string;
+  /** F04：若来自自动提议「改一下」，保存成功后才标记该夜提议已处理 */
+  proposalTargetDate?: string;
 }
 
 export interface UIState {
@@ -44,8 +46,10 @@ export interface UIState {
   bedtimeReminder: BedtimeReminderPhase | null;
   ringingAlarm: CustomAlarmSetting | null;
   sleepStartSignal: number;
-  /** U1：从完成小结跳转趋势页时精确聚焦刚保存的该晚日期 */
+  /** U1/F05：从完成小结/首页主卡/历史记录跳转趋势页时精确聚焦目标夜日期 */
   trendsFocusDate: string | null;
+  /** F05/F06：跳转趋势页并直接打开指定单条记录详情（支持小睡与 >7 晚历史记录） */
+  trendsDetailRecordId: string | null;
 }
 
 const initialUIState: UIState = {
@@ -64,6 +68,7 @@ const initialUIState: UIState = {
   ringingAlarm: null,
   sleepStartSignal: 0,
   trendsFocusDate: null,
+  trendsDetailRecordId: null,
 };
 
 export const uiStore = createStore<UIState>(initialUIState);
@@ -87,12 +92,35 @@ export function setActiveTab(tab: NavTab): void {
 }
 
 export function openTrendsForDate(date: string): void {
-  uiStore.setState({ activeTab: 'trends', subpageStack: [], trendsFocusDate: date });
+  uiStore.setState({
+    activeTab: 'trends',
+    subpageStack: [],
+    trendsFocusDate: date,
+    trendsDetailRecordId: null,
+  });
+}
+
+export function openTrendsForRecord(recordId: string, focusDate?: string): void {
+  uiStore.setState({
+    activeTab: 'trends',
+    subpageStack: [],
+    trendsFocusDate: focusDate ?? null,
+    trendsDetailRecordId: recordId,
+  });
+}
+
+export function setTrendsFocusDate(date: string | null): void {
+  uiStore.setState({ trendsFocusDate: date });
 }
 
 export function clearTrendsFocusDate(): void {
   if (uiStore.getState().trendsFocusDate === null) return;
   uiStore.setState({ trendsFocusDate: null });
+}
+
+export function clearTrendsDetailRecordId(): void {
+  if (uiStore.getState().trendsDetailRecordId === null) return;
+  uiStore.setState({ trendsDetailRecordId: null });
 }
 
 export function pushSubpage(id: SubpageId, params?: Record<string, unknown>): void {

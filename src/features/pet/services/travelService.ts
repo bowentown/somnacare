@@ -1,5 +1,6 @@
 import type { UserTravelState } from '../types/travel';
 import { TRIP_POSTCARD_MANIFEST, type PostcardManifestEntry } from '../data/postcardIds';
+import { isStoragePersistFrozen } from '../../../shared/storage/persistGuard';
 
 const TRAVEL_STATE_KEY = 'somnacare_travel_state';
 
@@ -41,6 +42,40 @@ export function processRecordRemoval(date: string, nap?: boolean): UserTravelSta
   return state;
 }
 
+function clampScore(score: number): number {
+  return Number.isFinite(score) ? Math.max(0, Math.min(100, Math.round(score))) : 0;
+}
+
+function applyTripRollIfReady(
+  state: UserTravelState,
+  energy: number,
+): { energy: number; triggered: boolean; newCard?: PostcardManifestEntry } {
+  let cur = energy;
+  let triggered = false;
+  let newCard: PostcardManifestEntry | undefined;
+  if (cur >= state.targetEnergy) {
+    cur -= state.targetEnergy; // 溢出分数顺延保留至下一轮
+    triggered = true;
+
+    const { card, isNew } = rollNextPostcard(state);
+    newCard = card;
+
+    state.totalTrips += 1;
+    if (isNew) {
+      if (!state.unlockedCardIds.includes(card.id)) {
+        state.unlockedCardIds.push(card.id);
+      }
+      if (!state.souvenirInventory.includes(card.souvenirName)) {
+        state.souvenirInventory.push(card.souvenirName);
+      }
+    } else {
+      state.goldStars[card.id] = (state.goldStars[card.id] || 0) + 1;
+    }
+    state.pendingArrival = card.id;
+  }
+  return { energy: cur, triggered, newCard };
+}
+
 /**
  * 恢复一条被删除的记录（第 57 轮撤销）：
  * 删除时能量被扣回并可能被 max(0) 截断，直接把原分加回去会凭空多出能量
@@ -54,8 +89,10 @@ export function restoreRecordScore(
   energyLost = 0,
 ): UserTravelState {
   const state = loadTravelState();
-  state.currentEnergy = Math.max(0, state.currentEnergy + Math.max(0, energyLost));
-  state.countedScores[napKey(date, nap)] = Math.max(0, Math.min(100, Math.round(sleepScore)));
+  const nextEnergy = Math.max(0, state.currentEnergy + Math.max(0, energyLost));
+  state.countedScores[napKey(date, nap)] = clampScore(sleepScore);
+  const rolled = applyTripRollIfReady(state, nextEnergy);
+  state.currentEnergy = rolled.energy;
   saveTravelState(state);
   return state;
 }
@@ -92,6 +129,7 @@ export function loadTravelState(): UserTravelState {
 }
 
 export function saveTravelState(state: UserTravelState): void {
+  if (isStoragePersistFrozen()) return;
   try {
     localStorage.setItem(TRAVEL_STATE_KEY, JSON.stringify(state));
   } catch {
@@ -127,37 +165,127 @@ export function rollNextPostcard(
  *             此前每次保存都全额充能——重跑一次睡眠追踪能量就翻倍
  */
 /**
- * 重归类后重链能量账本（第 88 轮 D7）：作息切换会同时改 kind 与 date
- * （夜归属↔自然日差 1 天）——旧账本键全部指向不存在的键，表现为
- * "删除不回退能量、重录同分双计"（实测 85 → 170）。按记录 id 把每笔
- * 有主账迁到重归类后的新键；无主账（记录已删）原样保留。
+ * 重归类后重链能量账本（F03 修复：彻底按稳定记录 ID 映射，不再依赖排序后的数组下标）：
+ * 作息切换会改 kind 与 date 且保存会重新按日期降序排序，按 ID 映射到 afterById 可免疫重排与裁剪。
  */
 export function relinkLedgerAfterReclassify(
-  before: Array<{ id: string; date: string; kind?: string }>,
-  after: Array<{ id: string; date: string; kind?: string }>,
+  before: Array<{ id: string; date: string; kind?: string; sleepScore?: number }>,
+  after: Array<{ id: string; date: string; kind?: string; sleepScore?: number }>,
 ): void {
-  // 按索引对齐（第 90 轮 M3）：reclassifyForChronotype 是 records.map()，
-  // 顺序与 id 一一对应——用 (date, kind) find 认领在同夜多条记录时会取错人
   const state = loadTravelState();
+  const afterById = new Map(after.map((r) => [r.id, r]));
   const next: Record<string, number> = {};
-  let changed = false;
   for (const [key, score] of Object.entries(state.countedScores)) {
     const isNap = key.endsWith('|nap');
     const date = isNap ? key.slice(0, -4) : key;
-    const idx = before.findIndex((r) => r.date === date && (isNap ? r.kind === 'nap' : r.kind !== 'nap'));
-    if (idx < 0 || !after[idx]) {
-      next[key] = score;   // 无主账：不动（记录本身已不在，等删除路径自然清理）
+    const matches = before.filter((r) => r.date === date && (isNap ? r.kind === 'nap' : r.kind !== 'nap'));
+    if (matches.length === 0) {
+      next[key] = score; // 无主账原样保留
       continue;
     }
-    const moved = after[idx];
-    const newKey = moved.kind === 'nap' ? `${moved.date}|nap` : moved.date;
-    if (newKey !== key) changed = true;
-    next[newKey] = Math.max(next[newKey] ?? 0, score);
+    const movedTargets = matches
+      .map((orig) => ({ orig, moved: afterById.get(orig.id) }))
+      .filter((pair): pair is { orig: (typeof matches)[number]; moved: (typeof after)[number] } => Boolean(pair.moved));
+    if (movedTargets.length === 0) {
+      next[key] = score;
+      continue;
+    }
+    if (movedTargets.length === 1) {
+      const moved = movedTargets[0].moved;
+      const newKey = napKey(moved.date, moved.kind === 'nap');
+      next[newKey] = Math.max(next[newKey] ?? 0, score);
+    } else {
+      // 同日多条记录（如多次小睡）：挑最可能贡献该账本值的记录承接，其余仍指向实际新键
+      const primary = movedTargets.reduce((best, cur) =>
+        (cur.orig.sleepScore ?? -1) > (best.orig.sleepScore ?? -1) ? cur : best,
+      );
+      const newKey = napKey(primary.moved.date, primary.moved.kind === 'nap');
+      next[newKey] = Math.max(next[newKey] ?? 0, score);
+    }
   }
+  const prevKeys = Object.keys(state.countedScores);
+  const nextKeys = Object.keys(next);
+  const changed =
+    prevKeys.length !== nextKeys.length ||
+    nextKeys.some((k) => state.countedScores[k] !== next[k]);
   if (changed) {
     state.countedScores = next;
     saveTravelState(state);
   }
+}
+
+/**
+ * 统一协调一次记录变更涉及的一个或多个账本键（F20 改日期/改种类 + F21 同日多次小睡聚合与删除重算）：
+ * 按「净差额」一次性更新 currentEnergy 与 countedScores，既避免改日期双计或先扣截断，
+ * 又保证同日多次小睡增删顺序无关（恒等于当日剩余小睡最高分）。
+ */
+export function reconcileTravelKeys(
+  updates: Array<{ date: string; nap: boolean; targetScore: number | null }>,
+): {
+  state: UserTravelState;
+  triggeredTrip: boolean;
+  newCard?: PostcardManifestEntry;
+  energyLost: number;
+} {
+  const state = loadTravelState();
+  const dedup = new Map<string, { date: string; nap: boolean; targetScore: number | null }>();
+  for (const u of updates) {
+    if (!u.date) continue;
+    dedup.set(napKey(u.date, u.nap), u);
+  }
+  if (dedup.size === 0) {
+    return { state, triggeredTrip: false, energyLost: 0 };
+  }
+  const energyBefore = state.currentEnergy;
+  let netDelta = 0;
+  let changed = false;
+  for (const [key, u] of dedup.entries()) {
+    const prevCounted = state.countedScores[key];
+    const oldVal = prevCounted ?? 0;
+    const newVal = u.targetScore === null ? 0 : clampScore(u.targetScore);
+    if (u.targetScore === null) {
+      if (prevCounted !== undefined) {
+        netDelta -= oldVal;
+        delete state.countedScores[key];
+        changed = true;
+      }
+    } else if (prevCounted !== newVal) {
+      netDelta += newVal - oldVal;
+      state.countedScores[key] = newVal;
+      changed = true;
+    }
+  }
+  if (!changed) {
+    return { state, triggeredTrip: false, energyLost: 0 };
+  }
+  const nextEnergy = Math.max(0, state.currentEnergy + netDelta);
+  const rolled = netDelta > 0
+    ? applyTripRollIfReady(state, nextEnergy)
+    : { energy: nextEnergy, triggered: false, newCard: undefined };
+  state.currentEnergy = rolled.energy;
+  saveTravelState(state);
+  return {
+    state,
+    triggeredTrip: rolled.triggered,
+    newCard: rolled.newCard,
+    energyLost: rolled.triggered ? 0 : Math.max(0, energyBefore - state.currentEnergy),
+  };
+}
+
+/**
+ * 整包替换记录集合时协调旅行状态（F22）：
+ * - 完整保留不可追溯扣回的永久历史奖励（已解锁图鉴、纪念品、镀金星级、总出行次数、待领明信片）；
+ * - 清空指向已不存在旧记录的贡献账 countedScores 并归零未发车的旧能量进度，
+ *   防止示例数据或覆盖导入残留旧账或误将演示记录混入真实贡献。
+ */
+export function reconcileTravelOnBulkReplace(): UserTravelState {
+  const state = loadTravelState();
+  const hadLedger = Object.keys(state.countedScores).length > 0;
+  if (!hadLedger && state.currentEnergy === 0) return state;
+  state.countedScores = {};
+  state.currentEnergy = 0;
+  saveTravelState(state);
+  return state;
 }
 
 export function processDailySleepScore(sleepScore: number, date?: string, nap?: boolean): {
@@ -166,7 +294,7 @@ export function processDailySleepScore(sleepScore: number, date?: string, nap?: 
   newCard?: PostcardManifestEntry;
 } {
   const state = loadTravelState();
-  const safeScore = Number.isFinite(sleepScore) ? Math.max(0, Math.min(100, Math.round(sleepScore))) : 0;
+  const safeScore = clampScore(sleepScore);
   let energy = state.currentEnergy;
   if (date) {
     // counted 键按记录种类分离：夜睡用 date，小睡用 date|nap——此前同日
@@ -183,33 +311,10 @@ export function processDailySleepScore(sleepScore: number, date?: string, nap?: 
   } else {
     energy += safeScore;   // 无日期（理论不达）：维持旧的逐次累加语义
   }
-  let triggered = false;
-  let newCard: PostcardManifestEntry | undefined;
-
-  if (energy >= state.targetEnergy) {
-    energy -= state.targetEnergy; // 溢出分数顺延保留至下一轮
-    triggered = true;
-
-    const { card, isNew } = rollNextPostcard(state);
-    newCard = card;
-
-    state.totalTrips += 1;
-    if (isNew) {
-      if (!state.unlockedCardIds.includes(card.id)) {
-        state.unlockedCardIds.push(card.id);
-      }
-      if (!state.souvenirInventory.includes(card.souvenirName)) {
-        state.souvenirInventory.push(card.souvenirName);
-      }
-    } else {
-      state.goldStars[card.id] = (state.goldStars[card.id] || 0) + 1;
-    }
-    state.pendingArrival = card.id;
-  }
-
-  state.currentEnergy = energy;
+  const rolled = applyTripRollIfReady(state, energy);
+  state.currentEnergy = rolled.energy;
   saveTravelState(state);
-  return { state, triggeredTrip: triggered, newCard };
+  return { state, triggeredTrip: rolled.triggered, newCard: rolled.newCard };
 }
 
 export function clearPendingArrival(): void {

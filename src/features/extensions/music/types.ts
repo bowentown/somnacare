@@ -57,6 +57,8 @@ export interface MusicTrack {
   id: string;
   rawId: string;
   sourceId: string;
+  /** 曲目原始音源类型（删源后仍保留，确保私有曲库绝不回退到公开源或第三方词库） */
+  sourceKind?: MusicSourceKind;
   platform: LxPlatformCode;
   title: string;
   artist: string;

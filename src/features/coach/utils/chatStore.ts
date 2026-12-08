@@ -10,6 +10,7 @@
  */
 import { ChatMessage } from '../../../shared/types/sleep';
 import { stripMd } from '../../../shared/utils/markdown';
+import { isStoragePersistFrozen } from '../../../shared/storage/persistGuard';
 
 export const CHAT_KEY = 'somnacare_chat_history';
 /** 单会话消息上限（沿用旧版 120 条） */
@@ -117,7 +118,7 @@ export function suspendChatPersist(suspended: boolean): void {
 }
 
 export function persistChatState(state: ChatState): boolean {
-  if (chatPersistSuspended) return true;
+  if (chatPersistSuspended || isStoragePersistFrozen()) return true;
   const sortAndCap = (list: ChatSession[]): ChatSession[] =>
     [...list]
       .sort((a, b) => b.updatedAt - a.updatedAt)

@@ -5,6 +5,7 @@ import { showToast, uiStore, useUIStore } from '../../shared/store/uiStore';
 import { isNativePlatform } from '../../features/sleep/utils/nativeAlarmScheduler';
 import { nativePlugin } from '../../shared/native/nativeBridge';
 import { subscribeAppResume } from '../../shared/utils/appResume';
+import { isStoragePersistFrozen } from '../../shared/storage/persistGuard';
 import { tapTick } from '../../shared/utils/haptics';
 import { useModalA11y } from '../../shared/utils/modalA11y';
 
@@ -93,6 +94,8 @@ export function useAlarmRinging(alarms: CustomAlarmSetting[] | undefined) {
     }
 
     const checkAlarm = () => {
+      // F24：全量恢复等待刷新期间冻结旧内存闹钟轮询，防止一次性旧闹钟触发并把旧档案写回磁盘
+      if (isStoragePersistFrozen()) return;
       const now = new Date();
       const currentTimeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       const currentDay = now.getDay() === 0 ? 7 : now.getDay();

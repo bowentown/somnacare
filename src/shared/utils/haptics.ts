@@ -97,8 +97,9 @@ export function hapticNegate(): void {
 
 /** 旋转机关每格 / 滑杆步进（带 28ms 节流，快速旋转输出均匀清脆机械咔哒） */
 export function hapticStep(): void {
+  if (!isHapticsEnabled()) return;
   const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-  if (now - lastStepAt < MIN_STEP_GAP_MS) return;
+  if (now >= lastStepAt && now - lastStepAt < MIN_STEP_GAP_MS) return;
   lastStepAt = now;
   triggerHaptic('tick', 9);
 }

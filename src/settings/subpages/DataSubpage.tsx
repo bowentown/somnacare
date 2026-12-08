@@ -20,6 +20,7 @@ import {
   restoreFullBackup,
   sanitizeFullBackupRecords,
 } from '../../shared/storage/backup';
+import { setStoragePersistFrozen } from '../../shared/storage/persistGuard';
 import { suspendChatPersist } from '../../features/coach/utils/chatStore';
 import { loadShadowStore, shadowStats } from '../../features/sleep/utils/modelShadow';
 import { computeModelProposal, computeProposalTraced } from '../../features/sleep/utils/proposal';
@@ -350,12 +351,14 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
           danger: true,
         });
         if (!ok) return;
-        // 阻止已挂载的 CoachTab 在 reload 触发 pagehide 时用旧内存覆写刚恢复的聊天记录
+        // F24：全局冻结所有旧内存 Store 写盘与闹钟轮询写回，防止等待 reload 期间旧档案/旧聊天覆写刚恢复的磁盘数据
         suspendChatPersist(true);
+        setStoragePersistFrozen(true);
         let r: ReturnType<typeof restoreFullBackup>;
         try {
           r = restoreFullBackup(parsed.data);
         } catch (restoreErr) {
+          setStoragePersistFrozen(false);
           suspendChatPersist(false);
           throw restoreErr;
         }

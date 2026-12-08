@@ -106,12 +106,12 @@ export function dropShadowEntry(date: string): void {
   if (store.entries.length !== before) persistShadow(store);
 }
 
-/** 整包替换数据前调用：旧 outcome 对应的真值已失效（同日期新数据可能
- *  完全不同），全部剥离但保留引擎运行记录（第 54 轮自审）。 */
+/** 整包替换数据前调用：旧 outcome / adjust / negative 对应的真值已失效（同日期新数据可能
+ *  完全不同），全部剥离但保留引擎运行记录（第 54 轮自审 + F23 完善）。 */
 export function clearShadowOutcomes(): void {
   const store = loadShadowStore();
-  if (!store.entries.some((e) => e.outcome)) return;
-  store.entries = store.entries.map(({ outcome, ...rest }) => rest as typeof rest);
+  if (!store.entries.some((e) => e.outcome || e.adjust || e.negative)) return;
+  store.entries = store.entries.map(({ outcome, adjust, negative, ...rest }) => rest as ShadowEntry);
   persistShadow(store);
 }
 
@@ -165,6 +165,8 @@ export function recordOutcome(date: string, bed: string, wake: string, type: 'co
     return false;
   }
   store.entries[idx].outcome = { type, bed, wake };
+  // 该夜已形成真实睡眠记录后，清除早先可能的「不是我的睡眠」否定标记，消除矛盾状态
+  delete store.entries[idx].negative;
   persistShadow(store);
   return true;
 }

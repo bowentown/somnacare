@@ -6,6 +6,8 @@ import { HABIT_OPTIONS } from '../../intervention/utils/habitCatalog';
 
 export interface ActiveSleepWakeupFormProps {
   theme: ThemeConfig;
+  /** F07：点击「我醒了」时锁定的醒来时刻（HH:MM），展示给用户确认 */
+  wakeTimeLabel?: string;
   selectedMood: WakingMood;
   onSelectMood: (mood: WakingMood) => void;
   wakeCount: number;
@@ -17,6 +19,7 @@ export interface ActiveSleepWakeupFormProps {
   dreamNotes: string;
   onChangeDreamNotes: (text: string) => void;
   onConfirmFinish: () => void;
+  onResumeSleep?: () => void;
 }
 
 const MOOD_ITEMS = [
@@ -29,6 +32,7 @@ const MOOD_ITEMS = [
 /** 醒来晨检表单（从 ActiveSleepModal 拆出，独立维护醒来感受、夜醒、入睡耗时、睡前习惯与梦境记录） */
 export const ActiveSleepWakeupForm: React.FC<ActiveSleepWakeupFormProps> = ({
   theme,
+  wakeTimeLabel,
   selectedMood,
   onSelectMood,
   wakeCount,
@@ -40,6 +44,7 @@ export const ActiveSleepWakeupForm: React.FC<ActiveSleepWakeupFormProps> = ({
   dreamNotes,
   onChangeDreamNotes,
   onConfirmFinish,
+  onResumeSleep,
 }) => (
   <div className="relative z-10 flex-1 flex flex-col justify-center my-4 max-w-sm mx-auto w-full">
     <div className="text-center mb-5">
@@ -47,7 +52,9 @@ export const ActiveSleepWakeupForm: React.FC<ActiveSleepWakeupFormProps> = ({
         <Sparkles className="w-6 h-6" />
       </div>
       <h3 className={`text-xl font-bold ${theme.textPrimary}`}>早安！醒来晨检</h3>
-      <p className={`text-xs ${theme.textMuted} mt-1`}>记录清晨主观感受，结合超昼夜节律模型生成睡眠报告（估算参考）</p>
+      <p className={`text-xs ${theme.textMuted} mt-1`}>
+        {wakeTimeLabel ? `已锁定醒来时刻 ${wakeTimeLabel}（填表时间不再计入睡眠）` : '记录清晨主观感受，结合超昼夜节律模型生成睡眠报告（估算参考）'}
+      </p>
     </div>
 
     {/* Mood selection */}
@@ -153,5 +160,14 @@ export const ActiveSleepWakeupForm: React.FC<ActiveSleepWakeupFormProps> = ({
       <Check className="w-4 h-4" />
       <span>生成睡眠质量分析报告</span>
     </button>
+    {onResumeSleep && (
+      <button
+        type="button"
+        onClick={onResumeSleep}
+        className={`w-full mt-2 py-2 rounded-xl text-xs font-medium ${theme.textMuted} hover:text-white transition-colors cursor-pointer`}
+      >
+        还要再睡一会儿 · 返回继续计时
+      </button>
+    )}
   </div>
 );

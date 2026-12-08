@@ -38,3 +38,22 @@ export function subscribeProposalUnlock(fn: (date: string | null) => void): () =
   subscribers.add(fn);
   return () => subscribers.delete(fn);
 }
+
+/** F04：提议「改一下」由手动补录保存成功后才真正消费，经轻量订阅总线同步回常驻的 OneTapSleepTracker */
+const handledSubscribers = new Set<(date: string) => void>();
+
+export function markProposalHandledGlobal(dateKey: string): void {
+  if (!dateKey) return;
+  try {
+    localStorage.setItem('somnacare_proposal_handled', dateKey);
+  } catch {
+    /* ignore */
+  }
+  clearProposalUnlock();
+  for (const fn of handledSubscribers) fn(dateKey);
+}
+
+export function subscribeProposalHandled(fn: (date: string) => void): () => void {
+  handledSubscribers.add(fn);
+  return () => handledSubscribers.delete(fn);
+}

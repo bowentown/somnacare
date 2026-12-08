@@ -32,6 +32,7 @@ import {
   openActiveSleepModal,
   openAutoCheckSubpage,
   openManualLogModal,
+  openTrendsForDate,
   pushSubpage,
   setActiveTab,
   uiStore,
@@ -65,7 +66,8 @@ const TodayTabInner: React.FC = () => {
   const onOpenActiveSleep = openActiveSleepModal;
   const onOpenManualLog = useCallback(() => openManualLogModal(), []);
   const onOpenManualLogPrefilled = useCallback(
-    (p: { date: string; bedtime: string; wakeTime: string }) => openManualLogModal(p),
+    (p: { date: string; bedtime: string; wakeTime: string; proposalTargetDate?: string }) =>
+      openManualLogModal(p),
     [],
   );
   const onMonitoringStart = useCallback(() => {
@@ -73,7 +75,6 @@ const TodayTabInner: React.FC = () => {
       nightKeyOfBed(Date.now(), chronotype === 'day' ? 'day' : 'night'),
     );
   }, [chronotype]);
-  const onNavigateToTrends = useCallback(() => setActiveTab('trends'), []);
   const onSaveRecord = saveManualSleepRecord;
   const onOpenAutoCheck = openAutoCheckSubpage;
   const onOpenCodex = useCallback(() => uiStore.setState({ codexOpen: true }), []);
@@ -81,6 +82,14 @@ const TodayTabInner: React.FC = () => {
   const phaseNow = useMinuteTick();
   const phaseDate = useMemo(() => toLocalDateString(phaseNow), [phaseNow]);
   const latestRecord = useMemo(() => nightsOnly(records)[0] || null, [records]);
+  // F05 补充：首页「昨晚睡眠」卡带明确最近一晚承诺，跳转趋势时必须显式覆盖驻留的旧焦点日期
+  const onNavigateToTrends = useCallback(() => {
+    if (latestRecord) {
+      openTrendsForDate(latestRecord.date);
+    } else {
+      setActiveTab('trends');
+    }
+  }, [latestRecord]);
   const todayNaps = useMemo(
     () => napsOnly(records).filter((r) => r.date === phaseDate),
     [records, phaseDate],
@@ -285,23 +294,23 @@ const TodayTabInner: React.FC = () => {
                 />
               </div>
 
-              {/* 三联极简核心指标条 */}
-              <div className={`mt-3 pt-3.5 border-t ${theme.cardInnerBorder} grid grid-cols-3 gap-2 text-center`}>
+              {/* 三联极简核心指标条：§11.2 比例列宽避免 320px 窄屏截断入睡/醒来时间 */}
+              <div className={`mt-3 pt-3.5 border-t ${theme.cardInnerBorder} grid grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,0.8fr)] gap-1.5 text-center`}>
                 <div className="min-w-0">
                   <span className="text-[10px] font-medium text-slate-400 block">总睡眠时长</span>
-                  <span className="text-[14px] font-semibold font-display tabular-nums text-white mt-0.5 block truncate">
+                  <span className="text-[13px] sm:text-[14px] font-semibold font-display tabular-nums text-white mt-0.5 block whitespace-nowrap">
                     {formatDurationChinese(latestRecord.durationMinutes)}
                   </span>
                 </div>
                 <div className="min-w-0">
                   <span className="text-[10px] font-medium text-slate-400 block">入睡 / 醒来</span>
-                  <span className="text-[13px] font-medium font-display tabular-nums text-slate-100 mt-0.5 block truncate">
+                  <span className="text-[12.5px] sm:text-[13px] font-medium font-display tabular-nums text-slate-100 mt-0.5 block whitespace-nowrap">
                     {latestRecord.bedtime}–{latestRecord.wakeTime}
                   </span>
                 </div>
                 <div className="min-w-0">
                   <span className="text-[10px] font-medium text-slate-400 block">睡眠效率</span>
-                  <span className="text-[14px] font-semibold font-display tabular-nums text-emerald-400 mt-0.5 block">
+                  <span className="text-[13px] sm:text-[14px] font-semibold font-display tabular-nums text-emerald-400 mt-0.5 block whitespace-nowrap">
                     {latestRecord.sleepEfficiency}%
                   </span>
                 </div>
@@ -470,7 +479,11 @@ const TodayTabInner: React.FC = () => {
           theme={theme}
           icon={<Clock className="w-3.5 h-3.5 text-amber-300" />}
           label="作息目标"
-          value={`${userProfile.targetBedtime} – ${userProfile.targetWakeTime}`}
+          value={
+            <span className="text-[13.5px] min-[360px]:text-[17px] tracking-tight">
+              {userProfile.targetBedtime} – {userProfile.targetWakeTime}
+            </span>
+          }
           meta={enabledAlarms > 0 ? `${enabledAlarms} 个闹钟 · 调整与提醒` : `${userProfile.targetDurationHours}h · 调整与提醒`}
           onClick={() => pushSubpage('settings/schedule')}
           ariaLabel={`作息目标 ${userProfile.targetBedtime} – ${userProfile.targetWakeTime}，调整与提醒`}

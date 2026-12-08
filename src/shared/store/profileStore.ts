@@ -2,6 +2,7 @@ import { createStore } from './createStore';
 import { DEFAULT_EYE_CARE, ProfileUpdater, UserProfile } from '../types/sleep';
 import { APP_THEMES, ThemeConfig } from '../theme/themeStyles';
 import { maskProfileSecrets, unmaskProfileSecrets } from '../utils/secretMask';
+import { isStoragePersistFrozen } from '../storage/persistGuard';
 import { showToast } from './uiStore';
 
 const PROFILE_KEY = 'somnacare_user_profile';
@@ -96,8 +97,11 @@ export function getCurrentTheme(profile = profileStore.getState().profile): Them
 }
 
 export function updateProfile(updated: ProfileUpdater): boolean {
+  // F24：全量备份恢复后等待刷新期间冻结旧内存写盘，阻止定时器/恢复回调覆盖刚恢复的新档案
+  if (isStoragePersistFrozen()) return false;
   const prev = profileStore.getState().profile;
   const patch = typeof updated === 'function' ? updated(prev) : updated;
+  if (patch === prev) return true;
   const next: UserProfile = { ...prev, ...patch };
   try {
     localStorage.setItem(PROFILE_KEY, JSON.stringify(maskProfileSecrets(next)));

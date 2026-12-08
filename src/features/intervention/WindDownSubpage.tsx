@@ -1,5 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useMinuteTick } from '../../shared/hooks/useMinuteTick';
+import { subscribeAppResume } from '../../shared/utils/appResume';
+import { toLocalDateString } from '../../shared/utils/dateUtils';
 import {
   BookOpen,
   Check,
@@ -26,6 +28,8 @@ import { SoundscapePlayer } from './SoundscapePlayer';
 import { CBTI_LESSONS } from './data/cbtiCatalog';
 import { computeCbtiPrescription } from './utils/cbtiEngine';
 import {
+  ensureRitualDateCurrent,
+  getActiveRitualIds,
   RITUAL_ITEMS,
   toggleLessonCompleted,
   toggleRitualItem,
@@ -42,7 +46,8 @@ export const WindDownSubpage: React.FC = () => {
   const userProfile = useProfileStore((s) => s.profile);
   const records = useSleepStore((s) => s.records);
   const completedLessonIds = useInterventionStore((s) => s.completedLessonIds);
-  const completedRitualIds = useInterventionStore((s) => s.completedRitualIds);
+  const ritualDate = useInterventionStore((s) => s.ritualDate);
+  const rawCompletedRitualIds = useInterventionStore((s) => s.completedRitualIds);
 
   const theme = getCurrentTheme(userProfile);
   const [soundscapeOpen, setSoundscapeOpen] = useState(false);
@@ -53,6 +58,29 @@ export const WindDownSubpage: React.FC = () => {
   const musicTimerEndAt = useMusicStore((s) => s.sleepTimerEndAt);
   const musicPlaying = musicStatus === 'playing' || musicStatus === 'loading';
   const nowTick = useMinuteTick();
+  const todayKey = useMemo(() => toLocalDateString(nowTick), [nowTick]);
+
+  // F11：挂载、前台恢复与跨自然日时先归一化当日清单，彻底消除进程驻留跨天显示昨晚进度的问题
+  useEffect(() => {
+    ensureRitualDateCurrent(new Date());
+    return subscribeAppResume(() => {
+      ensureRitualDateCurrent(new Date());
+    });
+  }, [todayKey]);
+
+  const completedRitualIds = useMemo(
+    () =>
+      getActiveRitualIds(
+        {
+          completedLessonIds,
+          ritualDate,
+          completedRitualIds: rawCompletedRitualIds,
+          preferredBreathMode: '478',
+        },
+        nowTick,
+      ),
+    [completedLessonIds, ritualDate, rawCompletedRitualIds, nowTick],
+  );
 
   const handleToggleBedtimeMusic = async () => {
     tapTick();

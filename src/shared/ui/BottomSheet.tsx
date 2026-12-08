@@ -65,7 +65,9 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
   const bodyRef = useRef<HTMLDivElement>(null);
   const backdropRef = useRef<HTMLDivElement>(null);
   const dismissTimerRef = useRef<number | null>(null);
+  const snapResetTimerRef = useRef<number | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [entered, setEntered] = useState(false);
 
   const dragRef = useRef<{
     pointerId: number;
@@ -76,12 +78,42 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
     active: boolean;
   } | null>(null);
 
-  // 打开时重置内联 transform；关闭或卸载时清掉延迟关闭定时器，防连击/重开误关
+  const springBack = () => {
+    if (sheetRef.current) {
+      sheetRef.current.style.transition = 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)';
+      sheetRef.current.style.transform = 'translate3d(0, 0, 0)';
+    }
+    if (backdropRef.current) {
+      backdropRef.current.style.transition = 'opacity 200ms ease-out';
+      backdropRef.current.style.opacity = '1';
+    }
+    if (snapResetTimerRef.current !== null) {
+      window.clearTimeout(snapResetTimerRef.current);
+    }
+    snapResetTimerRef.current = window.setTimeout(() => {
+      snapResetTimerRef.current = null;
+      if (!dragRef.current && sheetRef.current) {
+        sheetRef.current.style.transition = '';
+        sheetRef.current.style.transform = '';
+      }
+      if (!dragRef.current && backdropRef.current) {
+        backdropRef.current.style.transition = '';
+        backdropRef.current.style.opacity = '';
+      }
+    }, 250);
+  };
+
+  // 打开时重置内联 transform；入场动画仅首次播完后摘除，防止拖拽结束反复重播 sheet-enter；关闭/卸载清理定时器
   useEffect(() => {
     if (!open) {
+      setEntered(false);
       if (dismissTimerRef.current !== null) {
         window.clearTimeout(dismissTimerRef.current);
         dismissTimerRef.current = null;
+      }
+      if (snapResetTimerRef.current !== null) {
+        window.clearTimeout(snapResetTimerRef.current);
+        snapResetTimerRef.current = null;
       }
       return;
     }
@@ -91,16 +123,66 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
     }
     if (backdropRef.current) {
       backdropRef.current.style.opacity = '';
+      backdropRef.current.style.transition = '';
     }
     dragRef.current = null;
     setDragging(false);
+    const enterTimer = window.setTimeout(() => setEntered(true), 280);
     return () => {
+      window.clearTimeout(enterTimer);
       if (dismissTimerRef.current !== null) {
         window.clearTimeout(dismissTimerRef.current);
         dismissTimerRef.current = null;
       }
+      if (snapResetTimerRef.current !== null) {
+        window.clearTimeout(snapResetTimerRef.current);
+        snapResetTimerRef.current = null;
+      }
     };
   }, [open]);
+
+  // 兜底监听 window pointerup / pointercancel：手指滑出抽屉区域或系统打断时绝不卡死半屏
+  useEffect(() => {
+    if (!open) return;
+    const onWinEnd = (e: PointerEvent) => {
+      const d = dragRef.current;
+      if (!d || d.pointerId !== e.pointerId) return;
+      dragRef.current = null;
+      if (!d.active) return;
+      setDragging(false);
+      if (e.type === 'pointercancel') {
+        springBack();
+        return;
+      }
+      const totalDy = e.clientY - d.startY;
+      const elapsed = Math.max(16, performance.now() - d.startTs);
+      const velocity = totalDy / elapsed;
+      if (shouldDismissSheet(totalDy, velocity)) {
+        hapticStep();
+        if (sheetRef.current) {
+          sheetRef.current.style.transition = 'transform 180ms cubic-bezier(0.32, 0.72, 0, 1)';
+          sheetRef.current.style.transform = 'translate3d(0, 100%, 0)';
+        }
+        if (backdropRef.current) {
+          backdropRef.current.style.transition = 'opacity 180ms ease-out';
+          backdropRef.current.style.opacity = '0';
+        }
+        if (dismissTimerRef.current !== null) window.clearTimeout(dismissTimerRef.current);
+        dismissTimerRef.current = window.setTimeout(() => {
+          dismissTimerRef.current = null;
+          onClose();
+        }, 165);
+      } else {
+        springBack();
+      }
+    };
+    window.addEventListener('pointerup', onWinEnd);
+    window.addEventListener('pointercancel', onWinEnd);
+    return () => {
+      window.removeEventListener('pointerup', onWinEnd);
+      window.removeEventListener('pointercancel', onWinEnd);
+    };
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -148,6 +230,12 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
     if (!d.active) return;
     setDragging(false);
 
+    // F27：系统取消手势只回弹抽屉并保留未保存表单草稿，绝不误触发 onClose()
+    if (e.type === 'pointercancel') {
+      springBack();
+      return;
+    }
+
     const totalDy = e.clientY - d.startY;
     const elapsed = Math.max(16, performance.now() - d.startTs);
     const velocity = totalDy / elapsed;
@@ -170,14 +258,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
         onClose();
       }, 165);
     } else {
-      if (sheetRef.current) {
-        sheetRef.current.style.transition = 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)';
-        sheetRef.current.style.transform = 'translate3d(0, 0, 0)';
-      }
-      if (backdropRef.current) {
-        backdropRef.current.style.transition = 'opacity 200ms ease-out';
-        backdropRef.current.style.opacity = '1';
-      }
+      springBack();
     }
   };
 
@@ -203,7 +284,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
         className={`relative z-10 w-full max-w-lg ${theme.surfaceElevated} border-t sm:border ${theme.cardBorder} rounded-t-[28px] sm:rounded-[28px] sheet-specular max-h-full sheet-max-h flex flex-col overflow-hidden ${
-          dragging ? '' : 'animate-sheet-enter'
+          dragging || entered ? '' : 'animate-sheet-enter'
         }`}
       >
         {/* 顶部手势拖拽抓手 */}

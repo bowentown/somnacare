@@ -59,7 +59,7 @@ export function weekKeyOf(now: Date): string {
   return `${monday.getFullYear()}-${monday.getMonth() + 1}-${monday.getDate()}`;
 }
 
-async function ensureChannelAndPerm(): Promise<boolean> {
+async function ensureChannelAndPerm(interactive = false): Promise<boolean> {
   const pl = plugin();
   if (!pl) return false;
   try {
@@ -67,7 +67,7 @@ async function ensureChannelAndPerm(): Promise<boolean> {
     if (perm?.display !== 'granted') {
       let prompted = false;
       try { prompted = localStorage.getItem('somnacare_proposal_notif_prompted') === '1'; } catch { /* ignore */ }
-      if (prompted) return false;
+      if (prompted && !interactive) return false;
       try { localStorage.setItem('somnacare_proposal_notif_prompted', '1'); } catch { /* ignore */ }
       perm = await pl.requestPermissions?.();
     }
@@ -91,13 +91,17 @@ async function ensureChannelAndPerm(): Promise<boolean> {
  * 晨间确认提醒：nightKey = 监测开始时刻的夜归属键（nightKeyOfBed(now)）。
  * 幂等（每夜至多一条）；用户开关关闭 / Web / 权限拒绝 → false 静默降级。
  */
-export async function scheduleMorningConfirmNotify(nightKey: string, now: Date = new Date()): Promise<boolean> {
+export async function scheduleMorningConfirmNotify(
+  nightKey: string,
+  now: Date = new Date(),
+  interactive = false,
+): Promise<boolean> {
   const pl = plugin();
   if (!pl) return false;
   try {
     if (localStorage.getItem(MORNING_ENABLED) === '0') return false;
     if (localStorage.getItem(MORNING_KEY) === nightKey) return true;
-    if (!(await ensureChannelAndPerm())) return false;
+    if (!(await ensureChannelAndPerm(interactive))) return false;
     await pl.schedule?.({
       notifications: [{
         id: dayId(nightKey, MORNING_MIN_ID),
@@ -118,35 +122,94 @@ export async function scheduleMorningConfirmNotify(nightKey: string, now: Date =
 /** 记录保存即撤销（id 与调度同规则：以记录的夜归属日期推导，构造上对齐） */
 export function cancelMorningConfirmNotify(nightKey: string): void {
   const pl = plugin();
+  try {
+    if (localStorage.getItem(MORNING_KEY) === nightKey) {
+      localStorage.removeItem(MORNING_KEY);
+    }
+  } catch { /* ignore */ }
   if (!pl) return;
   try { void pl.cancel?.({ notifications: [{ id: dayId(nightKey, MORNING_MIN_ID) }] }); } catch { /* ignore */ }
 }
 
+/** F09：关闭晨间确认开关时撤销全部待发送晨间通知并清理去重标记，重新开启后可正常重排 */
+export async function cancelAllMorningConfirmNotifies(): Promise<void> {
+  const ids = new Set<number>();
+  try {
+    const savedKey = localStorage.getItem(MORNING_KEY);
+    if (savedKey) ids.add(dayId(savedKey, MORNING_MIN_ID));
+    localStorage.removeItem(MORNING_KEY);
+  } catch { /* ignore */ }
+  const pl = plugin();
+  if (!pl) return;
+  try {
+    const pending = await pl.getPending?.();
+    for (const n of pending?.notifications ?? []) {
+      const id = Number(n?.id);
+      if (
+        (Number.isFinite(id) && id >= MORNING_MIN_ID && id < RECALL_MIN_ID) ||
+        n?.extra?.kind === 'morning-confirm'
+      ) {
+        if (Number.isFinite(id)) ids.add(id);
+      }
+    }
+    if (ids.size > 0) {
+      await pl.cancel?.({ notifications: [...ids].map((id) => ({ id })) });
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+/** F09：关闭断记召回开关时撤销已排待发送召回通知并清理周去重标记，重新开启后可按需重排 */
+export async function cancelRecallNotify(): Promise<void> {
+  recallSyncSeq += 1;
+  try { localStorage.removeItem(RECALL_WEEK_KEY); } catch { /* ignore */ }
+  const pl = plugin();
+  if (!pl) return;
+  try {
+    await pl.cancel?.({ notifications: [{ id: RECALL_MIN_ID }] });
+  } catch {
+    /* ignore */
+  }
+}
+
+let recallSyncSeq = 0;
+
 /**
  * 断记召回（App 打开时同步一次）：missedDays ≥2 → 排本周 21:00 一条；
- * 恢复记录（missed <2）→ 撤销。从未记录过的新用户不召回（断更无从谈起）。
+ * 恢复记录（missed <2）或关闭开关 → 撤销。从未记录过的新用户不召回（断更无从谈起）。
  */
-export async function syncRecallNotify(records: SleepRecord[], now: Date = new Date()): Promise<'scheduled' | 'cancelled' | 'noop'> {
+export async function syncRecallNotify(
+  records: SleepRecord[],
+  now: Date = new Date(),
+  interactive = false,
+): Promise<'scheduled' | 'cancelled' | 'noop'> {
   const pl = plugin();
   if (!pl) return 'noop';
+  const mySeq = ++recallSyncSeq;
   try {
-    if (localStorage.getItem(RECALL_ENABLED) === '0') return 'noop';
+    if (localStorage.getItem(RECALL_ENABLED) === '0') {
+      // F09：开关关闭时必须撤销系统队列中已排的召回通知并清掉周标记，而不是只返回 noop 留着旧通知照响
+      await pl.cancel?.({ notifications: [{ id: RECALL_MIN_ID }] });
+      try { localStorage.removeItem(RECALL_WEEK_KEY); } catch { /* ignore */ }
+      return 'cancelled';
+    }
     const hasNights = records.some((r) => r.kind !== 'nap');
     const missed = hasNights ? petContext(records, now).missedDays : 0;
     if (missed < 2) {
       await pl.cancel?.({ notifications: [{ id: RECALL_MIN_ID }] });
+      if (mySeq !== recallSyncSeq) return 'noop';
       try { localStorage.removeItem(RECALL_WEEK_KEY); } catch { /* ignore */ }
       return 'cancelled';
     }
     const weekKey = weekKeyOf(now);
     if (localStorage.getItem(RECALL_WEEK_KEY) === weekKey) return 'noop';
-    // 先占位再调度（第 124 轮）：StrictMode 双调 effect 时第二次读到占位即
-    // noop——否则同一周会排两条召回。调度失败回滚占位，下轮补排。
-    // ★ 权限拒绝也是失败（第 135 轮修正）：ensureChannelAndPerm 返回 false
-    //   是【正常返回值】不走 catch——占位必须同样回滚，否则用户本周授权后
-    //   也不会再补排（实测复现）。
     try { localStorage.setItem(RECALL_WEEK_KEY, weekKey); } catch { /* ignore */ }
-    if (!(await ensureChannelAndPerm())) {
+    if (!(await ensureChannelAndPerm(interactive))) {
+      try { localStorage.removeItem(RECALL_WEEK_KEY); } catch { /* ignore */ }
+      return 'noop';
+    }
+    if (mySeq !== recallSyncSeq || localStorage.getItem(RECALL_ENABLED) === '0') {
       try { localStorage.removeItem(RECALL_WEEK_KEY); } catch { /* ignore */ }
       return 'noop';
     }
@@ -160,8 +223,8 @@ export async function syncRecallNotify(records: SleepRecord[], now: Date = new D
         extra: { kind: 'recall', weekKey },
       }],
     });
-    return 'scheduled';   // schedule 抛错会走外层 catch 回滚占位；不抛即成功
-  } catch (e) {
+    return 'scheduled';
+  } catch {
     try { localStorage.removeItem(RECALL_WEEK_KEY); } catch { /* ignore */ }
     return 'noop';
   }

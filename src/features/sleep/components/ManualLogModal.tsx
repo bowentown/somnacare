@@ -2,11 +2,14 @@ import React, { useEffect, useState } from 'react';
 import { Moon, Clock, Check, Smartphone, Coffee, Bath, Flower2, BookOpen, Dumbbell, Wine, Utensils, Sunrise, CloudSun, CloudFog } from 'lucide-react';
 import { HABIT_OPTIONS as HABIT_CATALOG_LIST } from '../../intervention/utils/habitCatalog';
 import { buildRecordFromWindow } from '../utils/recordBuilder';
+import { isNap } from '../utils/recordFilter';
+import { markProposalHandledGlobal } from '../utils/proposalUnlock';
+import { cancelProposalNotification } from '../utils/proposalNotify';
 
 const habitCatalogById: Record<string, { id: string; label: string }> = Object.fromEntries(HABIT_CATALOG_LIST.map((h) => [h.id, h]));
 import { SleepRecord, WakingMood } from '../../../shared/types/sleep';
 import { APP_THEMES, ThemeConfig } from '../../../shared/theme/themeStyles';
-import { BottomSheet } from '../../../shared/ui';
+import { BottomSheet, confirmDialog } from '../../../shared/ui';
 import { tapTick } from '../../../shared/utils/haptics';
 
 interface ManualLogModalProps {
@@ -19,6 +22,8 @@ interface ManualLogModalProps {
   initialDate?: string;
   initialBedtime?: string;
   initialWakeTime?: string;
+  /** F04：若来自自动提议「改一下」，仅在保存成功后才标记提议已处理 */
+  proposalTargetDate?: string;
   /** 编辑既有记录（第 122 轮）：全字段预填 + 幂等保存（沿用原 id）。
    *  与 initial* 互补：补录走 initial*，编辑走 editing。 */
   editing?: SleepRecord;
@@ -54,6 +59,7 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
   initialDate,
   initialBedtime,
   initialWakeTime,
+  proposalTargetDate,
   editing,
   chronotype = 'night',
 }) => {
@@ -132,7 +138,7 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
     );
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
     // 清空的 <input type="time"> 会让 setHours 产出 NaN（落库成 null、
     // 首页渲染「NaN小时」）；清空的日期会被清洗丢弃——先挡住并提示
     setError(null);
@@ -164,7 +170,7 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
     // → 次日凌晨（date=bed 那晚的夜归属键，与 builder 的 date 推导对齐）。
     const [bH, bM] = bedtime.split(':').map(Number);
     const [wH, wM] = wakeTime.split(':').map(Number);
-    const bedAhead = bH >= 12 ? 0 : 1;                    // 凌晨放下 = date 的次一日历日
+    const bedAhead = chronotype === 'day' ? 0 : bH >= 12 ? 0 : 1; // 夜间口径下凌晨放下 = date 次一日历日
     const bedDate = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() + bedAhead, bH, bM, 0, 0);
     const startMs = bedDate.getTime();
     // 跨日直接用日历字段 +1 天构造，避免 DST 切换日 +86400000ms 产生 ±1h 偏移
@@ -174,13 +180,22 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
     }
     const wakeMs = wakeDate.getTime();
 
+    // F23 延伸：用户编辑原本自动采纳（usage）的记录且修改了日期或起卧时刻，应归为 manual 独立真值，不再冒充一键采纳
+    const editedTimeChanged =
+      !!editing &&
+      (date !== editing.date || bedtime !== editing.bedtime || wakeTime !== editing.wakeTime);
+    const resolvedSource =
+      editing && editing.recordSource === 'usage' && editedTimeChanged
+        ? 'manual'
+        : editing?.recordSource ?? 'manual';
+
     const built = buildRecordFromWindow({
       sleepStartMs: startMs,
       wakeMs,
       targetDurationHours,
       priorRecords: records,
       id: editing?.id ?? `manual-${Date.now()}`,
-      recordSource: editing?.recordSource ?? 'manual',
+      recordSource: resolvedSource,
       chronotype,
       userLatencyMinutes: latencyMinutes,
       userWakeCount: wakeCount,
@@ -191,9 +206,31 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
     });
     const record: SleepRecord = { ...built.record, date };   // date = 用户所选"哪一晚"（夜归属语义下与 builder 推导一致，显式保留选择权）
 
+    // F01：目标日期已存在另一条不同 ID 的夜睡记录时，必须经用户明确确认后才允许覆盖（防止静默丢失另一晚与梦记）
+    if (!isNap(record)) {
+      const conflict = (records ?? []).find(
+        (r) => r.id !== record.id && r.date === record.date && !isNap(r),
+      );
+      if (conflict) {
+        const dreamHint = conflict.dreamNotes ? '（包含已写梦境笔记）' : '';
+        const ok = await confirmDialog({
+          title: '确认覆盖已有记录',
+          message: `${record.date} 已有另一条夜睡记录（${conflict.bedtime} – ${conflict.wakeTime}，${conflict.sleepScore} 分）${dreamHint}。继续保存将用当前记录替换它，原记录无法恢复，确定覆盖？`,
+          confirmText: '确认覆盖',
+          danger: true,
+        });
+        if (!ok) return;
+      }
+    }
+
     tapTick();
     const saved = onSaveRecord(record);
     if (saved === false) return;
+    // F04：仅当补录保存真正落盘成功后，才标记来源自动提议已处理并撤销通知
+    if (proposalTargetDate) {
+      markProposalHandledGlobal(proposalTargetDate);
+      cancelProposalNotification(proposalTargetDate);
+    }
     onClose();
   };
 
@@ -222,7 +259,7 @@ export const ManualLogModal: React.FC<ManualLogModalProps> = ({
           )}
           <button
             type="button"
-            onClick={handleSave}
+            onClick={() => void handleSave()}
             aria-label={isEditing ? '保存修改' : '保存记录并更新睡眠趋势'}
             className={`w-full py-3 rounded-2xl ${accentBg} ${accentFg} font-semibold text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition-transform transition-colors cursor-pointer`}
           >

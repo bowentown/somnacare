@@ -83,6 +83,10 @@ export const DesktopLyricConfigSheet: React.FC<DesktopLyricConfigSheetProps> = (
       setNeedPermissionNotice(true);
       return;
     }
+    if (!res.ok) {
+      showToast('桌面歌词设置未能生效，请稍后重试');
+      return;
+    }
     if (typeof res.hasPermission === 'boolean') {
       setHasPermission(res.hasPermission);
     }

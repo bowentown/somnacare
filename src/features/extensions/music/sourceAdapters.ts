@@ -1,6 +1,7 @@
 import { getOrBootLxSandbox } from './lxSandboxRunner';
 import { musicHttpRequest, normalizeMusicHttpsUrl } from './nativeMusicBridge';
 import {
+  assertMusicHttpOk,
   buildQualityFallbackOrder,
   buildSubsonicAuthParams,
   fillUrlTemplate,
@@ -8,9 +9,11 @@ import {
   inferExtFromUrl,
   md5Hex,
   normalizeTrackList,
+  parseJsonHttpResponse,
   pickBestCrossPlatformMatch,
   searchPublicMetadataForPlatform,
 } from './platformSearch';
+import { isPrivateMusicTrack } from './musicStore';
 import {
   decodeBase64Utf8,
   decodeHtmlEntities,
@@ -74,7 +77,7 @@ export async function searchTracks(
     params.set('albumCount', '0');
     params.set('artistCount', '0');
     const res = await musicHttpRequest({ url: `${cleanBase}/rest/search3.view?${params.toString()}` });
-    const json = JSON.parse(res.body);
+    const json = parseJsonHttpResponse(res, 'Subsonic 搜索');
     const resp = json?.['subsonic-response'];
     if (resp?.status === 'failed') {
       throw new Error(resp?.error?.message || 'Subsonic 鉴权或查询失败');
@@ -88,6 +91,7 @@ export async function searchTracks(
         id: `${source.id}:custom:${rawId}`,
         rawId,
         sourceId: source.id,
+        sourceKind: 'subsonic',
         platform: 'custom',
         title: String(s.title || '未知曲目'),
         artist: String(s.artist || '未知艺人'),
@@ -107,7 +111,7 @@ export async function searchTracks(
     const headers: Record<string, string> = {};
     if (source.authHeader) headers.Authorization = source.authHeader;
     const res = await musicHttpRequest({ url, headers });
-    const json = JSON.parse(res.body);
+    const json = parseJsonHttpResponse(res, '自定义音源搜索');
     const list: unknown[] = Array.isArray(json)
       ? json
       : Array.isArray(json?.data)
@@ -119,7 +123,7 @@ export async function searchTracks(
             : Array.isArray(json?.result?.songs)
               ? json.result.songs
               : [];
-    return normalizeTrackList(list, source.id, 'custom');
+    return normalizeTrackList(list, source.id, 'custom', 'custom_http');
   }
 
   // lx_script 模式
@@ -132,9 +136,17 @@ export async function searchTracks(
   if (source.customSearchUrl) {
     const url = fillUrlTemplate(source.customSearchUrl, { query: trimmed, platform: targetPlatform });
     const res = await musicHttpRequest({ url });
-    const json = JSON.parse(res.body);
-    const list = Array.isArray(json) ? json : json?.data || json?.list || json?.songs || [];
-    if (Array.isArray(list)) return normalizeTrackList(list, source.id, targetPlatform);
+    const json = parseJsonHttpResponse(res, '自定义搜索');
+    const list = Array.isArray(json)
+      ? json
+      : Array.isArray(json?.data)
+        ? json.data
+        : Array.isArray(json?.list)
+          ? json.list
+          : Array.isArray(json?.songs)
+            ? json.songs
+            : [];
+    return normalizeTrackList(list, source.id, targetPlatform, 'lx_script');
   }
 
   const declaredMeta = source.lxSources?.[targetPlatform];
@@ -203,6 +215,7 @@ export async function resolveTrackStream(
     const headers: Record<string, string> = {};
     if (source.authHeader) headers.Authorization = source.authHeader;
     const res = await musicHttpRequest({ url: endpoint, headers });
+    assertMusicHttpOk(res, '自定义播放解析');
     let resolvedUrl = '';
     try {
       const json = JSON.parse(res.body);
@@ -223,6 +236,10 @@ export async function resolveTrackStream(
   }
 
   // lx_script：通过隔离沙箱调用 action: 'musicUrl'，音质逐级回退 + 跨平台静默换源兜底
+  // F02 纵深防御：禁止私有曲库曲目越界落入公开 LX 脚本检索与解析
+  if (isPrivateMusicTrack(track)) {
+    throw new Error('该曲目所属的私有音源已移除，无法改绑至其他音源播放');
+  }
   if (!source.scriptCode) throw new Error('洛雪音源脚本缺失');
   const sandbox = await getOrBootLxSandbox(source.id, source.scriptCode);
 

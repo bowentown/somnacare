@@ -2,16 +2,24 @@ import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { useMinuteTick } from '../../../shared/hooks/useMinuteTick';
 import { createPortal } from 'react-dom';
 import { Moon, Sun, AlertTriangle, Zap, Coffee } from 'lucide-react';
-import { toLocalDateString, localDateOffset } from '../../../shared/utils/dateUtils';
+import { toLocalDateString, localDateOffset, nightKeyOfBed } from '../../../shared/utils/dateUtils';
 import { SleepRecord, UserProfile } from '../../../shared/types/sleep';
 import { formatDurationChinese } from '../utils/sleepScore';
 import { buildRecordFromWindow } from '../utils/recordBuilder';
+import { nightsOnly } from '../utils/recordFilter';
 import { Smartphone } from 'lucide-react';
 import { computeProposal, computeModelProposal, type Proposal } from '../utils/proposal';
 import { recordEngineRun, recordAdjustment, recordNegativeLabel } from '../utils/modelShadow';
 import { ensureUsageLoaded, subscribeUsage, getCachedUsageDays } from '../utils/usageStore';
 import { getScreenOnEventsCacheAt, queryScreenOnEvents, usageHasPermission, usageOpenSettings } from '../utils/usageSignal';
-import { clearProposalUnlock, getProposalUnlock, initProposalUnlockFromStorage, subscribeProposalUnlock } from '../utils/proposalUnlock';
+import {
+  clearProposalUnlock,
+  getProposalUnlock,
+  initProposalUnlockFromStorage,
+  subscribeProposalHandled,
+  subscribeProposalUnlock,
+} from '../utils/proposalUnlock';
+import { cancelMorningConfirmNotify } from '../utils/careNotifications';
 import { recordResumeOutcome, subscribeAppResume } from '../../../shared/utils/appResume';
 import {
   cancelProposalNotification,
@@ -21,7 +29,7 @@ import {
   subscribeProposalAction,
   type ProposalAction,
 } from '../utils/proposalNotify';
-import { openTrendsForDate, uiStore } from '../../../shared/store/uiStore';
+import { openTrendsForDate, openTrendsForRecord, uiStore } from '../../../shared/store/uiStore';
 import { isNativePlatform } from '../utils/nativeAlarmScheduler';
 import { ThemeConfig } from '../../../shared/theme/themeStyles';
 import { useModalA11y } from '../../../shared/utils/modalA11y';
@@ -40,7 +48,12 @@ interface OneTapSleepTrackerProps {
   records?: SleepRecord[];
   userProfile?: UserProfile;
   /** "改一下"通路：请求打开预填好的手动补录弹窗 */
-  onOpenManualLogPrefilled?: (p: { date: string; bedtime: string; wakeTime: string }) => void;
+  onOpenManualLogPrefilled?: (p: {
+    date: string;
+    bedtime: string;
+    wakeTime: string;
+    proposalTargetDate?: string;
+  }) => void;
   /** 监测开始回调（第 124 轮）：App 用来排晨间确认通知 */
   onMonitoringStart?: () => void;
   /** 记录方式（手动/自动）等卡片内偏好持久化 */
@@ -117,6 +130,8 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
     return getProposalUnlock();
   });
   useEffect(() => subscribeProposalUnlock(setUnlockedDate), []);
+  // F04：订阅手动补录保存成功后的提议消费广播，确保取消编辑不吞掉原提议、保存成功后即时收起
+  useEffect(() => subscribeProposalHandled((d) => setHandledDate(d)), []);
   // 通知动作待办（第 56 轮）：冷启动先读盘，运行中由订阅即时送达
   const [pendingAction, setPendingAction] = useState<ProposalAction | null>(() => consumeProposalAction());
   useEffect(() => subscribeProposalAction(setPendingAction), []);
@@ -366,12 +381,13 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
 
   const handleEditProposal = () => {
     if (!adjustedProposal) return;
+    // F04：打开编辑只传递草稿与来源日期，绝不提前消费提议；仅当用户真正保存成功后才标记已处理
     onOpenManualLogPrefilled?.({
       date: adjustedProposal.targetDate,
       bedtime: adjustedProposal.bedtime,
       wakeTime: adjustedProposal.wakeTime,
+      proposalTargetDate: visibleProposal?.targetDate ?? adjustedProposal.targetDate,
     });
-    markHandled();
   };
 
   // 「不是我的睡眠」= 否定标注（第 56 轮）：该夜进负样本统计，不再只是静默隐藏
@@ -512,6 +528,12 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
       danger: true,
     });
     if (!ok) return;
+    // F09 延伸：主动放弃夜间监测时同步撤掉该夜预排的次日 09:00 晨间确认通知
+    if (sleepStartTime) {
+      cancelMorningConfirmNotify(
+        nightKeyOfBed(sleepStartTime, (userProfile?.chronotype ?? 'night') === 'day' ? 'day' : 'night'),
+      );
+    }
     localStorage.removeItem('somnacare_bedtime_start');
     setSleepStartTime(null);
     uiStore.setState({ sleepStartSignal: 0 });
@@ -812,7 +834,16 @@ export const OneTapSleepTracker: React.FC<OneTapSleepTrackerProps> = React.memo(
               type="button"
               onClick={() => {
                 setShowSummaryModal(false);
-                openTrendsForDate(completedRecord.date);
+                // F06：小睡或超过近 7 晚范围的夜睡按记录 ID 打开完整详情抽屉，避免趋势月晷静默落到另一晚或空态
+                const recent7NightIds = new Set(nightsOnly(records).slice(0, 7).map((r) => r.id));
+                if (completedRecord.kind === 'nap' || !recent7NightIds.has(completedRecord.id)) {
+                  openTrendsForRecord(
+                    completedRecord.id,
+                    completedRecord.kind === 'nap' ? undefined : completedRecord.date,
+                  );
+                } else {
+                  openTrendsForDate(completedRecord.date);
+                }
               }}
               className={`w-full py-3 rounded-xl ${theme.accentBg} ${theme.accentFg} font-black text-sm transition-colors cursor-pointer shadow-lg`}
             >

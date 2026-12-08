@@ -1,5 +1,6 @@
 import type { ChatMessage, SleepRecord, UserProfile } from '../../../shared/types/sleep';
 import { classifyIntent, generateLocalChatReply } from './clinicalSleepEngine';
+import { validateCoachReplyFacts } from './coachFactGuard';
 import { nightsOnly } from '../../sleep/utils/recordFilter';
 import { fetchJsonWithTimeout } from '../../../shared/utils/fetchJson';
 import {
@@ -208,6 +209,19 @@ export async function dispatchCoachChat(params: SendCoachChatParams): Promise<vo
         const rawContent = dsData.choices?.[0]?.message?.content;
         const replyText = rawContent?.replace(/\*\*/g, '').replace(/(?<![a-zA-Z])\*(?![a-zA-Z\s])/g, '');
         if (replyText && replyText.trim()) {
+          // F17：云端回复落库前过结构化个人事实校验，编造评分/时长/占比或零记录胡编一律拒收并退回本地规则引擎
+          const factCheck = validateCoachReplyFacts(replyText, records, personalCtx);
+          if (!factCheck.ok) {
+            console.warn('[chat] 云端回复未通过个人睡眠事实校验，已回退本地临床规则引擎:', factCheck.reason);
+            onCloudError?.('云端回复包含无法核实的个人睡眠数字，已自动切回本地规则引擎作答');
+            onProviderNameChange('本地临床规则引擎');
+            const fallbackReply = generateLocalChatReply(text, latestRecord, records);
+            updateMessages((prev) => [
+              ...prev,
+              { id: `ai-${Date.now()}`, role: 'assistant', content: fallbackReply, timestamp: makeTime() },
+            ]);
+            return;
+          }
           onCloudError?.(null);
           updateMessages((prev) => [
             ...prev,

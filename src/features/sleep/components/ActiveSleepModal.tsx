@@ -62,6 +62,9 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
 
   // Finish review state
   const [isWakingUp, setIsWakingUp] = useState(false);
+  // F07：点击「我醒了」瞬间冻结结束时间戳，填表或保存失败重试均复用同一时刻，不把填晨检耗时计入睡眠
+  const [wakeCapturedAt, setWakeCapturedAt] = useState<number | null>(null);
+  const wakeCapturedAtRef = useRef<number | null>(null);
   const [selectedMood, setSelectedMood] = useState<WakingMood>('refreshed');
   const [dreamNotes, setDreamNotes] = useState('');
   const [wakeCount, setWakeCount] = useState(1);
@@ -122,6 +125,8 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
     setStartTime(new Date(startTimestamp));
     setElapsedSeconds(0);
     setIsWakingUp(false);
+    setWakeCapturedAt(null);
+    wakeCapturedAtRef.current = null;
     // 每次重新开启监测会话时清空上次残留的晨检表单与声级历史，避免跨夜串用梦境/习惯/滑块状态
     setSelectedMood('refreshed');
     setDreamNotes('');
@@ -396,14 +401,7 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
     }
   };
 
-  const handleFinishSleep = () => {
-    tapTick();
-    sleepAudio.stop();
-    setIsAudioPlaying(false);
-
-    const endTime = new Date();
-
-    // 结算时若正好处于已确认的连续高噪段（尚未满 5s 静音封段），将其一并落入声事件清单
+  const flushPendingSoundEvent = () => {
     const pendingEv = soundEventRef.current;
     if (pendingEv.startAt !== 0 && pendingEv.confirmed && pendingEv.peak >= 45 && soundEventsRef.current.length < 50) {
       const d = new Date(pendingEv.startAt);
@@ -414,6 +412,39 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
       });
       soundEventRef.current = { startAt: 0, peak: 0, lastLoud: 0, confirmed: false };
     }
+  };
+
+  /** F07：点击「我醒了」立刻锁定结束时刻并停止助眠音与枕边录音，填表耗时不再计入睡眠时长 */
+  const handleEnterWakeup = () => {
+    tapTick();
+    const captured = Date.now();
+    wakeCapturedAtRef.current = captured;
+    setWakeCapturedAt(captured);
+    sleepAudio.stop();
+    setIsAudioPlaying(false);
+    flushPendingSoundEvent();
+    stopNoiseDetection();
+    setIsWakingUp(true);
+  };
+
+  /** 误点「我醒了」时允许返回继续睡眠监测，解除锁定时刻并恢复环境声监测 */
+  const handleResumeSleeping = () => {
+    tapTick();
+    wakeCapturedAtRef.current = null;
+    setWakeCapturedAt(null);
+    setIsWakingUp(false);
+    startNoiseDetection();
+  };
+
+  const handleFinishSleep = () => {
+    tapTick();
+    sleepAudio.stop();
+    setIsAudioPlaying(false);
+
+    const endMs = wakeCapturedAtRef.current ?? wakeCapturedAt ?? Date.now();
+
+    // 结算时若正好处于已确认的连续高噪段（尚未满 5s 静音封段），将其一并落入声事件清单
+    flushPendingSoundEvent();
 
     // 共享构建器（recordBuilder）：16h 截断 / kind 归类 / "分期-评分-字段同源"
     // 都只在那一处实现。此前这里留了第三份内联构建：无 kind 的"夜睡"会在
@@ -421,7 +452,7 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
     // 且评分用硬编码 latency=14、落库却是用户滑块值，详情页自相矛盾。
     const built = buildRecordFromWindow({
       sleepStartMs: startTime.getTime(),
-      wakeMs: endTime.getTime(),
+      wakeMs: endMs,
       targetDurationHours,
       priorRecords: records,
       id: `sleep-${Date.now()}`,
@@ -682,6 +713,11 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
       ) : (
         <ActiveSleepWakeupForm
           theme={theme}
+          wakeTimeLabel={
+            wakeCapturedAt
+              ? `${String(new Date(wakeCapturedAt).getHours()).padStart(2, '0')}:${String(new Date(wakeCapturedAt).getMinutes()).padStart(2, '0')}`
+              : undefined
+          }
           selectedMood={selectedMood}
           onSelectMood={setSelectedMood}
           wakeCount={wakeCount}
@@ -698,6 +734,7 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
           dreamNotes={dreamNotes}
           onChangeDreamNotes={setDreamNotes}
           onConfirmFinish={handleFinishSleep}
+          onResumeSleep={handleResumeSleeping}
         />
       )}
 
@@ -705,7 +742,7 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
       {!isWakingUp && (
         <div className="relative z-10 pt-4 flex flex-col gap-2.5 max-w-xs mx-auto w-full">
           <button
-            onClick={() => setIsWakingUp(true)}
+            onClick={handleEnterWakeup}
             className={`w-full py-3.5 px-4 rounded-2xl ${theme.accentBg} ${theme.accentFg} font-semibold text-sm shadow-xl flex items-center justify-center gap-2 active:scale-[0.98] transition-transform transition-colors`}
           >
             <Sparkles className="w-4 h-4 opacity-80" />

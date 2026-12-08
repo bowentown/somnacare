@@ -34,6 +34,7 @@ export const MusicSearchPanel: React.FC<MusicSearchPanelProps> = ({
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [emptyHint, setEmptyHint] = useState<string | null>(null);
   const [results, setResults] = useState<MusicTrack[]>([]);
   const [selectedPlatform, setSelectedPlatform] = useState<LxPlatformCode | undefined>(undefined);
   // 请求代次与挂载守卫：切换音源、切换平台、再次发起搜索或卸载后，所有晚到的旧响应/旧报错一律丢弃
@@ -84,16 +85,22 @@ export const MusicSearchPanel: React.FC<MusicSearchPanelProps> = ({
     const reqPlatform = selectedPlatform;
     setSearching(true);
     setSearchError(null);
+    setEmptyHint(null);
     try {
       const list = await searchTracks(reqSource, q, reqPlatform);
       if (!mountedRef.current || searchSeqRef.current !== seq) return;
       setResults(list);
       if (list.length === 0) {
-        setSearchError('未找到匹配的曲目，可尝试更换关键词或切换音源平台');
+        setEmptyHint('未找到匹配的曲目，可尝试更换关键词或切换音源平台');
       }
     } catch (err) {
       if (!mountedRef.current || searchSeqRef.current !== seq) return;
-      setSearchError(err instanceof Error ? err.message : '搜索失败，请检查音源网络配置');
+      const raw = err instanceof Error ? err.message : '';
+      const friendly =
+        !raw || /Failed to fetch|NetworkError|Load failed|AbortError|SyntaxError/i.test(raw)
+          ? '搜索请求失败，请检查网络连接或音源接口配置'
+          : raw;
+      setSearchError(friendly);
       setResults([]);
     } finally {
       if (mountedRef.current && searchSeqRef.current === seq) {
@@ -147,6 +154,7 @@ export const MusicSearchPanel: React.FC<MusicSearchPanelProps> = ({
                   setActiveSource(s.id);
                   setResults([]);
                   setSearchError(null);
+                  setEmptyHint(null);
                 }}
                 className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
                   active
@@ -178,6 +186,7 @@ export const MusicSearchPanel: React.FC<MusicSearchPanelProps> = ({
                   setSelectedPlatform(plat);
                   setResults([]);
                   setSearchError(null);
+                  setEmptyHint(null);
                 }}
                 className={`px-2.5 py-1 rounded-xl text-[11px] font-medium transition-colors cursor-pointer ${
                   active
@@ -216,7 +225,16 @@ export const MusicSearchPanel: React.FC<MusicSearchPanelProps> = ({
       </form>
 
       {searchError && (
-        <p className={`text-[12px] text-center py-6 ${theme.textMuted}`}>{searchError}</p>
+        <div
+          role="alert"
+          className="rounded-2xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-center text-[12px] text-rose-200"
+        >
+          {searchError}
+        </div>
+      )}
+
+      {emptyHint && !searchError && (
+        <p className={`text-[12px] text-center py-6 ${theme.textMuted}`}>{emptyHint}</p>
       )}
 
       {results.length > 0 && (

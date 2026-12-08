@@ -345,7 +345,8 @@ export const SubpageHost: React.FC = () => {
       releaseGestureGate();
       if (d.locked !== 'h') return;
 
-      if (d.lastDx > 12) {
+      const cancelled = e.type === 'pointercancel';
+      if (!cancelled && d.lastDx > 12) {
         lastSwipeAtRef.current = performance.now();
       }
 
@@ -360,7 +361,8 @@ export const SubpageHost: React.FC = () => {
       }
 
       const progress = Math.min(1, d.lastDx / d.w);
-      const shouldDismiss = progress >= DISMISS_RATIO || v >= DISMISS_FLICK_V;
+      // F27：系统取消手势绝不出栈（避免与 Android 全面屏返回键叠加直接退出应用），稳定回弹保留当前子页
+      const shouldDismiss = !cancelled && (progress >= DISMISS_RATIO || v >= DISMISS_FLICK_V);
 
       if (shouldDismiss) {
         if (!d.crossedThreshold) hapticThreshold();

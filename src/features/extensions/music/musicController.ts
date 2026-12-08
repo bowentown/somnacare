@@ -45,9 +45,11 @@ import {
 } from './nativeMusicBridge';
 import {
   enqueuePlayNext,
+  isPrivateMusicTrack,
   musicStore,
   patchDesktopLyric,
   recordRecentTrack,
+  resolveBoundSourceForTrack,
   sanitizeTrackForBackup,
   setAutoCacheEnabled,
   setLyricOffsetMs,
@@ -84,6 +86,8 @@ let playSeq = 0;
 let desiredPlaying = false;
 /** 记录已真正移交给底层播放器（原生 MediaPlayer / HTML5 Audio）的代次，防止加载中暂停后 resume 误播旧歌 */
 let handedOffSeq = 0;
+/** 当前在途在线流解析所绑定的音源 ID（F14：删源时立即作废该源的在途解析） */
+let activeResolveSourceId: string | null = null;
 /** 当前起播是否命中了热缓存（若播放器报解码/过期错则自动失效缓存并静默重试一次） */
 let currentPlayedFromStreamCache = false;
 let currentStreamCacheKey = '';
@@ -122,6 +126,29 @@ function putCachedStream(key: string, stream: ResolvedAudioStream): void {
     if (oldest !== undefined) streamUrlCache.delete(oldest);
   }
   streamUrlCache.set(key, { stream, expiresAt: Date.now() + STREAM_CACHE_TTL_MS });
+}
+
+function clearCachedStreamsForSource(sourceId: string): void {
+  const prefix = `${sourceId}|`;
+  for (const key of Array.from(streamUrlCache.keys())) {
+    if (key.startsWith(prefix)) streamUrlCache.delete(key);
+  }
+}
+
+/** 校验在途异步解析所依赖的音源在当前 store 中仍然有效且身份未变（F14） */
+function isSourceStillValid(source: MusicSourceConfig): boolean {
+  const cur = musicStore.getState().sources.find((s) => s.id === source.id);
+  if (!cur || cur.kind !== source.kind) return false;
+  if (source.kind === 'subsonic') {
+    return (cur.serverUrl ?? '') === (source.serverUrl ?? '') && (cur.username ?? '') === (source.username ?? '');
+  }
+  if (source.kind === 'custom_http') {
+    return (
+      (cur.playUrlTemplate ?? '') === (source.playUrlTemplate ?? '') &&
+      (cur.searchUrlTemplate ?? '') === (source.searchUrlTemplate ?? '')
+    );
+  }
+  return true;
 }
 
 function putCachedLyric(trackId: string, lines: LyricLine[]): void {
@@ -339,6 +366,7 @@ function schedulePrefetchNextTrack(expectedSeq: number): void {
     inflightPrefetch.add(key);
     void resolveTrackStream(source, next, st.quality)
       .then((stream) => {
+        if (!isSourceStillValid(source)) return;
         putCachedStream(key, stream);
         if (expectedSeq === playSeq && desiredPlaying) {
           void musicBridgePreloadNext({
@@ -363,7 +391,7 @@ function resolveSourceForTrack(
   activeSourceId: string | null,
   track: MusicTrack,
 ): MusicSourceConfig | undefined {
-  return sources.find((s) => s.id === track.sourceId) ?? sources.find((s) => s.id === activeSourceId) ?? sources[0];
+  return resolveBoundSourceForTrack(sources, activeSourceId, track);
 }
 
 /** 提前预热当前激活的洛雪沙箱 Worker 并同步原生后台 V8 音源脚本（消除首次点歌与后台切歌冷启动等待） */
@@ -387,7 +415,7 @@ function startTrackLyricFetch(
   isCached: boolean,
   cachedLyrics: LyricLine[] | undefined,
 ): void {
-  const isPrivateSource = source?.kind === 'subsonic' || source?.kind === 'custom_http';
+  const isPrivateSource = isPrivateMusicTrack(track, source);
   if (cachedLyrics) {
     pushLyricsToNative(track.id, cachedLyrics, 0);
     return;
@@ -614,6 +642,7 @@ function ensureControllerInitialized(): void {
       curTrackSourceId !== prevSyncSlice.currentTrackSourceId
     ) {
       const enteredShuffle = s.loopMode === 'shuffle' && prevSyncSlice.loopMode !== 'shuffle';
+      const prevSources = prevSyncSlice.sources;
       prevSyncSlice = {
         queue: s.queue,
         loopMode: s.loopMode,
@@ -623,6 +652,31 @@ function ensureControllerInitialized(): void {
         activeSourceId: s.activeSourceId,
         currentTrackSourceId: curTrackSourceId,
       };
+      // F14：删除音源时立即清理该源热缓存并作废其尚未移交的在途解析，阻止迟到响应携旧凭据起播
+      if (s.sources !== prevSources) {
+        const curIds = new Set(s.sources.map((src) => src.id));
+        const removedIds = prevSources.filter((src) => !curIds.has(src.id)).map((src) => src.id);
+        for (const rid of removedIds) {
+          clearCachedStreamsForSource(rid);
+        }
+        if (
+          activeResolveSourceId &&
+          removedIds.includes(activeResolveSourceId) &&
+          handedOffSeq !== playSeq
+        ) {
+          playSeq += 1;
+          activeResolveSourceId = null;
+          desiredPlaying = false;
+          clearPrefetchTimer();
+          if (s.status === 'loading') {
+            musicStore.setState({
+              status: 'error',
+              errorMessage: '该曲目对应的音源已被移除',
+              lyricsLoading: false,
+            });
+          }
+        }
+      }
       if (enteredShuffle && s.queue.length > 0) {
         shuffleOrder = buildShuffleOrder(
           s.queue.slice(0, 500).map((t) => t.id),
@@ -666,6 +720,10 @@ function ensureControllerInitialized(): void {
       if (ev.trackId && st.currentTrack && ev.trackId !== st.currentTrack.id) {
         return;
       }
+      // F12：新代次尚在解析中未移交底层时，忽略旧播放流迟到心跳，防止把 loading 覆写回 playing 或触发脏预取
+      if (handedOffSeq !== playSeq && st.status === 'loading') {
+        return;
+      }
       // 若热缓存直链失效导致播放器报解码/加载错，自动清掉该条缓存并静默重新解析一次
       if (
         ev.status === 'error' &&
@@ -683,7 +741,7 @@ function ensureControllerInitialized(): void {
 
       // 与原生远程播控（锁屏/通知栏/蓝牙耳机/桌面歌词/桌宠）保持 desiredPlaying 同步：
       // 仅在当前没有更新的在途解析（handedOffSeq === playSeq）时接受外部播放/暂停态回写，
-      // 修复通知栏恢复播放后 App 内点暂停误触发重播的同步错位。
+      // 修复通知栏恢复播放后 App 内点暂停误触发重播的同步错位；若解析失败但底层旧流仍在发声，亦同步 playing 态确保暂停按钮可立刻止音。
       if (handedOffSeq === playSeq) {
         if (ev.status === 'playing') {
           desiredPlaying = true;
@@ -691,6 +749,8 @@ function ensureControllerInitialized(): void {
           desiredPlaying = false;
           clearPrefetchTimer();
         }
+      } else if (ev.status === 'playing' && st.status === 'error') {
+        desiredPlaying = true;
       }
 
       musicStore.setState((prev) => ({
@@ -812,11 +872,6 @@ export async function playTrack(
   const isCached = getCachedTrackBytes(st.cachedMap, track.id) > 0;
   const cachedLyrics = lyricCache.get(track.id);
 
-  // 切歌瞬间立即静音暂停上一首：绝不在新歌解析期间继续听到上一首歌
-  if (wasActive && prevTrack && prevTrack.id !== track.id) {
-    void musicBridgePause();
-  }
-
   musicStore.setState({
     currentTrack: track,
     queue: nextQueue,
@@ -830,7 +885,15 @@ export async function playTrack(
     miniDismissed: false,
   });
 
-  const source = resolveSourceForTrack(st.sources, st.activeSourceId, track);
+  // 切歌或同曲重载（如切换音质）前先串行暂停旧流（F12）：避免新流解析期间/失败后旧音流继续出声且污染状态机
+  if (wasActive && prevTrack) {
+    await musicBridgePause();
+    if (seq !== playSeq || !desiredPlaying) return;
+  }
+
+  const latestSt = musicStore.getState();
+  const source = resolveSourceForTrack(latestSt.sources, latestSt.activeSourceId, track);
+  activeResolveSourceId = !isCached ? (source?.id ?? null) : null;
 
   try {
     let url = '';
@@ -838,9 +901,13 @@ export async function playTrack(
 
     if (!isCached) {
       if (!source) {
-        throw new Error('找不到该曲目对应的自定义音源，请先检查音源配置');
+        throw new Error(
+          isPrivateMusicTrack(track)
+            ? '该曲目所属的私有音源已移除，请重新添加原音源后再播'
+            : '找不到该曲目对应的自定义音源，请先检查音源配置',
+        );
       }
-      const cacheKey = makeStreamCacheKey(source.id, track, st.quality);
+      const cacheKey = makeStreamCacheKey(source.id, track, latestSt.quality);
       const cachedStream = opts?.bypassStreamCache ? null : getCachedStream(cacheKey);
       if (cachedStream) {
         url = cachedStream.url;
@@ -848,9 +915,12 @@ export async function playTrack(
         currentPlayedFromStreamCache = true;
         currentStreamCacheKey = cacheKey;
       } else {
-        const stream = await resolveTrackStream(source, track, st.quality);
-        // R08 防护：解析完成时必须重核代次与期望播放态，暂停/切歌后绝不再发 play
+        const stream = await resolveTrackStream(source, track, latestSt.quality);
+        // R08 / F14 防护：解析完成时必须重核代次、期望播放态与音源仍有效，暂停/切歌/删源后绝不再发 play
         if (seq !== playSeq || !desiredPlaying) return;
+        if (!isSourceStillValid(source)) {
+          throw new Error('该曲目对应的音源已被移除或变更，已取消播放');
+        }
         url = stream.url;
         headers = stream.headers;
         putCachedStream(cacheKey, stream);
@@ -864,7 +934,11 @@ export async function playTrack(
 
     await syncNativePlaybackEngine(false);
     if (seq !== playSeq || !desiredPlaying) return;
+    if (!isCached && source && !isSourceStillValid(source)) {
+      throw new Error('该曲目对应的音源已被移除或变更，已取消播放');
+    }
 
+    activeResolveSourceId = null;
     handedOffSeq = seq;
     recordRecentTrack(track);
     // 音频最高优先级先移交原生播放器起播，随后再并发拉取歌词（避免歌词请求抢占线程/带宽拖慢起播）
@@ -880,11 +954,13 @@ export async function playTrack(
     startTrackLyricFetch(source, track, seq, isCached, cachedLyrics);
     const playRes = await playPromise;
     if (playRes && playRes.ok === false) {
-      handedOffSeq = 0;
+      if (seq === playSeq) handedOffSeq = 0;
       throw new Error('无法启动后台播放服务，请返回前台重试');
     }
   } catch (err) {
     if (seq !== playSeq) return;
+    if (handedOffSeq === seq) handedOffSeq = 0;
+    activeResolveSourceId = null;
     desiredPlaying = false;
     const msg = err instanceof Error ? err.message : '播放解析失败';
     musicStore.setState({
@@ -900,7 +976,8 @@ export async function togglePlayPause(): Promise<void> {
   ensureControllerInitialized();
   const st = musicStore.getState();
   if (!st.currentTrack) return;
-  if (desiredPlaying && (st.status === 'playing' || st.status === 'loading')) {
+  // F12：凡当前引擎正在发声（status === 'playing'），点击暂停恒定停音，绝不因内部标志错位误走重播分支
+  if (st.status === 'playing' || (desiredPlaying && st.status === 'loading')) {
     await pauseMusic();
   } else if (st.status === 'paused' && handedOffSeq === playSeq) {
     desiredPlaying = true;
@@ -917,9 +994,12 @@ export async function pauseMusic(): Promise<void> {
   prefetchedSeq = 0;
   desiredPlaying = false;
   const st = musicStore.getState();
-  if (st.status === 'loading') {
-    // 正在解析尚未起播时暂停：立即递增代次作废在途解析，确保不会稍后突然响起
+  if (st.status === 'loading' && handedOffSeq !== playSeq) {
+    // 正在解析尚未移交底层时暂停：立即递增代次作废在途解析，确保不会稍后突然响起（保留已移交缓冲态的 handedOffSeq）
     playSeq += 1;
+    activeResolveSourceId = null;
+  }
+  if (st.status === 'playing' || st.status === 'loading') {
     musicStore.setState({ status: 'paused', lyricsLoading: false });
   }
   await musicBridgePause();
@@ -931,6 +1011,7 @@ export async function stopAndDismissMusic(): Promise<void> {
   prefetchedSeq = 0;
   pendingNextRoundShuffleOrder = null;
   desiredPlaying = false;
+  activeResolveSourceId = null;
   playSeq += 1;
   handedOffSeq = 0;
   await musicBridgeStop();
@@ -1013,10 +1094,18 @@ export async function playPrevTrack(): Promise<void> {
 
 export async function changeMusicQuality(quality: MusicQuality): Promise<void> {
   ensureControllerInitialized();
+  const prevQuality = musicStore.getState().quality;
+  if (prevQuality === quality) return;
   setMusicQuality(quality);
   const st = musicStore.getState();
-  if (st.currentTrack && (st.status === 'playing' || st.status === 'paused')) {
+  if (!st.currentTrack) return;
+  // 离线缓存音频不受在线音质切换影响，避免无效从头重播
+  if (getCachedTrackBytes(st.cachedMap, st.currentTrack.id) > 0) return;
+  if (st.status === 'playing' && desiredPlaying) {
     await playTrack(st.currentTrack, st.queue);
+  } else if (st.status === 'paused') {
+    // F13：暂停态切换音质绝不自动出声，仅失效当前移交标记使下次主动续播时按新音质拉流
+    handedOffSeq = 0;
   }
 }
 
@@ -1056,6 +1145,9 @@ export async function cacheTrackOffline(
   try {
     const cacheKey = makeStreamCacheKey(source.id, track, st.quality);
     const stream = getCachedStream(cacheKey) ?? (await resolveTrackStream(source, track, st.quality));
+    if (!isSourceStillValid(source)) {
+      throw new Error('该曲目对应的音源已被移除，已取消离线缓存');
+    }
     putCachedStream(cacheKey, stream);
     const info = await musicBridgeCacheTrack({
       trackId: track.id,
@@ -1297,7 +1389,8 @@ export async function updateDesktopLyricConfig(
 ): Promise<{ ok: boolean; needPermission?: boolean; hasPermission?: boolean }> {
   ensureControllerInitialized();
   const res = await musicBridgeSetDesktopLyricConfig(patch);
-  if (res.needPermission) {
+  // F15：权限未授或原生桥失败（ok === false）时一律不落盘，避免设置与真实运行态分裂
+  if (res.needPermission || !res.ok) {
     return res;
   }
   const { showTranslation, accentHex: _accent, ...cfgPatch } = patch;
@@ -1320,6 +1413,9 @@ export async function updateDesktopLyricConfig(
 export async function syncDesktopLyricFromNative(): Promise<DesktopLyricStatusResult> {
   ensureControllerInitialized();
   const res = await musicBridgeGetDesktopLyricStatus();
+  if (res.ok === false) {
+    return res;
+  }
   patchDesktopLyric({
     enabled: res.enabled,
     locked: res.locked,
@@ -1394,6 +1490,7 @@ export async function syncFavoritesManifestToNative(accentHex?: string): Promise
 export function __resetMusicControllerCacheForTest(): void {
   clearPrefetchTimer();
   prefetchedSeq = 0;
+  activeResolveSourceId = null;
   shuffleOrder = [];
   pendingNextRoundShuffleOrder = null;
   bilingualCheckedTrackIds.clear();

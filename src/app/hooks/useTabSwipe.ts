@@ -191,6 +191,13 @@ export function useTabSwipe(activeTab: NavTab, hydrated: boolean) {
       document.documentElement.classList.remove('gesture-live');
       if (d.skip || d.locked !== 'h') return;
 
+      // F27：系统取消手势（边缘返回/来电/通知栏接管）必须弹性回弹到原分区，绝不误切页或吞掉后续点击
+      if (e.type === 'pointercancel') {
+        applyTrack(-d.idx * d.w, true, SNAP_MS);
+        setNavPillProgress(d.idx, true, SNAP_MS);
+        return;
+      }
+
       const now = performance.now();
       const recent = d.samples.filter((s) => now - s.t <= VEL_WINDOW);
       let v = 0;
@@ -202,7 +209,9 @@ export function useTabSwipe(activeTab: NavTab, hydrated: boolean) {
       }
       const moved = trackPosRef.current - d.base;
       let idx = d.idx;
-      if (Math.abs(moved) > d.w * COMMIT_RATIO || Math.abs(v) > FLICK_V) {
+      if (Math.abs(v) > FLICK_V) {
+        idx = d.idx + (v < 0 ? 1 : -1);
+      } else if (Math.abs(moved) > d.w * COMMIT_RATIO) {
         idx = d.idx + (moved < 0 ? 1 : -1);
       }
       idx = Math.max(0, Math.min(TAB_ORDER.length - 1, idx));

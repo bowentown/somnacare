@@ -36,6 +36,7 @@ import { syncWidgetsDebounced } from '../features/widgets/syncWidgets';
 import { subscribeAppResume } from '../shared/utils/appResume';
 import { registerMainStage } from '../shared/utils/subpageParallax';
 import { getAmbientSkySpec } from '../shared/utils/ambientLight';
+import { isStoragePersistFrozen } from '../shared/storage/persistGuard';
 
 // 非首屏分区与仅首次启动展示的引导页统一按需懒加载，压低首包体积与冷启动解析开销
 const OnboardingCard = lazy(() =>
@@ -162,10 +163,12 @@ export const App: React.FC = () => {
   const aiCfg = userProfile.aiConfig;
   useEffect(
     () => {
+      // F26 延伸：未水合完成前不以空数组向原生桌宠推送错误状态
+      if (!hydrated || isStoragePersistFrozen()) return;
       let cancelled = false;
       let cancelDebounce: (() => void) | undefined;
       void import('../features/pet/utils/petOverlay').then((m) => {
-        if (cancelled) return;
+        if (cancelled || isStoragePersistFrozen()) return;
         cancelDebounce = m.syncPetDebounced(records, userProfile, 300);
       });
       return () => {
@@ -175,6 +178,7 @@ export const App: React.FC = () => {
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
+      hydrated,
       records,
       userProfile.targetBedtime,
       userProfile.targetWakeTime,
@@ -188,11 +192,18 @@ export const App: React.FC = () => {
     ],
   );
   useEffect(
-    () => syncWidgetsDebounced(records, userProfile),
+    () => {
+      if (!hydrated || isStoragePersistFrozen()) return;
+      return syncWidgetsDebounced(records, userProfile);
+    },
     // 当睡眠监测开启/结束或开始信号变化时同步刷新桌面小组件实时监测态
-    [records, userProfile, activeSleepOpen, sleepStartSignal],
+    [hydrated, records, userProfile, activeSleepOpen, sleepStartSignal],
   );
-  useEffect(() => { void syncRecallNotify(records); }, [records]);
+  useEffect(() => {
+    // F26：冷启动未水合前绝不用空数组触发 syncRecallNotify，防止清除本周召回去重标记导致同周重复排程
+    if (!hydrated || isStoragePersistFrozen()) return;
+    void syncRecallNotify(records);
+  }, [hydrated, records]);
 
   // 原生端先完成首次双向状态对齐再派发 applyEyeCare，防止冷启动覆盖外部磁贴关闭态或极暗夜读
   const [eyeCareSynced, setEyeCareSynced] = useState(() => !isNativePlatform());
@@ -201,16 +212,23 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!isNativePlatform()) return;
     let alive = true;
+    let syncSeq = 0;
     const syncNativeStates = () => {
+      if (isStoragePersistFrozen()) return;
+      const mySeq = ++syncSeq;
       const latestEye = profileStore.getState().profile.eyeCare ?? DEFAULT_EYE_CARE;
       void syncEyeCareFromNative(latestEye, (nextEnabled) => {
+        if (!alive || mySeq !== syncSeq || isStoragePersistFrozen()) return;
         updateProfile((prev) => ({
           eyeCare: { ...(prev.eyeCare ?? DEFAULT_EYE_CARE), enabled: nextEnabled },
         }));
       }).finally(() => {
-        if (alive) setEyeCareSynced(true);
+        if (alive && mySeq === syncSeq) setEyeCareSynced(true);
       });
-      void import('../features/pet/utils/petOverlay').then((m) => m.syncPetEnabledFromNative());
+      void import('../features/pet/utils/petOverlay').then((m) => {
+        if (!alive || mySeq !== syncSeq || isStoragePersistFrozen()) return;
+        return m.syncPetEnabledFromNative();
+      });
     };
     syncNativeStates();
     const unsub = subscribeAppResume(syncNativeStates);

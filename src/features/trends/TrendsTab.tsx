@@ -1,14 +1,21 @@
 import React, { useEffect, useState } from 'react';
 import { CalendarDays, History, Smartphone, Stethoscope } from 'lucide-react';
 import { getCurrentTheme, updateProfile, useProfileStore } from '../../shared/store/profileStore';
-import { useSleepStore } from '../sleep/store/sleepStore';
-import { clearTrendsFocusDate, pushSubpage, useUIStore } from '../../shared/store/uiStore';
+import { deleteSleepRecord, useSleepStore } from '../sleep/store/sleepStore';
+import {
+  clearTrendsDetailRecordId,
+  clearTrendsFocusDate,
+  openEditRecordModal,
+  pushSubpage,
+  useUIStore,
+} from '../../shared/store/uiStore';
 import { tapTick } from '../../shared/utils/haptics';
 import { napsOnly, nightsOnly } from '../sleep/utils/recordFilter';
 import { isNativePlatform } from '../sleep/utils/nativeAlarmScheduler';
 import { GroupedList, GroupedRow, PageHeader } from '../../shared/ui';
 import { ShareCardModal } from './ShareCardModal';
 import { ClinicalSummaryModal } from './ClinicalSummaryModal';
+import { SleepRecordDetailSheet } from './SleepRecordDetailSheet';
 import { TrendsChartsSection } from './TrendsChartsSection';
 import { TrendsSummarySection } from './TrendsSummarySection';
 
@@ -24,15 +31,25 @@ const TrendsTabInner: React.FC = () => {
   const native = isNativePlatform();
 
   const [focusDate, setFocusDate] = useState<string | null>(null);
+  const [detailRecordId, setDetailRecordId] = useState<string | null>(null);
   const pendingFocusDate = useUIStore((s) => s.trendsFocusDate);
+  const pendingDetailRecordId = useUIStore((s) => s.trendsDetailRecordId);
   useEffect(() => {
     if (!pendingFocusDate) return;
     setFocusDate(pendingFocusDate);
     clearTrendsFocusDate();
   }, [pendingFocusDate]);
+  useEffect(() => {
+    if (!pendingDetailRecordId) return;
+    setDetailRecordId(pendingDetailRecordId);
+    clearTrendsDetailRecordId();
+  }, [pendingDetailRecordId]);
   const [showShare, setShowShare] = useState(false);
   const [showClinical, setShowClinical] = useState(false);
 
+  const detailRecord = detailRecordId
+    ? records.find((r) => r.id === detailRecordId) ?? null
+    : null;
   const nightCount = nightsOnly(records).length;
   const napCount = napsOnly(records).length;
 
@@ -112,6 +129,13 @@ const TrendsTabInner: React.FC = () => {
         onClose={() => setShowClinical(false)}
         records={records}
         theme={theme}
+      />
+      <SleepRecordDetailSheet
+        record={detailRecord}
+        theme={theme}
+        onClose={() => setDetailRecordId(null)}
+        onEdit={openEditRecordModal}
+        onDelete={deleteSleepRecord}
       />
     </div>
   );

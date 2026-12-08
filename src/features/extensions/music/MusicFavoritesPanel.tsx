@@ -59,9 +59,15 @@ export const MusicFavoritesPanel: React.FC<MusicFavoritesPanelProps> = ({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
 
   const activeSourceId = useMusicStore((s) => s.activeSourceId);
+  const sources = useMusicStore((s) => s.sources);
   const recentTracks = useMusicStore((s) => s.recentTracks);
   const batchProgress = useMusicStore((s) => s.batchCacheProgress);
   const autoCacheEnabled = useMusicStore((s) => s.autoCacheEnabled);
+  const importTargetSourceId = useMemo(() => {
+    const active = sources.find((s) => s.id === activeSourceId);
+    if (active?.kind === 'lx_script') return active.id;
+    return sources.find((s) => s.kind === 'lx_script')?.id ?? null;
+  }, [sources, activeSourceId]);
 
   const totalCacheInfo = useMemo(() => {
     const entries = Object.values(cachedMap);
@@ -565,7 +571,7 @@ export const MusicFavoritesPanel: React.FC<MusicFavoritesPanelProps> = ({
             open={importOpen}
             onClose={() => setImportOpen(false)}
             theme={theme}
-            activeSourceId={activeSourceId}
+            activeSourceId={importTargetSourceId}
             existingFavorites={favorites}
           />
         </Suspense>

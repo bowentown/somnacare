@@ -17,6 +17,7 @@ import {
 import { sanitizeRecord } from '../../features/sleep/utils/recordSanitize';
 import type { SleepRecord } from '../types/sleep';
 import { listBackupSlices } from './registry';
+import { markPostRestoreNativeSync } from './persistGuard';
 
 export const BACKUP_SCHEMA = 3;
 export const SUPPORTED_FULL_SCHEMAS = [2, 3] as const;
@@ -414,6 +415,21 @@ function restoreFullBackupInner(
         Array.isArray((chatRaw as { sessions?: unknown }).sessions)
       ? (chatRaw as { sessions: unknown[] }).sessions.length
       : 0;
+
+  const restoredEyeCare = !!(
+    data.profile &&
+    typeof data.profile === 'object' &&
+    !Array.isArray(data.profile) &&
+    (data.profile as Record<string, unknown>).eyeCare !== undefined
+  );
+  const restoredPetEnabled = typeof data.petPrefs?.enabled === 'boolean';
+  if (restoredEyeCare || restoredPetEnabled) {
+    // F25：显式全量恢复写入的设备开关标记为「恢复配置优先」，下次原生对齐时正向应用而非被旧原生状态反盖
+    markPostRestoreNativeSync({
+      ...(restoredEyeCare ? { eyeCare: true } : {}),
+      ...(restoredPetEnabled ? { pet: true } : {}),
+    });
+  }
 
   return {
     records: outRecords.length,

@@ -8,6 +8,7 @@ import { petContext } from './petContext';
 import { computeWeekReport } from '../../trends/utils/weekReport';
 import { generatePetSayLinesLlm, getCachedLlmSay, petSayFingerprint } from './petMoments';
 import { nativePlugin } from '../../../shared/native/nativeBridge';
+import { consumePostRestoreNativeSync, isStoragePersistFrozen } from '../../../shared/storage/persistGuard';
 export { getCachedLlmSay };
 
 /** 桌宠原生插件（Phase 3 拆分为独立 PetOverlay 插件） */
@@ -131,6 +132,7 @@ export function getPetSkin(): string {
 }
 
 export function setPetSkin(skin: string): void {
+  if (isStoragePersistFrozen()) return;
   try {
     localStorage.setItem(PET_SKIN_KEY, skin);
   } catch {
@@ -139,6 +141,7 @@ export function setPetSkin(skin: string): void {
 }
 
 export function setBubbleEvery(n: number): void {
+  if (isStoragePersistFrozen()) return;
   try {
     localStorage.setItem(BUBBLE_EVERY_KEY, String(Math.round(n)));
   } catch {
@@ -155,6 +158,7 @@ export function isPetEnabled(): boolean {
 }
 
 function setEnabled(v: boolean) {
+  if (isStoragePersistFrozen()) return;
   try {
     localStorage.setItem(ENABLED_KEY, v ? '1' : '0');
   } catch {
@@ -310,6 +314,15 @@ export async function getPetNativeStatus(): Promise<PetNativeStatus | null> {
 
 /** 回前台/进入桌宠页时与原生真实开关状态双向对齐（磁贴/通知关闭后即时同步回前端） */
 export async function syncPetEnabledFromNative(): Promise<boolean> {
+  if (isStoragePersistFrozen()) return isPetEnabled();
+  // F25：刚完成全量备份恢复后的首次同步以恢复配置为准——若备份为关闭则正向停服，不被旧原生开启态反写
+  if (consumePostRestoreNativeSync('pet')) {
+    const restoredEnabled = isPetEnabled();
+    if (!restoredEnabled) {
+      await stopPet();
+    }
+    return restoredEnabled;
+  }
   const st = await getPetNativeStatus();
   if (!st) return isPetEnabled();
   const next = st.enabled || st.running;

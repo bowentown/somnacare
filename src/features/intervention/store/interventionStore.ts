@@ -1,5 +1,6 @@
 import { createStore } from '../../../shared/store/createStore';
 import { toLocalDateString } from '../../../shared/utils/dateUtils';
+import { isStoragePersistFrozen } from '../../../shared/storage/persistGuard';
 
 export const INTERVENTION_STORAGE_KEY = 'somnacare_intervention_v1';
 
@@ -63,11 +64,30 @@ function loadInitialState(): InterventionState {
 }
 
 function persistState(state: InterventionState): void {
+  if (isStoragePersistFrozen()) return;
   try {
     localStorage.setItem(INTERVENTION_STORAGE_KEY, JSON.stringify(state));
   } catch {
     /* ignore */
   }
+}
+
+/** 返回指定日期下的有效睡前仪式完成列表（跨日驻留时绝不把昨晚勾选渲染为今晚进度） */
+export function getActiveRitualIds(state: InterventionState, now: Date = new Date()): string[] {
+  return state.ritualDate === toLocalDateString(now) ? state.completedRitualIds : [];
+}
+
+/** F11：进入页面或应用恢复前台/跨日时，提前将过期的睡前仪式清单归零（保留已学微课与呼吸引导偏好） */
+export function ensureRitualDateCurrent(now: Date = new Date()): boolean {
+  const today = toLocalDateString(now);
+  const cur = interventionStore.getState();
+  if (cur.ritualDate === today) return false;
+  updateAndPersist((prev) => ({
+    ...prev,
+    ritualDate: today,
+    completedRitualIds: [],
+  }));
+  return true;
 }
 
 export const interventionStore = createStore<InterventionState>(loadInitialState());

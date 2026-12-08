@@ -19,7 +19,9 @@ interface HistoryListProps {
   textMuted: string;
   accentText: string;
   focusDate?: string | null;
+  selectedRecordId?: string | null;
   onFocusNight?: (date: string) => void;
+  onSelectRecord?: (r: SleepRecord) => void;
 }
 
 const HistoryList = React.memo(function HistoryList({
@@ -29,7 +31,9 @@ const HistoryList = React.memo(function HistoryList({
   textMuted,
   accentText,
   focusDate,
+  selectedRecordId,
   onFocusNight,
+  onSelectRecord,
 }: HistoryListProps) {
   const [scrollTop, setScrollTop] = useState(0);
   const win = (() => {
@@ -50,22 +54,28 @@ const HistoryList = React.memo(function HistoryList({
         <div className="relative" style={{ height: records.length * HISTORY_ROW_H }}>
           {records.slice(win.start, win.end).map((r, i) => {
             const index = win.start + i;
+            const isSelected = selectedRecordId ? r.id === selectedRecordId : r.date === focusDate;
+            const kindLabel = r.kind === 'nap' ? '小睡' : '夜睡';
+            const handleActivate = () => {
+              if (onSelectRecord) onSelectRecord(r);
+              else onFocusNight?.(r.date);
+            };
             return (
               <div
                 key={r.id}
                 role="button"
                 tabIndex={0}
-                aria-label={`${r.date} 夜睡 ${r.sleepScore} 分，点按查看该夜详情`}
+                aria-label={`${r.date} ${kindLabel} ${r.sleepScore} 分，点按查看该${r.kind === 'nap' ? '次' : '夜'}详情`}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
-                    onFocusNight?.(r.date);
+                    handleActivate();
                   }
                 }}
-                onClick={() => onFocusNight?.(r.date)}
+                onClick={handleActivate}
                 style={{ top: index * HISTORY_ROW_H, height: HISTORY_ROW_H }}
                 className={`absolute left-0 right-0 flex items-center justify-between px-2 rounded-xl transition-colors group cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40 ${
-                  r.date === focusDate ? 'bg-white/[0.06] ring-1 ring-white/10' : 'hover:bg-slate-800/30'
+                  isSelected ? 'bg-white/[0.06] ring-1 ring-white/10' : 'hover:bg-slate-800/30'
                 }`}
               >
                 <div className="flex-1 min-w-0">
@@ -141,7 +151,9 @@ interface TrendsHistoryListProps {
   records: SleepRecord[];
   theme: ThemeConfig;
   focusDate: string | null;
+  selectedRecordId?: string | null;
   onFocusDate: (date: string) => void;
+  onSelectRecord?: (r: SleepRecord) => void;
   onEditRecord: (r: SleepRecord) => void;
   onDeleteRecord: (id: string) => void;
   defaultExpanded?: boolean;
@@ -151,7 +163,9 @@ export const TrendsHistoryList: React.FC<TrendsHistoryListProps> = React.memo(fu
   records,
   theme,
   focusDate,
+  selectedRecordId,
   onFocusDate,
+  onSelectRecord,
   onEditRecord,
   onDeleteRecord,
   defaultExpanded = false,
@@ -194,10 +208,19 @@ export const TrendsHistoryList: React.FC<TrendsHistoryListProps> = React.memo(fu
               textMuted={textMuted}
               accentText={accentText}
               focusDate={focusDate}
+              selectedRecordId={selectedRecordId}
               onFocusNight={(d) => {
                 hapticStep();
                 onFocusDate(d);
               }}
+              onSelectRecord={
+                onSelectRecord
+                  ? (r) => {
+                      hapticStep();
+                      onSelectRecord(r);
+                    }
+                  : undefined
+              }
             />
           )}
         </div>

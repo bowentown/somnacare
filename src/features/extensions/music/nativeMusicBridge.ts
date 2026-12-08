@@ -70,6 +70,8 @@ export interface DesktopLyricEvent extends DesktopLyricConfig {
 export interface DesktopLyricStatusResult extends DesktopLyricConfig {
   hasPermission: boolean;
   showTranslation: boolean;
+  /** 原生状态查询失败时为 false，调用方不得用默认兜底值覆写已持久化配置 */
+  ok?: boolean;
 }
 
 export interface DesktopLyricConfigPatch extends Partial<DesktopLyricConfig> {
@@ -577,12 +579,13 @@ export async function musicBridgeGetDesktopLyricStatus(): Promise<DesktopLyricSt
   const plugin = getNativeMusic();
   if (plugin && typeof plugin.getDesktopLyricStatus === 'function') {
     try {
-      return await plugin.getDesktopLyricStatus();
+      const res = await plugin.getDesktopLyricStatus();
+      return { ...res, ok: true };
     } catch {
-      return { ...webDesktopLyricState, hasPermission: false };
+      return { ...webDesktopLyricState, hasPermission: false, ok: false };
     }
   }
-  return { ...webDesktopLyricState };
+  return { ...webDesktopLyricState, ok: true };
 }
 
 export async function musicBridgeOpenOverlaySettings(): Promise<boolean> {

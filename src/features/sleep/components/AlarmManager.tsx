@@ -23,6 +23,7 @@ import {
   type ExactAlarmStatus,
 } from '../utils/nativeAlarmScheduler';
 import { nativePlugin } from '../../../shared/native/nativeBridge';
+import { subscribeAppResume } from '../../../shared/utils/appResume';
 
 interface AlarmManagerProps {
   alarms: CustomAlarmSetting[];
@@ -47,8 +48,6 @@ export const AlarmManager: React.FC<AlarmManagerProps> = ({ alarms, onUpdateAlar
   const [newLabel, setNewLabel] = useState('早晨唤醒');
   const [newDays, setNewDays] = useState<number[]>([1, 2, 3, 4, 5]);
   const [newTone, setNewTone] = useState<'gentle_chime' | 'aurora_melody' | 'radar_beep'>('gentle_chime');
-  const [newSmartWake, setNewSmartWake] = useState(true);
-  const [newSmartWindow, setNewSmartWindow] = useState(20);
 
   const [testingTone, setTestingTone] = useState<string | null>(null);
   const testingToneRef = useRef<string | null>(null);
@@ -64,13 +63,14 @@ export const AlarmManager: React.FC<AlarmManagerProps> = ({ alarms, onUpdateAlar
   const accentBg = theme?.accentBg || 'bg-indigo-600 hover:bg-indigo-500';
   const accentFg = theme?.accentFg || 'text-white';
 
-  // 1. 同步闹钟到原生后台系统 (当在 APK 下运行时)
+  // 1. 同步闹钟到原生后台系统 (当在 APK 下运行时)，并在系统精确闹钟授权返回前台时自动刷新权限徽章（F19）
   useEffect(() => {
+    let alive = true;
     const isNat = isNativePlatform();
     if (isNat) {
       syncAlarmsToNative(alarms).then(async (res) => {
         const exact = await getExactAlarmStatus();
-        // 此前 res.success 被完全忽略：坏时间条目让整批调度被拒时界面毫无表示
+        if (!alive) return;
         const failed = !res.success || res.invalidCount > 0;
         setNativeStatus({ isNative: true, scheduledCount: res.nativeScheduledCount, exact });
         if (failed) {
@@ -82,7 +82,27 @@ export const AlarmManager: React.FC<AlarmManagerProps> = ({ alarms, onUpdateAlar
     } else {
       setNativeStatus({ isNative: false, scheduledCount: 0 });
     }
+    return () => {
+      alive = false;
+    };
   }, [alarms]);
+
+  // F19：从系统「闹钟和提醒」授权页返回前台时自动重新查询精确闹钟授权状态，无需改动闹钟列表即可刷新徽章
+  useEffect(() => {
+    if (!isNativePlatform()) return;
+    let alive = true;
+    const refreshExact = () => {
+      void getExactAlarmStatus().then((exact) => {
+        if (!alive) return;
+        setNativeStatus((prev) => (prev.exact === exact ? prev : { ...prev, isNative: true, exact }));
+      });
+    };
+    const unsub = subscribeAppResume(refreshExact);
+    return () => {
+      alive = false;
+      unsub();
+    };
+  }, []);
 
   // 卸载时仅停止本页发起的闹钟试听，不打断用户正在播放的助眠白噪音
   React.useEffect(() => {
@@ -140,19 +160,6 @@ export const AlarmManager: React.FC<AlarmManagerProps> = ({ alarms, onUpdateAlar
     onUpdateAlarms((prev) => prev.filter((a) => a.id !== id));
   };
 
-  // 调整已有闹钟的浅睡唤醒窗口（1-30 分钟步进）
-  // 函数式更新（第 90 轮 M1：与保存/开关/删除同批修复时漏改，连点步进器
-  // 会基于过期闭包丢更新）
-  const handleAdjustWindow = (id: string, delta: number) => {
-    onUpdateAlarms((prev) =>
-      prev.map((a) =>
-        a.id === id
-          ? { ...a, smartWakeWindowMinutes: Math.min(30, Math.max(1, (a.smartWakeWindowMinutes || 20) + delta)) }
-          : a
-      )
-    );
-  };
-
   const handleToggleDay = (day: number) => {
     if (newDays.includes(day)) {
       setNewDays(newDays.filter((d) => d !== day));
@@ -185,8 +192,9 @@ export const AlarmManager: React.FC<AlarmManagerProps> = ({ alarms, onUpdateAlar
       repeatDays: newDays,
       tone: newTone,
       vibrate: true,
-      smartWakeEnabled: newSmartWake,
-      smartWakeWindowMinutes: newSmartWindow,
+      // F10 诚实边界：当前按设定时刻准点响铃，不虚标无传感器支持的浅睡唤醒窗口（保留字段兼容历史备份）
+      smartWakeEnabled: false,
+      smartWakeWindowMinutes: 20,
     };
     // 函数式更新（第 88 轮）：连点穿透防连点窗口时，值形态基于过期闭包
     // 覆盖更新（实测双击落多条/丢条）——基于 prev 追加永不竞态
@@ -270,7 +278,12 @@ export const AlarmManager: React.FC<AlarmManagerProps> = ({ alarms, onUpdateAlar
               <>
                 <button
                   type="button"
-                  onClick={() => { void openExactAlarmSettings(); }}
+                  onClick={() => {
+                    void openExactAlarmSettings().then(async () => {
+                      const exact = await getExactAlarmStatus();
+                      setNativeStatus((prev) => ({ ...prev, isNative: true, exact }));
+                    });
+                  }}
                   className="text-[10px] font-black bg-amber-950 text-amber-300 border border-amber-500/60 px-2 py-0.5 rounded-full inline-flex items-center gap-1 whitespace-nowrap cursor-pointer active:scale-95 transition-transform"
                 >
                   <ShieldCheck className="w-3 h-3 shrink-0" />
@@ -428,39 +441,10 @@ export const AlarmManager: React.FC<AlarmManagerProps> = ({ alarms, onUpdateAlar
             </div>
           </div>
 
-          {/* Smart Wake Toggle & Window */}
-          <div className={`p-3 rounded-xl ${innerBg} border ${innerBorder} space-y-2.5`}>
-            <div className="flex items-center justify-between">
-              <div>
-                <span className="text-xs text-white block font-bold">浅睡唤醒</span>
-                <span className="text-[11px] text-slate-300">于设定时刻 ±{newSmartWindow} 分钟内平缓唤醒</span>
-              </div>
-              <Switch
-                checked={newSmartWake}
-                onChange={setNewSmartWake}
-                ariaLabel="启用浅睡唤醒窗口"
-                onClass="bg-sky-500"
-              />
-            </div>
-            {newSmartWake && (
-              <div className="flex items-center gap-3">
-                <span className="text-[10px] text-slate-400 font-mono">1m</span>
-                <input
-                  type="range"
-                  min={1}
-                  max={30}
-                  value={newSmartWindow}
-                  onChange={(e) => setNewSmartWindow(Number(e.target.value))}
-                  className="flex-1 cursor-pointer"
-                  style={{ accentColor: theme?.accentHex }}
-                />
-                <span className="text-[10px] text-slate-400 font-mono">30m</span>
-                <span className={`text-[11px] ${theme?.accentText} font-display font-bold w-9 text-right tabular-nums`}>
-                  {newSmartWindow}m
-                </span>
-              </div>
-            )}
-          </div>
+          {/* F10 诚实说明：无体动/脑波传感器，按设定时刻准点响铃 */}
+          <p className="text-[11px] text-slate-400 leading-relaxed px-1">
+            闹钟按设定时刻准点响铃（当前无体动传感器，不模拟浅睡提前唤醒）。
+          </p>
 
           <button
             type="button"
@@ -525,32 +509,7 @@ export const AlarmManager: React.FC<AlarmManagerProps> = ({ alarms, onUpdateAlar
                     </div>
                     <div className="text-xs text-slate-300 mt-0.5 flex items-center flex-wrap gap-x-2 gap-y-1 font-medium">
                       <span className="whitespace-nowrap">{dayText}</span>
-                      {alarm.smartWakeEnabled && (
-                        <span
-                          className={`inline-flex items-center ${theme?.accentText} border ${theme?.accentBorder} px-1 py-0.5 rounded text-[11px] font-bold`}
-                          style={{ backgroundColor: `${theme?.accentHex ?? '#818cf8'}33` }}
-                        >
-                          <button
-                            type="button"
-                            title="减小唤醒窗口"
-                            aria-label="减小唤醒窗口"
-                            onClick={() => handleAdjustWindow(alarm.id, -1)}
-                            className="px-2.5 py-1.5 -my-1.5 min-w-8 min-h-8 hover:text-white cursor-pointer"
-                          >
-                            −
-                          </button>
-                          <span className="tabular-nums">浅睡唤醒 ±{alarm.smartWakeWindowMinutes}m</span>
-                          <button
-                            type="button"
-                            title="增大唤醒窗口"
-                            aria-label="增大唤醒窗口"
-                            onClick={() => handleAdjustWindow(alarm.id, +1)}
-                            className="px-2.5 py-1.5 -my-1.5 min-w-8 min-h-8 hover:text-white cursor-pointer"
-                          >
-                            +
-                          </button>
-                        </span>
-                      )}
+                      <span className="text-[11px] text-slate-400 whitespace-nowrap">准点响铃</span>
                     </div>
                   </div>
                 </div>

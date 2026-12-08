@@ -14,6 +14,7 @@ import {
   rankCrossPlatformMatches,
   searchPublicMetadataForPlatform,
 } from './platformSearch';
+import { isPrivateMusicTrack } from './musicStore';
 import type { FetchedLyricBundle, MusicSourceConfig, MusicTrack } from './types';
 
 export { decodeHtmlEntities };
@@ -293,8 +294,8 @@ export async function fetchTrackLyricBundle(
   track: MusicTrack,
   opts: FetchLyricOptions = {},
 ): Promise<FetchedLyricBundle> {
-  const isPrivateSource = source?.kind === 'subsonic' || source?.kind === 'custom_http';
-  if (isPrivateSource && opts.isCached && !opts.allowPublicFallback) {
+  const isPrivateSource = isPrivateMusicTrack(track, source);
+  if (isPrivateSource && (opts.isCached || !source) && !opts.allowPublicFallback) {
     return { main: '' };
   }
 

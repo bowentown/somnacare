@@ -13,6 +13,13 @@ import { AlarmManager } from '../../features/sleep/components/AlarmManager';
 import { computeMSFsc, computeSleepNeed } from '../../features/sleep/utils/sleepScore';
 import { computeSuggestedSchedule } from '../../features/sleep/utils/scheduleSuggestion';
 import { requestAlarmPermissions } from '../../features/sleep/utils/nativeAlarmScheduler';
+import {
+  cancelAllMorningConfirmNotifies,
+  cancelRecallNotify,
+  scheduleMorningConfirmNotify,
+  syncRecallNotify,
+} from '../../features/sleep/utils/careNotifications';
+import { nightKeyOfBed } from '../../shared/utils/dateUtils';
 import { nativePlugin } from '../../shared/native/nativeBridge';
 import { subscribeAppResume } from '../../shared/utils/appResume';
 
@@ -26,17 +33,19 @@ const toClock = (min: number): string => {
   return `${String(Math.floor(norm / 60)).padStart(2, '0')}:${String(norm % 60).padStart(2, '0')}`;
 };
 
-/** 关怀提醒开关：localStorage 直读直写（'0'=关，缺省=开），读侧在 careNotifications 中对齐 */
+/** 关怀提醒开关：localStorage 直读直写（'0'=关，缺省=开），关闭立即撤销已排任务、开启立即协调重排（F09） */
 function NotifyToggle({
   storageKey,
   label,
   desc,
   theme,
+  onToggle,
 }: {
   storageKey: string;
   label: string;
   desc: string;
   theme: ThemeConfig;
+  onToggle?: (next: boolean) => void;
 }) {
   const [on, setOn] = useState(() => {
     try {
@@ -60,6 +69,7 @@ function NotifyToggle({
           } catch {
             /* ignore */
           }
+          onToggle?.(next);
         }}
         ariaLabel={`${label}开关`}
         onClass={theme.accentBg}
@@ -455,20 +465,43 @@ export const ScheduleSubpage: React.FC = () => {
             <p className="text-[10px] text-slate-400">仅在原生应用生效，开启提醒时才会请求通知权限</p>
           </div>
         </div>
-        {([
-          [
-            'somnacare_notify_morning',
-            '晨间确认提醒',
-            '夜间监测过夜后，次日 09:00 提醒你确认记录',
-          ],
-          [
-            'somnacare_notify_recall',
-            '断记召回',
-            '连续 2 晚没记录时，本周一条 21:00 的温和提醒',
-          ],
-        ] as const).map(([key, label, desc]) => (
-          <NotifyToggle key={key} storageKey={key} label={label} desc={desc} theme={theme} />
-        ))}
+        <NotifyToggle
+          storageKey="somnacare_notify_morning"
+          label="晨间确认提醒"
+          desc="夜间监测过夜后，次日 09:00 提醒你确认记录"
+          theme={theme}
+          onToggle={(next) => {
+            if (!next) {
+              void cancelAllMorningConfirmNotifies();
+            } else {
+              try {
+                const startRaw = Number(localStorage.getItem('somnacare_bedtime_start'));
+                if (Number.isFinite(startRaw) && startRaw > 0) {
+                  void scheduleMorningConfirmNotify(
+                    nightKeyOfBed(startRaw, (userProfile.chronotype ?? 'night') === 'day' ? 'day' : 'night'),
+                    new Date(),
+                    true,
+                  );
+                }
+              } catch {
+                /* ignore */
+              }
+            }
+          }}
+        />
+        <NotifyToggle
+          storageKey="somnacare_notify_recall"
+          label="断记召回"
+          desc="连续 2 晚没记录时，本周一条 21:00 的温和提醒"
+          theme={theme}
+          onToggle={(next) => {
+            if (!next) {
+              void cancelRecallNotify();
+            } else {
+              void syncRecallNotify(records, new Date(), true);
+            }
+          }}
+        />
       </div>
 
       {/* 4. 自定义闹钟管理器 */}

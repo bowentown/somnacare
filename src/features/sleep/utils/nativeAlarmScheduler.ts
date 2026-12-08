@@ -142,6 +142,7 @@ async function syncAlarmsToNativeImpl(alarms: CustomAlarmSetting[]): Promise<{ s
       return { success: true, nativeScheduledCount: 0, invalidCount };
     }
 
+    const nowMs = Date.now();
     const notificationsToSchedule: any[] = [];
 
     for (const alarm of validAlarms) {
@@ -150,10 +151,10 @@ async function syncAlarmsToNativeImpl(alarms: CustomAlarmSetting[]): Promise<{ s
 
       // 单次闹钟 (无重复日)
       if (!alarm.repeatDays || alarm.repeatDays.length === 0) {
-        const targetDate = new Date();
+        const targetDate = new Date(nowMs);
         targetDate.setHours(h, m, 0, 0);
         // 如果今天设定时间已过，推算到明天
-        if (targetDate.getTime() <= Date.now()) {
+        if (targetDate.getTime() <= nowMs) {
           targetDate.setDate(targetDate.getDate() + 1);
         }
 
@@ -198,37 +199,43 @@ async function syncAlarmsToNativeImpl(alarms: CustomAlarmSetting[]): Promise<{ s
 
     // 持续响铃排程：熄屏循环铃声+穿透勿扰震动直到用户关闭/贪睡（最长 5 分钟）——
     // 透传 vibrate 开关与一次性闹钟的精确 triggerAtMs，避免跨夜响铃误删明天早起闹钟
+    let ringSyncFailed = false;
     try {
-      const nowMs = Date.now();
-      await nativePlugin('SleepCore')?.alarmRingSchedule?.({
-        alarmsJson: JSON.stringify(
-          validAlarms.map((a) => {
-            const isOneShot = !a.repeatDays || a.repeatDays.length === 0;
-            let triggerAtMs: number | undefined;
-            if (isOneShot) {
-              const [h, m] = a.time.split(':').map(Number);
-              const target = new Date(nowMs);
-              target.setHours(h, m, 0, 0);
-              if (target.getTime() <= nowMs) {
-                target.setDate(target.getDate() + 1);
+      const sleepCore = nativePlugin('SleepCore');
+      if (sleepCore?.alarmRingSchedule) {
+        await sleepCore.alarmRingSchedule({
+          alarmsJson: JSON.stringify(
+            validAlarms.map((a) => {
+              const isOneShot = !a.repeatDays || a.repeatDays.length === 0;
+              let triggerAtMs: number | undefined;
+              if (isOneShot) {
+                const [h, m] = a.time.split(':').map(Number);
+                const target = new Date(nowMs);
+                target.setHours(h, m, 0, 0);
+                if (target.getTime() <= nowMs) {
+                  target.setDate(target.getDate() + 1);
+                }
+                triggerAtMs = target.getTime();
               }
-              triggerAtMs = target.getTime();
-            }
-            return {
-              id: a.id,
-              time: a.time,
-              repeatDays: a.repeatDays ?? [],
-              tone: a.tone,
-              label: a.label,
-              vibrate: a.vibrate !== false,
-              ...(triggerAtMs !== undefined ? { triggerAtMs } : {}),
-            };
-          }),
-        ),
-      });
-    } catch { /* 响铃排程失败不阻断通知调度 */ }
+              return {
+                id: a.id,
+                time: a.time,
+                repeatDays: a.repeatDays ?? [],
+                tone: a.tone,
+                label: a.label,
+                vibrate: a.vibrate !== false,
+                ...(triggerAtMs !== undefined ? { triggerAtMs } : {}),
+              };
+            }),
+          ),
+        });
+      }
+    } catch (ringErr) {
+      console.warn('[NativeAlarm] 原生响铃排程失败:', ringErr);
+      ringSyncFailed = true;
+    }
 
-    return { success: true, nativeScheduledCount: notificationsToSchedule.length, invalidCount };
+    return { success: !ringSyncFailed, nativeScheduledCount: notificationsToSchedule.length, invalidCount };
   } catch (err) {
     console.error('[NativeAlarm] 同步原生闹钟失败:', err);
     return { success: false, nativeScheduledCount: 0, invalidCount: 0 };

@@ -44,6 +44,7 @@ import {
 } from './musicFormatters';
 import {
   cycleLoopMode,
+  resolveBoundSourceForTrack,
   setDesktopLyricSheetOpen,
   setPlayerSheetOpen,
   setQueueSheetOpen,
@@ -122,9 +123,7 @@ export const MusicPlayerSheet: React.FC<MusicPlayerSheetProps> = ({ theme }) => 
   const trackSource = useMemo(
     () =>
       currentTrack
-        ? (sources.find((s) => s.id === currentTrack.sourceId) ??
-            sources.find((s) => s.id === activeSourceId) ??
-            sources[0])
+        ? resolveBoundSourceForTrack(sources, activeSourceId, currentTrack)
         : undefined,
     [currentTrack, sources, activeSourceId],
   );

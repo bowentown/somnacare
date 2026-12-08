@@ -1,5 +1,6 @@
 import { createStore } from '../../../shared/store/createStore';
 import { registerBackupSlice } from '../../../shared/storage/registry';
+import { isStoragePersistFrozen } from '../../../shared/storage/persistGuard';
 import { buildTrackDedupeKey } from './musicFormatters';
 import type {
   DesktopLyricConfig,
@@ -141,6 +142,7 @@ function persistMusicStateStrict(state: MusicStoreState): void {
 }
 
 function persistMusicState(state: MusicStoreState): void {
+  if (isStoragePersistFrozen()) return;
   try {
     persistMusicStateStrict(state);
   } catch {
@@ -201,13 +203,55 @@ export function addOrUpdateSource(src: MusicSourceConfig): void {
 
 export function removeSource(id: string): void {
   musicStore.setState((prev) => {
+    const removed = prev.sources.find((s) => s.id === id);
     const sources = prev.sources.filter((s) => s.id !== id);
     const activeSourceId =
       prev.activeSourceId === id ? (sources[0]?.id ?? null) : prev.activeSourceId;
-    const next: MusicStoreState = { ...prev, sources, activeSourceId };
+    // F02/F14：删除音源前把原始 sourceKind 固化到仍引用该源的曲目上，避免私有曲目失源后误判为公开曲目
+    const stampKind = (t: MusicTrack): MusicTrack =>
+      removed && t.sourceId === id && !t.sourceKind ? { ...t, sourceKind: removed.kind } : t;
+    const favorites = removed ? prev.favorites.map(stampKind) : prev.favorites;
+    const recentTracks = removed ? prev.recentTracks.map(stampKind) : prev.recentTracks;
+    const queue = removed ? prev.queue.map(stampKind) : prev.queue;
+    const currentTrack = removed && prev.currentTrack ? stampKind(prev.currentTrack) : prev.currentTrack;
+    const next: MusicStoreState = {
+      ...prev,
+      sources,
+      activeSourceId,
+      favorites,
+      recentTracks,
+      queue,
+      currentTrack,
+    };
     persistMusicState(next);
     return next;
   });
+}
+
+/** 判定曲目是否属于私有曲库（Subsonic / 自定义 HTTP），删除音源配置后私有属性仍不可丢失 */
+export function isPrivateMusicTrack(track: MusicTrack, source?: MusicSourceConfig): boolean {
+  if (source?.kind === 'subsonic' || source?.kind === 'custom_http') return true;
+  if (track.sourceKind === 'subsonic' || track.sourceKind === 'custom_http') return true;
+  return track.platform === 'custom';
+}
+
+/**
+ * 严格按来源绑定解析曲目音源（F02）：
+ * - 命中精确 sourceId 直接返回；
+ * - 私有曲库来源缺失时绝不自动改绑到其他私服或公共 LX 源，直接返回 undefined；
+ * - 公开平台/导入歌单曲目仅允许回退到 lx_script，绝不跨类型回退到私服。
+ */
+export function resolveBoundSourceForTrack(
+  sources: MusicSourceConfig[],
+  activeSourceId: string | null,
+  track: MusicTrack,
+): MusicSourceConfig | undefined {
+  const exact = sources.find((s) => s.id === track.sourceId);
+  if (exact) return exact;
+  if (isPrivateMusicTrack(track)) return undefined;
+  const active = sources.find((s) => s.id === activeSourceId);
+  if (active?.kind === 'lx_script') return active;
+  return sources.find((s) => s.kind === 'lx_script');
 }
 
 export function setActiveSource(id: string): void {
@@ -236,6 +280,7 @@ export function sanitizeTrackForBackup(track: MusicTrack): MusicTrack {
     id: track.id,
     rawId: track.rawId,
     sourceId: track.sourceId,
+    ...(track.sourceKind ? { sourceKind: track.sourceKind } : {}),
     platform: track.platform,
     title: track.title,
     artist: track.artist,

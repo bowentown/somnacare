@@ -222,6 +222,7 @@ export const AppOverlays: React.FC = () => {
             initialDate={manualLogPrefill?.date}
             initialBedtime={manualLogPrefill?.bedtime}
             initialWakeTime={manualLogPrefill?.wakeTime}
+            proposalTargetDate={manualLogPrefill?.proposalTargetDate}
             chronotype={userProfile.chronotype ?? 'night'}
           />
         </Suspense>
