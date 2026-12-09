@@ -203,6 +203,39 @@ export function inferExtFromUrl(url: string, quality: MusicQuality): string {
   return 'mp3';
 }
 
+/** 从字符串 / 命名对象 / 数组安全提取艺人或专辑文本（M17：彻底杜绝 [object Object] 与空串短路） */
+function extractEntityText(val: unknown): string {
+  if (typeof val === 'string') return val.trim();
+  if (Array.isArray(val)) {
+    const names = val
+      .map((item) => {
+        if (typeof item === 'string') return item.trim();
+        if (item && typeof item === 'object') {
+          const rec = item as Record<string, unknown>;
+          if (typeof rec.name === 'string') return rec.name.trim();
+          if (typeof rec.title === 'string') return rec.title.trim();
+        }
+        return '';
+      })
+      .filter(Boolean);
+    return names.join(' / ');
+  }
+  if (val && typeof val === 'object') {
+    const rec = val as Record<string, unknown>;
+    if (typeof rec.name === 'string') return rec.name.trim();
+    if (typeof rec.title === 'string') return rec.title.trim();
+  }
+  return '';
+}
+
+function pickFirstText(candidates: unknown[]): string {
+  for (const c of candidates) {
+    const text = extractEntityText(c);
+    if (text) return text;
+  }
+  return '';
+}
+
 export function normalizeTrackList(
   rawItems: unknown[],
   sourceId: string,
@@ -213,25 +246,19 @@ export function normalizeTrackList(
   for (const item of rawItems) {
     if (!item || typeof item !== 'object') continue;
     const o = item as Record<string, any>;
-    const rawId = String(o.id ?? o.songmid ?? o.mid ?? o.hash ?? o.copyrightId ?? o.rid ?? '');
+    const rawId = String(o.id ?? o.songmid ?? o.mid ?? o.hash ?? o.copyrightId ?? o.rid ?? '').trim();
     const title = String(o.title ?? o.name ?? o.songname ?? '').trim();
     if (!rawId || !title) continue;
-    const artist = String(
-      o.artist ??
-        o.singer ??
-        (Array.isArray(o.artists) ? o.artists.map((a: any) => a?.name || a).join(' / ') : '') ??
-        (Array.isArray(o.ar) ? o.ar.map((a: any) => a?.name || a).join(' / ') : '') ??
-        '未知艺人',
-    ).trim();
-    const album = String(o.album ?? o.albumName ?? o.al?.name ?? '').trim() || undefined;
+    const artist =
+      pickFirstText([o.artist, o.singer, o.artists, o.ar, o.singerList, o.singers]) || '未知艺人';
+    const album =
+      pickFirstText([o.album, o.albumName, o.al, Array.isArray(o.albums) ? o.albums[0] : undefined]) || undefined;
     const durRaw = Number(o.durationSec ?? o.duration ?? o.interval ?? (o.dt ? Number(o.dt) / 1000 : NaN));
     const durationSec = Number.isFinite(durRaw) && durRaw > 0 ? Math.round(durRaw > 10000 ? durRaw / 1000 : durRaw) : undefined;
-    const coverUrl = typeof (o.coverUrl ?? o.pic ?? o.img ?? o.al?.picUrl) === 'string'
-      ? String(o.coverUrl ?? o.pic ?? o.img ?? o.al?.picUrl)
-      : undefined;
-    const directUrl = typeof (o.url ?? o.directUrl ?? o.playUrl) === 'string'
-      ? String(o.url ?? o.directUrl ?? o.playUrl)
-      : undefined;
+    const coverCandidate = o.coverUrl ?? o.pic ?? o.img ?? o.al?.picUrl ?? o.album?.picUrl;
+    const coverUrl = typeof coverCandidate === 'string' && coverCandidate.trim() ? coverCandidate.trim() : undefined;
+    const directCandidate = o.url ?? o.directUrl ?? o.playUrl;
+    const directUrl = typeof directCandidate === 'string' && directCandidate.trim() ? directCandidate.trim() : undefined;
 
     out.push({
       id: `${sourceId}:${platform}:${rawId}`,
@@ -240,18 +267,18 @@ export function normalizeTrackList(
       ...(sourceKind ? { sourceKind } : {}),
       platform,
       title,
-      artist: artist || '未知艺人',
+      artist,
       album,
       durationSec,
       coverUrl,
       directUrl,
       extra: {
-        songmid: o.songmid ?? rawId,
+        songmid: typeof o.songmid === 'string' && o.songmid.trim() ? o.songmid.trim() : rawId,
         id: rawId,
-        hash: o.hash ?? rawId,
-        copyrightId: o.copyrightId ?? rawId,
+        hash: typeof o.hash === 'string' && o.hash.trim() ? o.hash.trim() : rawId,
+        copyrightId: typeof o.copyrightId === 'string' && o.copyrightId.trim() ? o.copyrightId.trim() : rawId,
         name: title,
-        singer: artist || '未知艺人',
+        singer: artist,
         albumName: album ?? '',
       },
     });
@@ -372,6 +399,16 @@ export async function searchPublicMetadataForPlatform(
       headers: { Referer: 'https://music.163.com/' },
     });
     const json = parseJsonHttpResponse(res, '网易云搜索');
+    // M18：区分 HTTP 200 下的业务鉴权/限流/异常码，绝不伪装成真实零结果
+    if (typeof json?.code === 'number' && json.code !== 200) {
+      if (json.code === 401 || json.code === 403 || json.code === 301) {
+        throw new Error(`网易云搜索鉴权受限（code ${json.code}），请稍后重试或切换平台`);
+      }
+      if (json.code === 405 || json.code === 429 || json.code === 460 || json.code === -460) {
+        throw new Error(`网易云搜索触发风控限流（code ${json.code}），请稍后再试`);
+      }
+      throw new Error(`网易云搜索接口返回异常（code ${json.code}）`);
+    }
     const songs: any[] = json?.result?.songs || [];
     return songs.map((s) => {
       const rawId = String(s.id);
@@ -444,6 +481,13 @@ export async function searchPublicMetadataForPlatform(
     const url = `https://songsearch.kugou.com/song_search_v2?keyword=${encodeURIComponent(query)}&page=1&pagesize=20&platform=WebFilter`;
     const res = await musicHttpRequest({ url });
     const json = parseJsonHttpResponse(res, '酷狗搜索');
+    if (
+      (typeof json?.status === 'number' && json.status === 0) ||
+      (typeof json?.errcode === 'number' && json.errcode !== 0)
+    ) {
+      const code = json?.errcode ?? json?.status;
+      throw new Error(`酷狗搜索接口返回异常（code ${code}）`);
+    }
     const list: any[] = json?.data?.lists || [];
     return list.map((s) => {
       const hash = String(s.FileHash || s.HQFileHash || '');
@@ -486,6 +530,14 @@ export async function searchPublicMetadataForPlatform(
       },
     });
     const json = parseJsonHttpResponse(res, '咪咕搜索');
+    if (
+      json?.code !== undefined &&
+      String(json.code) !== '000000' &&
+      String(json.code) !== '200' &&
+      String(json.code) !== '0'
+    ) {
+      throw new Error(`咪咕搜索接口返回异常（code ${String(json.code)}）`);
+    }
     const rawNested: any[] = json?.songResultData?.resultList || [];
     const list: any[] = [];
     for (const group of rawNested) {
@@ -577,6 +629,14 @@ export async function searchPublicMetadataForPlatform(
     body: bodyStr,
   });
   const json = parseJsonHttpResponse(res, 'QQ 音乐搜索');
+  const rootCode = typeof json?.code === 'number' ? json.code : 0;
+  const svcCode = typeof json?.['music.search.SearchCgiService']?.code === 'number'
+    ? json['music.search.SearchCgiService'].code
+    : 0;
+  if (rootCode !== 0 || svcCode !== 0) {
+    const code = rootCode !== 0 ? rootCode : svcCode;
+    throw new Error(`QQ 音乐搜索接口返回异常（code ${code}）`);
+  }
   const list: any[] = json?.['music.search.SearchCgiService']?.data?.body?.song?.list || [];
   return list.map((s) => {
     const mid = String(s.mid || s.songmid || s.id || '');
@@ -605,14 +665,47 @@ export async function searchPublicMetadataForPlatform(
   }).filter((t) => t.rawId && t.title);
 }
 
-function splitArtistTokens(artist: string): string[] {
-  return String(artist || '')
-    .split(/[/,&、，]|feat\.?|ft\.?/i)
-    .map((s) => normalizeTrackText(s))
-    .filter((s) => s.length >= 1);
+const VERSION_TAG_PATTERNS: Array<{ tag: string; re: RegExp }> = [
+  { tag: 'live', re: /(?:\blive\b|\bconcert\b|现场|演唱会|实况)/i },
+  { tag: 'remix', re: /(?:\bremix\b|\bdj\b|电音版|混音)/i },
+  { tag: 'cover', re: /(?:\bcover\b|\btribute\b|翻唱|翻弹|致敬)/i },
+  { tag: 'instrumental', re: /(?:\binstrumental\b|\bkaraoke\b|\bktv\b|伴奏|纯音乐|消音)/i },
+  { tag: 'acoustic', re: /(?:\bacoustic\b|\bunplugged\b|不插电|木吉他版|钢琴版)/i },
+  { tag: 'speed', re: /(?:\bsped\s*up\b|\bslowed\b|\bnightcore\b|加速版|降调|升调)/i },
+];
+const ARTIST_TRIBUTE_RE = /(?:\btribute\b|\bcover\b|\bkaraoke\b|翻唱|致敬|伴奏)/i;
+
+/** 提取曲目标题中的特殊录音版本标签（M20：拒收未声明的 Live / Remix / Cover / Tribute 变体） */
+export function extractRecordingVersionTags(rawTitle: string): Set<string> {
+  const tags = new Set<string>();
+  const s = String(rawTitle || '').trim();
+  if (!s) return tags;
+  for (const { tag, re } of VERSION_TAG_PATTERNS) {
+    if (re.test(s)) tags.add(tag);
+  }
+  return tags;
 }
 
-/** 严格评估并按匹配度降序返回跨平台候选曲目（拒收无关翻唱误配，供换源与双语歌词跨库匹配共用） */
+function splitArtistTokens(artist: string): string[] {
+  const out: string[] = [];
+  const parts = String(artist || '').split(/[/,&、，]|\bfeat\.?|\bft\.?/i);
+  for (const p of parts) {
+    const base = normalizeTrackText(p);
+    if (base.length >= 1 && !out.includes(base)) out.push(base);
+    const re = /[（(]([^）)]+)[）)]/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(p)) !== null) {
+      const aliasRaw = m[1] || '';
+      if (!ARTIST_TRIBUTE_RE.test(aliasRaw)) {
+        const aliasNorm = normalizeTrackText(aliasRaw);
+        if (aliasNorm.length >= 1 && !out.includes(aliasNorm)) out.push(aliasNorm);
+      }
+    }
+  }
+  return out;
+}
+
+/** 严格评估并按匹配度降序返回跨平台候选曲目（M20：拒收翻唱/现场/致敬乐队误配，供换源与双语歌词跨库匹配共用） */
 export function rankCrossPlatformMatches(
   target: MusicTrack,
   candidates: MusicTrack[],
@@ -620,6 +713,8 @@ export function rankCrossPlatformMatches(
 ): MusicTrack[] {
   const targetTitle = normalizeTrackText(target.title);
   if (!targetTitle || candidates.length === 0) return [];
+  const targetVersionTags = extractRecordingVersionTags(target.title);
+  const targetArtistIsTribute = ARTIST_TRIBUTE_RE.test(String(target.artist || ''));
   const targetArtists = splitArtistTokens(target.artist);
   const hasKnownArtist =
     targetArtists.length > 0 && targetArtists.some((a) => a !== '未知艺人' && a !== 'unknown');
@@ -629,6 +724,23 @@ export function rankCrossPlatformMatches(
   for (const cand of candidates) {
     const candTitle = normalizeTrackText(cand.title);
     if (!candTitle) continue;
+
+    // M20：候选含目标曲目未声明的 Live / Remix / Cover / Tribute / 伴奏等录音版本标签时直接拒收
+    const candVersionTags = extractRecordingVersionTags(cand.title);
+    let unexpectedVersion = false;
+    for (const tag of candVersionTags) {
+      if (!targetVersionTags.has(tag)) {
+        unexpectedVersion = true;
+        break;
+      }
+    }
+    if (unexpectedVersion) continue;
+
+    // M20：候选艺人带有 Tribute / Cover / Karaoke / 翻唱标识（而原曲艺人没有）时直接拒收
+    if (!targetArtistIsTribute && ARTIST_TRIBUTE_RE.test(String(cand.artist || ''))) {
+      continue;
+    }
+
     let score = 0;
 
     const exactTitle = candTitle === targetTitle;
@@ -645,9 +757,7 @@ export function rankCrossPlatformMatches(
     const candArtists = splitArtistTokens(cand.artist);
     const artistMatched =
       targetArtists.length > 0 &&
-      candArtists.some((ca) =>
-        targetArtists.some((ta) => ca === ta || (ca.length >= 2 && ta.length >= 2 && (ca.includes(ta) || ta.includes(ca)))),
-      );
+      candArtists.some((ca) => targetArtists.some((ta) => ca === ta));
     if (artistMatched) score += 40;
 
     if (target.durationSec && cand.durationSec) {

@@ -1,6 +1,8 @@
 package com.somnacare.musicplayer;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -62,20 +64,71 @@ public final class MusicPlayerLogic {
             while (lower.endsWith(".")) {
                 lower = lower.substring(0, lower.length() - 1);
             }
-            if (lower.isEmpty()
-                    || BLOCKED_HOSTS.contains(lower)
-                    || lower.startsWith("127.")
-                    || lower.startsWith("169.254.")
-                    || lower.equals("[0:0:0:0:0:0:0:1]")
-                    || lower.equals("0:0:0:0:0:0:0:1")
-                    || lower.startsWith("[::ffff:127.")
-                    || lower.startsWith("::ffff:127.")) {
+            if (isBlockedHost(lower)) {
                 return null;
             }
             return uri.toASCIIString();
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /** 阻断回环、链路本地及 IPv4-mapped IPv6（含十六进制 [::ffff:7f00:1] 形式），纯语法解析零 DNS 触发 */
+    public static boolean isBlockedHost(String rawHost) {
+        if (rawHost == null) return true;
+        String lower = rawHost.trim().toLowerCase(Locale.ROOT);
+        while (lower.endsWith(".")) {
+            lower = lower.substring(0, lower.length() - 1);
+        }
+        if (lower.isEmpty()) return true;
+        String bare = (lower.startsWith("[") && lower.endsWith("]") && lower.length() >= 2)
+                ? lower.substring(1, lower.length() - 1)
+                : lower;
+        if (bare.isEmpty()
+                || BLOCKED_HOSTS.contains(lower)
+                || BLOCKED_HOSTS.contains(bare)
+                || bare.endsWith(".localhost")
+                || bare.startsWith("127.")
+                || bare.startsWith("0.")
+                || bare.startsWith("169.254.")
+                || bare.equals("::")
+                || bare.equals("::1")
+                || bare.startsWith("fe80:")) {
+            return true;
+        }
+        // IPv6 全零 / 回环完整写法（含前导零）
+        if (bare.indexOf(':') >= 0 && bare.matches("^(0{1,4}:){7}0{0,3}[01]$")) {
+            return true;
+        }
+        // IPv4-mapped IPv6：::ffff:127.0.0.1 / ::ffff:7f00:1 / 0:0:0:0:0:ffff:7f00:0001
+        int mappedIdx = bare.indexOf("ffff:");
+        if (mappedIdx >= 0) {
+            String prefix = bare.substring(0, mappedIdx);
+            boolean validMappedPrefix = "::".equals(prefix)
+                    || prefix.matches("^(0{1,4}:){5}$");
+            if (validMappedPrefix) {
+                String tail = bare.substring(mappedIdx + 5);
+                if (tail.indexOf('.') >= 0) {
+                    return tail.startsWith("127.") || tail.startsWith("0.") || tail.startsWith("169.254.");
+                }
+                String[] parts = tail.split(":", -1);
+                if (parts.length != 2 || parts[0].isEmpty() || parts[1].isEmpty()
+                        || parts[0].length() > 4 || parts[1].length() > 4) {
+                    return true;
+                }
+                try {
+                    int hi = Integer.parseInt(parts[0], 16);
+                    int lo = Integer.parseInt(parts[1], 16);
+                    if (hi < 0 || hi > 0xFFFF || lo < 0 || lo > 0xFFFF) return true;
+                    int b0 = (hi >> 8) & 0xFF;
+                    int b1 = hi & 0xFF;
+                    return b0 == 127 || b0 == 0 || (b0 == 169 && b1 == 254);
+                } catch (NumberFormatException ignored) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** 清理请求头：剔除换行符（防 CRLF 注入）并限制数量 */
@@ -136,12 +189,52 @@ public final class MusicPlayerLogic {
         return out;
     }
 
-    /** 清洗缓存文件名主键，严格限定 [a-zA-Z0-9_-]，彻底杜绝路径穿越 */
-    public static String sanitizeCacheKey(String trackId) {
+    /** 旧版 80 字符清洗键（仅用于只读迁移兼容老缓存，且受 track_index 原始 ID 二次校验） */
+    public static String legacySanitizeCacheKey(String trackId) {
         if (trackId == null) return "track_unknown";
         String cleaned = trackId.replaceAll("[^a-zA-Z0-9_-]", "_");
         if (cleaned.isEmpty()) return "track_unknown";
         return cleaned.length() > 80 ? cleaned.substring(0, 80) : cleaned;
+    }
+
+    /**
+     * 抗碰撞缓存文件名主键（M10）：
+     * - 严格限定 [a-zA-Z0-9_-]，彻底杜绝路径穿越；
+     * - 前缀截断至 48 位并追加完整原始 trackId 的 64-bit SHA-256 十六进制摘要，
+     *   消除 private:a/b vs private:a_b、中文 ID 与超长 ID 前缀碰撞串歌问题。
+     */
+    public static String sanitizeCacheKey(String trackId) {
+        if (trackId == null) return "track_unknown";
+        String raw = trackId.trim();
+        if (raw.isEmpty()) return "track_unknown";
+        String cleaned = raw.replaceAll("[^a-zA-Z0-9_-]", "_");
+        if (cleaned.isEmpty()) cleaned = "track";
+        String prefix = cleaned.length() > 48 ? cleaned.substring(0, 48) : cleaned;
+        String suffix = shortSha256Hex(raw);
+        return prefix + "_" + suffix;
+    }
+
+    private static String shortSha256Hex(String raw) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(raw.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(16);
+            for (int i = 0; i < 8 && i < digest.length; i++) {
+                int v = digest[i] & 0xFF;
+                if (v < 16) sb.append('0');
+                sb.append(Integer.toHexString(v));
+            }
+            return sb.toString();
+        } catch (Exception ignored) {
+            // 极端环境下退化为 64-bit FNV-1a
+            long h = 0xcbf29ce484222325L;
+            byte[] bytes = raw.getBytes(StandardCharsets.UTF_8);
+            for (byte b : bytes) {
+                h ^= (b & 0xFFL);
+                h *= 0x100000001b3L;
+            }
+            return String.format(Locale.ROOT, "%016x", h);
+        }
     }
 
     /** 校验音频扩展名白名单 */
@@ -149,6 +242,11 @@ public final class MusicPlayerLogic {
         if (ext == null) return "mp3";
         String lower = ext.trim().toLowerCase(Locale.ROOT).replace(".", "");
         return ALLOWED_EXTS.contains(lower) ? lower : "mp3";
+    }
+
+    /** 判断单调睡眠定时截止时刻是否已到期（M02：跨切歌/缓冲/无缝接力统一判定） */
+    public static boolean isSleepTimerExpired(long deadlineElapsedMs, long nowElapsedMs) {
+        return deadlineElapsedMs > 0L && nowElapsedMs >= deadlineElapsedMs;
     }
 
     /** 计算助眠定时最后 8 秒平滑淡出音量因子（0.0 ~ 1.0） */
@@ -514,6 +612,44 @@ public final class MusicPlayerLogic {
         return deck.get(deck.size() - 1);
     }
 
+    /** 真洗牌带跨轮真实播放历史回退结果（M19） */
+    public static final class ShufflePrevResult {
+        public final String prevId;
+        public final List<String> remainingHistory;
+        public final boolean fromHistory;
+
+        public ShufflePrevResult(String prevId, List<String> remainingHistory, boolean fromHistory) {
+            this.prevId = prevId != null ? prevId : "";
+            this.remainingHistory = remainingHistory != null ? remainingHistory : Collections.<String>emptyList();
+            this.fromHistory = fromHistory;
+        }
+    }
+
+    /**
+     * 跨轮随机「上一首」（M19）：
+     * 优先从真实播放历史栈逆序弹出仍在当前队列内且非当前曲的曲目，保证跨轮重洗后上一首仍精准回到刚刚听完的一首；
+     * 历史栈为空时才退化为牌堆内逆序 stepShufflePrev。
+     */
+    public static ShufflePrevResult stepShufflePrevWithHistory(
+            List<String> historyStack,
+            List<String> deck,
+            Set<String> validQueueIds,
+            String currentId
+    ) {
+        if (historyStack != null && !historyStack.isEmpty()) {
+            java.util.ArrayList<String> copy = new java.util.ArrayList<>(historyStack);
+            while (!copy.isEmpty()) {
+                String cand = copy.remove(copy.size() - 1);
+                if (cand == null || cand.isEmpty()) continue;
+                if (currentId != null && currentId.equals(cand)) continue;
+                if (validQueueIds != null && !validQueueIds.isEmpty() && !validQueueIds.contains(cand)) continue;
+                return new ShufflePrevResult(cand, copy, true);
+            }
+        }
+        String fallback = stepShufflePrev(deck, currentId);
+        return new ShufflePrevResult(fallback, Collections.<String>emptyList(), false);
+    }
+
     /** 离线缓存 LRU 条目元信息（供 500MB 自动淘汰纯逻辑计算） */
     public static final class CacheEntryMeta {
         public final String key;
@@ -678,13 +814,51 @@ public final class MusicPlayerLogic {
         return s;
     }
 
+    private static final java.util.regex.Pattern VERSION_LIVE_RE =
+            java.util.regex.Pattern.compile("(?i)(?:\\blive\\b|\\bconcert\\b|现场|演唱会|实况)");
+    private static final java.util.regex.Pattern VERSION_REMIX_RE =
+            java.util.regex.Pattern.compile("(?i)(?:\\bremix\\b|\\bdj\\b|电音版|混音)");
+    private static final java.util.regex.Pattern VERSION_COVER_RE =
+            java.util.regex.Pattern.compile("(?i)(?:\\bcover\\b|\\btribute\\b|翻唱|翻弹|致敬)");
+    private static final java.util.regex.Pattern VERSION_INST_RE =
+            java.util.regex.Pattern.compile("(?i)(?:\\binstrumental\\b|\\bkaraoke\\b|\\bktv\\b|伴奏|纯音乐|消音)");
+    private static final java.util.regex.Pattern VERSION_ACOUSTIC_RE =
+            java.util.regex.Pattern.compile("(?i)(?:\\bacoustic\\b|\\bunplugged\\b|不插电|木吉他版|钢琴版)");
+    private static final java.util.regex.Pattern VERSION_SPEED_RE =
+            java.util.regex.Pattern.compile("(?i)(?:\\bsped\\s*up\\b|\\bslowed\\b|\\bnightcore\\b|加速版|降调|升调)");
+    private static final java.util.regex.Pattern ARTIST_TRIBUTE_RE =
+            java.util.regex.Pattern.compile("(?i)(?:\\btribute\\b|\\bcover\\b|\\bkaraoke\\b|翻唱|致敬|伴奏)");
+    private static final java.util.regex.Pattern PAREN_ALIAS_RE =
+            java.util.regex.Pattern.compile("[（(]([^）)]+)[）)]");
+
+    /** 提取标题中标识特殊录音版本的标签（M20：防止 Live / Remix / Cover / Tribute 静默冒充原版） */
+    public static Set<String> extractRecordingVersionTags(String rawTitle) {
+        if (rawTitle == null || rawTitle.trim().isEmpty()) return Collections.emptySet();
+        Set<String> tags = new HashSet<>();
+        if (VERSION_LIVE_RE.matcher(rawTitle).find()) tags.add("live");
+        if (VERSION_REMIX_RE.matcher(rawTitle).find()) tags.add("remix");
+        if (VERSION_COVER_RE.matcher(rawTitle).find()) tags.add("cover");
+        if (VERSION_INST_RE.matcher(rawTitle).find()) tags.add("instrumental");
+        if (VERSION_ACOUSTIC_RE.matcher(rawTitle).find()) tags.add("acoustic");
+        if (VERSION_SPEED_RE.matcher(rawTitle).find()) tags.add("speed");
+        return tags;
+    }
+
     private static List<String> splitArtistTokens(String raw) {
         java.util.ArrayList<String> out = new java.util.ArrayList<>();
         if (raw == null || raw.trim().isEmpty()) return out;
-        String[] parts = raw.split("[/,&、，]|(?i)feat\\.?|(?i)ft\\.?");
+        String[] parts = raw.split("[/,&、，]|(?i)\\bfeat\\.?|(?i)\\bft\\.?");
         for (String p : parts) {
             String n = normalizeTrackText(p);
-            if (!n.isEmpty()) out.add(n);
+            if (!n.isEmpty() && !out.contains(n)) out.add(n);
+            java.util.regex.Matcher m = PAREN_ALIAS_RE.matcher(p);
+            while (m.find()) {
+                String aliasRaw = m.group(1);
+                if (aliasRaw != null && !ARTIST_TRIBUTE_RE.matcher(aliasRaw).find()) {
+                    String aliasNorm = normalizeTrackText(aliasRaw);
+                    if (!aliasNorm.isEmpty() && !out.contains(aliasNorm)) out.add(aliasNorm);
+                }
+            }
         }
         return out;
     }
@@ -700,7 +874,7 @@ public final class MusicPlayerLogic {
         }
     }
 
-    /** 严格挑选跨平台换源最佳候选下标（已知歌手时必须同时命中歌手，拒收同名翻唱）；无合格项返回 -1 */
+    /** 严格挑选跨平台换源最佳候选下标（M20：拒绝未声明的 Live/Remix/Cover/Tribute 变体与致敬乐队，已知歌手要求严格匹配）；无合格项返回 -1 */
     public static int pickBestCrossPlatformIndex(
             String targetTitle,
             String targetArtist,
@@ -708,6 +882,8 @@ public final class MusicPlayerLogic {
     ) {
         String normTargetTitle = normalizeTrackText(targetTitle);
         if (normTargetTitle.isEmpty() || candidates == null || candidates.isEmpty()) return -1;
+        Set<String> targetVersionTags = extractRecordingVersionTags(targetTitle);
+        boolean targetArtistIsTribute = targetArtist != null && ARTIST_TRIBUTE_RE.matcher(targetArtist).find();
         List<String> targetArtists = splitArtistTokens(targetArtist);
         boolean hasKnownArtist = false;
         for (String ta : targetArtists) {
@@ -725,6 +901,22 @@ public final class MusicPlayerLogic {
             String normCandTitle = normalizeTrackText(cand.title);
             if (normCandTitle.isEmpty()) continue;
 
+            // M20：候选包含目标曲目没有的 Live/Remix/Cover/Tribute/伴奏等版本标记时一律拒收
+            Set<String> candVersionTags = extractRecordingVersionTags(cand.title);
+            boolean hasUnexpectedVersionTag = false;
+            for (String tag : candVersionTags) {
+                if (!targetVersionTags.contains(tag)) {
+                    hasUnexpectedVersionTag = true;
+                    break;
+                }
+            }
+            if (hasUnexpectedVersionTag) continue;
+
+            // M20：拒收带有 Tribute / Cover / Karaoke / 翻唱标识的替代艺人
+            if (!targetArtistIsTribute && cand.artist != null && ARTIST_TRIBUTE_RE.matcher(cand.artist).find()) {
+                continue;
+            }
+
             boolean exactTitle = normCandTitle.equals(normTargetTitle);
             boolean partialTitle = !exactTitle
                     && normTargetTitle.length() >= 2
@@ -739,7 +931,7 @@ public final class MusicPlayerLogic {
             boolean artistMatched = false;
             for (String ca : candArtists) {
                 for (String ta : targetArtists) {
-                    if (ca.equals(ta) || (ca.length() >= 2 && ta.length() >= 2 && (ca.contains(ta) || ta.contains(ca)))) {
+                    if (ca.equals(ta)) {
                         artistMatched = true;
                         break;
                     }
@@ -755,5 +947,49 @@ public final class MusicPlayerLogic {
             }
         }
         return bestIdx;
+    }
+
+    /**
+     * 判断 ExoPlayer 错误码是否属于网络/HTTP 层错误（用于区分「本地第 1 首正在播放时，后台预缓冲第 2 首远程直链出错」）。
+     * Media3 PlaybackException IO 错误码区间：2000–2008（排除 2005 FILE_NOT_FOUND）。
+     */
+    public static boolean isRemoteNetworkExoErrorCode(int errorCode) {
+        return errorCode == 2000 // ERROR_CODE_IO_UNSPECIFIED
+                || errorCode == 2001 // ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+                || errorCode == 2002 // ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+                || errorCode == 2003 // ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE
+                || errorCode == 2004 // ERROR_CODE_IO_BAD_HTTP_STATUS
+                || errorCode == 2007; // ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED
+    }
+
+    /**
+     * 判断 ExoPlayer 错误码是否指示本地音频文件损坏或不可解码（仅此类错误才应清理永久离线缓存，防止网络/焦点抖动误删好文件）。
+     */
+    public static boolean isCorruptLocalMediaErrorCode(int errorCode) {
+        return errorCode == 2005 // ERROR_CODE_IO_FILE_NOT_FOUND
+                || (errorCode >= 3001 && errorCode <= 3004) // ERROR_CODE_PARSING_*
+                || (errorCode >= 4001 && errorCode <= 4005); // ERROR_CODE_DECODER_*
+    }
+
+    /**
+     * 判断是否应保留已有预取并允许挂载下一首（允许 playing 与短暂 STATE_BUFFERING 导致的 loading，仅拒绝空闲/曲终/暂停）。
+     */
+    public static boolean shouldKeepPrefetchForPlayback(boolean desiredPlaying, int exoPlaybackState) {
+        // Player.STATE_IDLE == 1, STATE_BUFFERING == 2, STATE_READY == 3, STATE_ENDED == 4
+        return desiredPlaying && (exoPlaybackState == 2 || exoPlaybackState == 3);
+    }
+
+    /** 将底层引擎诊断码压缩为对用户可读的中文简短提示（绝不泄露任何 URL 或凭据） */
+    public static String summarizeBackgroundDiagnostic(String rawDiag) {
+        if (rawDiag == null || rawDiag.trim().isEmpty()) return "后台网络受限或音源超时";
+        String lower = rawDiag.toLowerCase(Locale.ROOT);
+        if (lower.contains("so_load_failed")) return "原生音源引擎加载失败";
+        if (lower.contains("no_script")) return "未同步可用洛雪音源脚本";
+        if (lower.contains("boot_failed") || lower.contains("inited_false")) return "音源脚本后台初始化失败";
+        if (lower.contains("unsupported_platform")) return "当前音源不支持该歌曲平台";
+        if (lower.contains("timeout") || lower.contains("timed out")) return "后台网络超时（请检查电池无限制）";
+        if (lower.contains("cleartext")) return "音源链接跳转明文 HTTP 被拦截";
+        if (lower.contains("403") || lower.contains("404") || lower.contains("call_err")) return "音源暂未返回可用播放链接";
+        return "后台网络受限或音源暂不可用";
     }
 }

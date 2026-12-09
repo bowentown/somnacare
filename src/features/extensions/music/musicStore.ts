@@ -5,6 +5,7 @@ import { buildTrackDedupeKey } from './musicFormatters';
 import type {
   DesktopLyricConfig,
   LoopMode,
+  LxPlatformCode,
   MusicQuality,
   MusicSourceConfig,
   MusicStoreState,
@@ -68,9 +69,11 @@ function loadPersisted(): Required<PersistedMusicData> {
     if (!raw) return empty;
     const parsed = JSON.parse(raw) as Partial<PersistedMusicData>;
     const sources = Array.isArray(parsed.sources) ? parsed.sources.filter(isValidSource) : [];
-    const favorites = Array.isArray(parsed.favorites) ? parsed.favorites.filter(isValidTrack) : [];
+    const favorites = Array.isArray(parsed.favorites)
+      ? parsed.favorites.filter(isValidTrack).map(normalizeLoadedTrack)
+      : [];
     const recentTracks = Array.isArray(parsed.recentTracks)
-      ? parsed.recentTracks.filter(isValidTrack).slice(0, MAX_RECENT_TRACKS)
+      ? parsed.recentTracks.filter(isValidTrack).map(normalizeLoadedTrack).slice(0, MAX_RECENT_TRACKS)
       : [];
     const activeSourceId =
       typeof parsed.activeSourceId === 'string' && sources.some((s) => s.id === parsed.activeSourceId)
@@ -103,26 +106,85 @@ function loadPersisted(): Required<PersistedMusicData> {
   }
 }
 
+const VALID_PLATFORMS = new Set<LxPlatformCode>(['wy', 'kw', 'tx', 'kg', 'mg', 'custom']);
+const VALID_SOURCE_KINDS = new Set(['lx_script', 'subsonic', 'custom_http']);
+
+function isOptionalString(v: unknown): boolean {
+  return v === undefined || typeof v === 'string';
+}
+
 function isValidSource(v: unknown): v is MusicSourceConfig {
   if (!v || typeof v !== 'object') return false;
   const o = v as Record<string, unknown>;
+  if (
+    typeof o.id !== 'string' ||
+    !o.id.trim() ||
+    typeof o.name !== 'string' ||
+    !o.name.trim() ||
+    (o.kind !== 'lx_script' && o.kind !== 'subsonic' && o.kind !== 'custom_http')
+  ) {
+    return false;
+  }
   return (
-    typeof o.id === 'string' &&
-    typeof o.name === 'string' &&
-    (o.kind === 'lx_script' || o.kind === 'subsonic' || o.kind === 'custom_http')
+    isOptionalString(o.description) &&
+    isOptionalString(o.version) &&
+    isOptionalString(o.author) &&
+    isOptionalString(o.scriptCode) &&
+    isOptionalString(o.scriptUrl) &&
+    isOptionalString(o.customSearchUrl) &&
+    isOptionalString(o.serverUrl) &&
+    isOptionalString(o.username) &&
+    isOptionalString(o.password) &&
+    isOptionalString(o.searchUrlTemplate) &&
+    isOptionalString(o.playUrlTemplate) &&
+    isOptionalString(o.lyricUrlTemplate) &&
+    isOptionalString(o.authHeader)
   );
 }
 
+/** M15 严格曲目 Schema 校验：拒收缺失 platform 或非字符串 album/coverUrl 等畸形字段，防止持久化后击穿渲染层 */
 function isValidTrack(v: unknown): v is MusicTrack {
   if (!v || typeof v !== 'object') return false;
   const o = v as Record<string, unknown>;
-  return (
-    typeof o.id === 'string' &&
-    typeof o.rawId === 'string' &&
-    typeof o.sourceId === 'string' &&
-    typeof o.title === 'string' &&
-    typeof o.artist === 'string'
-  );
+  if (
+    typeof o.id !== 'string' ||
+    !o.id.trim() ||
+    typeof o.rawId !== 'string' ||
+    !o.rawId.trim() ||
+    typeof o.sourceId !== 'string' ||
+    !o.sourceId.trim() ||
+    typeof o.title !== 'string' ||
+    !o.title.trim() ||
+    typeof o.artist !== 'string'
+  ) {
+    return false;
+  }
+  if (typeof o.platform !== 'string' || !VALID_PLATFORMS.has(o.platform as LxPlatformCode)) {
+    return false;
+  }
+  if (o.sourceKind !== undefined && (typeof o.sourceKind !== 'string' || !VALID_SOURCE_KINDS.has(o.sourceKind))) {
+    return false;
+  }
+  if (o.album !== undefined && typeof o.album !== 'string') return false;
+  if (o.coverUrl !== undefined && typeof o.coverUrl !== 'string') return false;
+  if (o.directUrl !== undefined && typeof o.directUrl !== 'string') return false;
+  if (o.durationSec !== undefined && (typeof o.durationSec !== 'number' || !Number.isFinite(o.durationSec))) {
+    return false;
+  }
+  if (o.addedAt !== undefined && (typeof o.addedAt !== 'number' || !Number.isFinite(o.addedAt))) {
+    return false;
+  }
+  if (o.extra !== undefined && (typeof o.extra !== 'object' || o.extra === null || Array.isArray(o.extra))) {
+    return false;
+  }
+  return true;
+}
+
+function normalizeLoadedTrack(track: MusicTrack): MusicTrack {
+  const safe = sanitizeTrackForBackup(track);
+  const safeDirect = stripCredentialUrl(track.directUrl);
+  if (safeDirect) safe.directUrl = safeDirect;
+  return safe;
 }
 
 function persistMusicStateStrict(state: MusicStoreState): void {
@@ -141,13 +203,19 @@ function persistMusicStateStrict(state: MusicStoreState): void {
   localStorage.setItem(MUSIC_STORAGE_KEY, JSON.stringify(payload));
 }
 
-function persistMusicState(state: MusicStoreState): void {
-  if (isStoragePersistFrozen()) return;
+/** M04：写盘返回真实成功/失败结果，调用方据此决定是否提交内存状态与展示用户提示 */
+function tryPersistMusicState(state: MusicStoreState): boolean {
+  if (isStoragePersistFrozen()) return true;
   try {
     persistMusicStateStrict(state);
+    return true;
   } catch {
-    // 存储满或隐私模式静默忽略
+    return false;
   }
+}
+
+function persistMusicState(state: MusicStoreState): void {
+  tryPersistMusicState(state);
 }
 
 const persisted = loadPersisted();
@@ -173,6 +241,7 @@ const initialMusicState: MusicStoreState = {
   showTranslation: persisted.showTranslation,
   desktopLyric: persisted.desktopLyric,
   errorMessage: null,
+  engineDiagnostic: null,
   cachedMap: {},
   cachingIds: {},
   batchCacheProgress: null,
@@ -185,47 +254,47 @@ const initialMusicState: MusicStoreState = {
 export const musicStore = createStore<MusicStoreState>(initialMusicState);
 export const useMusicStore = musicStore.useStore;
 
-export function addOrUpdateSource(src: MusicSourceConfig): void {
-  musicStore.setState((prev) => {
-    const idx = prev.sources.findIndex((s) => s.id === src.id);
-    const sources = idx >= 0
-      ? prev.sources.map((s, i) => (i === idx ? src : s))
-      : [src, ...prev.sources];
-    const next: MusicStoreState = {
-      ...prev,
-      sources,
-      activeSourceId: src.id,
-    };
-    persistMusicState(next);
-    return next;
-  });
+export function addOrUpdateSource(src: MusicSourceConfig): boolean {
+  const prev = musicStore.getState();
+  const idx = prev.sources.findIndex((s) => s.id === src.id);
+  const sources = idx >= 0
+    ? prev.sources.map((s, i) => (i === idx ? src : s))
+    : [src, ...prev.sources];
+  const next: MusicStoreState = {
+    ...prev,
+    sources,
+    activeSourceId: src.id,
+  };
+  if (!tryPersistMusicState(next)) return false;
+  musicStore.setState(next);
+  return true;
 }
 
-export function removeSource(id: string): void {
-  musicStore.setState((prev) => {
-    const removed = prev.sources.find((s) => s.id === id);
-    const sources = prev.sources.filter((s) => s.id !== id);
-    const activeSourceId =
-      prev.activeSourceId === id ? (sources[0]?.id ?? null) : prev.activeSourceId;
-    // F02/F14：删除音源前把原始 sourceKind 固化到仍引用该源的曲目上，避免私有曲目失源后误判为公开曲目
-    const stampKind = (t: MusicTrack): MusicTrack =>
-      removed && t.sourceId === id && !t.sourceKind ? { ...t, sourceKind: removed.kind } : t;
-    const favorites = removed ? prev.favorites.map(stampKind) : prev.favorites;
-    const recentTracks = removed ? prev.recentTracks.map(stampKind) : prev.recentTracks;
-    const queue = removed ? prev.queue.map(stampKind) : prev.queue;
-    const currentTrack = removed && prev.currentTrack ? stampKind(prev.currentTrack) : prev.currentTrack;
-    const next: MusicStoreState = {
-      ...prev,
-      sources,
-      activeSourceId,
-      favorites,
-      recentTracks,
-      queue,
-      currentTrack,
-    };
-    persistMusicState(next);
-    return next;
-  });
+export function removeSource(id: string): boolean {
+  const prev = musicStore.getState();
+  const removed = prev.sources.find((s) => s.id === id);
+  const sources = prev.sources.filter((s) => s.id !== id);
+  const activeSourceId =
+    prev.activeSourceId === id ? (sources[0]?.id ?? null) : prev.activeSourceId;
+  // F02/F14：删除音源前把原始 sourceKind 固化到仍引用该源的曲目上，避免私有曲目失源后误判为公开曲目
+  const stampKind = (t: MusicTrack): MusicTrack =>
+    removed && t.sourceId === id && !t.sourceKind ? { ...t, sourceKind: removed.kind } : t;
+  const favorites = removed ? prev.favorites.map(stampKind) : prev.favorites;
+  const recentTracks = removed ? prev.recentTracks.map(stampKind) : prev.recentTracks;
+  const queue = removed ? prev.queue.map(stampKind) : prev.queue;
+  const currentTrack = removed && prev.currentTrack ? stampKind(prev.currentTrack) : prev.currentTrack;
+  const next: MusicStoreState = {
+    ...prev,
+    sources,
+    activeSourceId,
+    favorites,
+    recentTracks,
+    queue,
+    currentTrack,
+  };
+  if (!tryPersistMusicState(next)) return false;
+  musicStore.setState(next);
+  return true;
 }
 
 /** 判定曲目是否属于私有曲库（Subsonic / 自定义 HTTP），删除音源配置后私有属性仍不可丢失 */
@@ -254,27 +323,55 @@ export function resolveBoundSourceForTrack(
   return sources.find((s) => s.kind === 'lx_script');
 }
 
-export function setActiveSource(id: string): void {
-  musicStore.setState((prev) => {
-    if (!prev.sources.some((s) => s.id === id)) return prev;
-    const next: MusicStoreState = { ...prev, activeSourceId: id };
-    persistMusicState(next);
-    return next;
-  });
+export function setActiveSource(id: string): boolean {
+  const prev = musicStore.getState();
+  if (!prev.sources.some((s) => s.id === id)) return false;
+  const next: MusicStoreState = { ...prev, activeSourceId: id };
+  if (!tryPersistMusicState(next)) return false;
+  musicStore.setState(next);
+  return true;
 }
 
-const CREDENTIAL_PARAM_RE = /(?:^|[?&])(t|s|u|p|token|password|auth|apikey|api_key|key)=/i;
+const CREDENTIAL_PARAM_KEY_RE =
+  /(?:^(?:t|s|u|p|sid|sig|sign|jwt|pwd|key|auth|token|cookie|policy|expires)$|token|pass|secret|auth|apikey|api_?key|signature|credential|cookie|accesskey|x-amz-)/i;
 
-/** 剥离可能包含私服鉴权参数的 URL，防止收藏或备份泄露可重放凭据（R04） */
+/** 仅允许导出到备份的白名单非敏感曲目扩展字段（M03：杜绝任意嵌套对象/未知令牌字段穿透备份） */
+const SAFE_TRACK_EXTRA_KEYS = new Set([
+  'id',
+  'songmid',
+  'strMediaMid',
+  'hash',
+  'copyrightId',
+  'albumId',
+  'albumMid',
+  'name',
+  'singer',
+  'albumName',
+  'coverArt',
+  'lrcUrl',
+]);
+
+/** 剥离可能包含私服 userinfo、鉴权参数或签名参数的 URL，防止收藏或备份泄露可重放凭据（R04 / M03） */
 function stripCredentialUrl(raw?: string): string | undefined {
   if (!raw || typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
-  if (CREDENTIAL_PARAM_RE.test(trimmed)) return undefined;
-  return trimmed;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return undefined;
+  if (parsed.username || parsed.password) return undefined;
+  for (const [k] of parsed.searchParams.entries()) {
+    if (CREDENTIAL_PARAM_KEY_RE.test(k)) return undefined;
+  }
+  parsed.hash = '';
+  return parsed.toString();
 }
 
-/** 备份导出白名单：剔除 directUrl 及任何含鉴权参数的链接，仅保留纯曲目元信息 */
+/** 备份导出白名单：剔除 directUrl、任何含 userinfo/鉴权/签名参数的链接，以及非白名单/嵌套 extra 字段（M03 / M15） */
 export function sanitizeTrackForBackup(track: MusicTrack): MusicTrack {
   const safe: MusicTrack = {
     id: track.id,
@@ -285,102 +382,131 @@ export function sanitizeTrackForBackup(track: MusicTrack): MusicTrack {
     title: track.title,
     artist: track.artist,
   };
-  if (track.album) safe.album = track.album;
-  if (typeof track.durationSec === 'number') safe.durationSec = track.durationSec;
-  if (typeof track.addedAt === 'number') safe.addedAt = track.addedAt;
+  if (typeof track.album === 'string' && track.album.trim()) {
+    safe.album = track.album;
+  }
+  if (typeof track.durationSec === 'number' && Number.isFinite(track.durationSec) && track.durationSec > 0) {
+    safe.durationSec = track.durationSec;
+  }
+  if (typeof track.addedAt === 'number' && Number.isFinite(track.addedAt)) {
+    safe.addedAt = track.addedAt;
+  }
   const safeCover = stripCredentialUrl(track.coverUrl);
   if (safeCover) safe.coverUrl = safeCover;
-  if (track.extra && typeof track.extra === 'object') {
-    const cleanExtra: Record<string, unknown> = {};
+  if (track.extra && typeof track.extra === 'object' && !Array.isArray(track.extra)) {
+    const cleanExtra: Record<string, string | number> = {};
     for (const [k, v] of Object.entries(track.extra)) {
-      if (/token|pass|secret|auth|cookie/i.test(k)) continue;
-      if (typeof v === 'string' && CREDENTIAL_PARAM_RE.test(v)) continue;
-      cleanExtra[k] = v;
+      if (!SAFE_TRACK_EXTRA_KEYS.has(k)) continue;
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        cleanExtra[k] = v;
+      } else if (typeof v === 'string') {
+        const trimmedVal = v.trim();
+        if (!trimmedVal) continue;
+        if (k === 'lrcUrl' || /^https?:\/\//i.test(trimmedVal)) {
+          const safeUrl = stripCredentialUrl(trimmedVal);
+          if (safeUrl) cleanExtra[k] = safeUrl;
+        } else {
+          cleanExtra[k] = trimmedVal;
+        }
+      }
     }
     if (Object.keys(cleanExtra).length > 0) safe.extra = cleanExtra;
   }
   return safe;
 }
 
-export function toggleFavoriteTrack(track: MusicTrack): boolean {
-  let added = false;
+/** M04 先写盘后提交的收藏切换（返回 ok 供 UI 判断写盘是否真实成功） */
+export function toggleFavoriteTrackSafe(track: MusicTrack): { ok: boolean; added: boolean } {
   const cleanTrack: MusicTrack = {
-    ...track,
-    coverUrl: stripCredentialUrl(track.coverUrl),
+    ...sanitizeTrackForBackup(track),
     directUrl: stripCredentialUrl(track.directUrl),
   };
-  musicStore.setState((prev) => {
-    const exists = prev.favorites.some((f) => f.id === cleanTrack.id);
-    const favorites = exists
-      ? prev.favorites.filter((f) => f.id !== cleanTrack.id)
-      : [{ ...cleanTrack, addedAt: Date.now() }, ...prev.favorites];
-    added = !exists;
-    const next: MusicStoreState = { ...prev, favorites };
-    persistMusicState(next);
-    return next;
-  });
-  return added;
+  const prev = musicStore.getState();
+  const exists = prev.favorites.some((f) => f.id === cleanTrack.id);
+  const favorites = exists
+    ? prev.favorites.filter((f) => f.id !== cleanTrack.id)
+    : [{ ...cleanTrack, addedAt: Date.now() }, ...prev.favorites];
+  const next: MusicStoreState = { ...prev, favorites };
+  if (!tryPersistMusicState(next)) {
+    return { ok: false, added: exists };
+  }
+  musicStore.setState(next);
+  return { ok: true, added: !exists };
+}
+
+export function toggleFavoriteTrack(track: MusicTrack): boolean {
+  const res = toggleFavoriteTrackSafe(track);
+  return res.ok ? res.added : false;
 }
 
 export function isFavoriteTrack(trackId: string): boolean {
   return musicStore.getState().favorites.some((f) => f.id === trackId);
 }
 
+/** 批量导入外部歌单曲目至「我的收藏」（先严格写盘再提交内存，返回 ok 供 UI 判断写盘是否成功） */
+export function importFavoriteTracksSafe(
+  tracks: MusicTrack[],
+): { added: number; skipped: number; ok: boolean } {
+  if (!Array.isArray(tracks) || tracks.length === 0) return { added: 0, skipped: 0, ok: true };
+
+  const prev = musicStore.getState();
+  const idSet = new Set(prev.favorites.map((f) => f.id));
+  const keySet = new Set(prev.favorites.map((f) => buildTrackDedupeKey(f.title, f.artist)));
+  const incoming: MusicTrack[] = [];
+  let skipped = 0;
+  const now = Date.now();
+
+  for (let i = 0; i < tracks.length; i += 1) {
+    const raw = tracks[i];
+    if (!raw || !raw.id || !raw.title) continue;
+    const key = buildTrackDedupeKey(raw.title, raw.artist);
+    if (idSet.has(raw.id) || (key !== '|' && keySet.has(key))) {
+      skipped += 1;
+      continue;
+    }
+    idSet.add(raw.id);
+    if (key !== '|') keySet.add(key);
+    incoming.push({
+      ...sanitizeTrackForBackup(raw),
+      directUrl: stripCredentialUrl(raw.directUrl),
+      addedAt: now - i,
+    });
+  }
+
+  const added = incoming.length;
+  if (added === 0) return { added: 0, skipped, ok: true };
+  const favorites = [...incoming, ...prev.favorites];
+  const next: MusicStoreState = { ...prev, favorites };
+  if (!tryPersistMusicState(next)) {
+    return { added: 0, skipped, ok: false };
+  }
+  musicStore.setState(next);
+  return { added, skipped, ok: true };
+}
+
 /** 批量导入外部歌单曲目至「我的收藏」（按 id 与归一化歌名+歌手双重去重 + R04 凭据脱敏，单次原子落盘） */
 export function importFavoriteTracks(tracks: MusicTrack[]): { added: number; skipped: number } {
-  let added = 0;
-  let skipped = 0;
-  if (!Array.isArray(tracks) || tracks.length === 0) return { added: 0, skipped: 0 };
-
-  musicStore.setState((prev) => {
-    const idSet = new Set(prev.favorites.map((f) => f.id));
-    const keySet = new Set(prev.favorites.map((f) => buildTrackDedupeKey(f.title, f.artist)));
-    const incoming: MusicTrack[] = [];
-    const now = Date.now();
-
-    for (let i = 0; i < tracks.length; i += 1) {
-      const raw = tracks[i];
-      if (!raw || !raw.id || !raw.title) continue;
-      const key = buildTrackDedupeKey(raw.title, raw.artist);
-      if (idSet.has(raw.id) || (key !== '|' && keySet.has(key))) {
-        skipped += 1;
-        continue;
-      }
-      idSet.add(raw.id);
-      if (key !== '|') keySet.add(key);
-      incoming.push({
-        ...raw,
-        coverUrl: stripCredentialUrl(raw.coverUrl),
-        directUrl: stripCredentialUrl(raw.directUrl),
-        addedAt: now - i,
-      });
-    }
-
-    added = incoming.length;
-    if (added === 0) return prev;
-    const favorites = [...incoming, ...prev.favorites];
-    const next: MusicStoreState = { ...prev, favorites };
-    persistMusicState(next);
-    return next;
-  });
-
+  const { added, skipped } = importFavoriteTracksSafe(tracks);
   return { added, skipped };
+}
+
+/** 批量移出「我的收藏」（先写盘再提交内存，写盘失败返回 ok=false） */
+export function removeFavoriteTracksSafe(trackIds: Iterable<string>): { ok: boolean; removed: number } {
+  const dropSet = new Set(trackIds);
+  if (dropSet.size === 0) return { ok: true, removed: 0 };
+  const prev = musicStore.getState();
+  const favorites = prev.favorites.filter((f) => !dropSet.has(f.id));
+  const removed = prev.favorites.length - favorites.length;
+  if (removed === 0) return { ok: true, removed: 0 };
+  const next: MusicStoreState = { ...prev, favorites };
+  if (!tryPersistMusicState(next)) return { ok: false, removed: 0 };
+  musicStore.setState(next);
+  return { ok: true, removed };
 }
 
 /** 批量移出「我的收藏」（单次原子落盘） */
 export function removeFavoriteTracks(trackIds: Iterable<string>): number {
-  const dropSet = new Set(trackIds);
-  if (dropSet.size === 0) return 0;
-  let removed = 0;
-  musicStore.setState((prev) => {
-    const favorites = prev.favorites.filter((f) => !dropSet.has(f.id));
-    removed = prev.favorites.length - favorites.length;
-    if (removed === 0) return prev;
-    const next: MusicStoreState = { ...prev, favorites };
-    persistMusicState(next);
-    return next;
-  });
-  return removed;
+  return removeFavoriteTracksSafe(trackIds).removed;
 }
 
 /** 记录最近播放曲目（按 id 去重置顶、上限 50 首、R04 凭据脱敏） */
@@ -403,13 +529,13 @@ export function recordRecentTrack(track: MusicTrack): void {
   });
 }
 
-export function clearRecentTracks(): void {
-  musicStore.setState((prev) => {
-    if (prev.recentTracks.length === 0) return prev;
-    const next: MusicStoreState = { ...prev, recentTracks: [] };
-    persistMusicState(next);
-    return next;
-  });
+export function clearRecentTracks(): boolean {
+  const prev = musicStore.getState();
+  if (prev.recentTracks.length === 0) return true;
+  const next: MusicStoreState = { ...prev, recentTracks: [] };
+  if (!tryPersistMusicState(next)) return false;
+  musicStore.setState(next);
+  return true;
 }
 
 export function setMusicQuality(quality: MusicQuality): void {
@@ -643,6 +769,10 @@ registerBackupSlice({
         copy.searchUrlTemplate = sanitizeSourceUrlForBackup(copy.searchUrlTemplate, true);
         copy.playUrlTemplate = sanitizeSourceUrlForBackup(copy.playUrlTemplate, true);
         copy.lyricUrlTemplate = sanitizeSourceUrlForBackup(copy.lyricUrlTemplate, true);
+      } else if (copy.kind === 'lx_script') {
+        // M03：洛雪远程脚本链接剥离全部查询参数与 userinfo；自定义搜索模板仅留安全占位符
+        copy.scriptUrl = sanitizeSourceUrlForBackup(copy.scriptUrl, false);
+        copy.customSearchUrl = sanitizeSourceUrlForBackup(copy.customSearchUrl, true);
       }
       return copy;
     });

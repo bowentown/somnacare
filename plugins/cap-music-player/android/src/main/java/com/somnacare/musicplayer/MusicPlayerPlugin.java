@@ -117,6 +117,11 @@ public class MusicPlayerPlugin extends Plugin {
         } catch (Exception ignored) { /* ignore */ }
     }
 
+    private static void bumpContextRev(SharedPreferences sp, SharedPreferences.Editor ed) {
+        long next = sp.getLong(MusicPlaybackService.K_MUSIC_CONTEXT_REV, 0L) + 1L;
+        ed.putLong(MusicPlaybackService.K_MUSIC_CONTEXT_REV, next);
+    }
+
     private HashMap<String, String> extractHeaders(JSObject headersObj) {
         HashMap<String, String> map = new HashMap<>();
         if (headersObj == null) return map;
@@ -402,6 +407,10 @@ public class MusicPlayerPlugin extends Plugin {
             ret.put("durationMs", svc.getDurationMs());
             ret.put("sleepTimerEndAt", svc.getSleepTimerEndAt());
             ret.put("engineDiagnostic", svc.getEngineDiagnostic());
+            String lastErr = svc.getLastErrorMessage();
+            if ("error".equals(svc.getStatus()) && lastErr != null && !lastErr.isEmpty()) {
+                ret.put("error", lastErr);
+            }
             if ("shuffle".equalsIgnoreCase(svc.getLoopMode())) {
                 JSArray shufArr = new JSArray();
                 for (String id : svc.getShuffleOrderSnapshot()) {
@@ -597,8 +606,9 @@ public class MusicPlayerPlugin extends Plugin {
                     if (!sid.isEmpty()) cleanShuffle.put(sid);
                 }
             }
-            SharedPreferences.Editor ed = getContext()
-                    .getSharedPreferences(MusicPlaybackService.SHARED_PREFS, Context.MODE_PRIVATE)
+            SharedPreferences sp = getContext()
+                    .getSharedPreferences(MusicPlaybackService.SHARED_PREFS, Context.MODE_PRIVATE);
+            SharedPreferences.Editor ed = sp
                     .edit()
                     .putString(MusicPlaybackService.K_MUSIC_QUEUE_JSON, queueJson);
             if (rawShuffle != null) {
@@ -613,9 +623,10 @@ public class MusicPlayerPlugin extends Plugin {
             if (autoCache != null) {
                 ed.putBoolean(MusicPlaybackService.K_MUSIC_AUTO_CACHE, autoCache.booleanValue());
             }
+            bumpContextRev(sp, ed);
             ed.apply();
 
-            if (MusicPlaybackService.getInstance() != null) {
+            if (MusicPlaybackService.isServiceActiveOrStarting()) {
                 // 队列 JSON 已同步写入同进程 SharedPreferences，仅发送轻量信号 Intent 彻底规避 Binder TransactionTooLargeException
                 Intent intent = new Intent(getContext(), MusicPlaybackService.class);
                 intent.setAction(MusicPlaybackService.ACTION_SYNC_QUEUE);
@@ -641,13 +652,14 @@ public class MusicPlayerPlugin extends Plugin {
             String safeSourceId = sourceId != null ? sourceId : "";
             String safeCode = scriptCode != null ? scriptCode : "";
 
-            getContext().getSharedPreferences(MusicPlaybackService.SHARED_PREFS, Context.MODE_PRIVATE)
-                    .edit()
+            SharedPreferences sp = getContext().getSharedPreferences(MusicPlaybackService.SHARED_PREFS, Context.MODE_PRIVATE);
+            SharedPreferences.Editor ed = sp.edit()
                     .putString(MusicPlaybackService.K_MUSIC_LX_SOURCE_ID, safeSourceId)
-                    .putString(MusicPlaybackService.K_MUSIC_LX_SCRIPT, safeCode)
-                    .apply();
+                    .putString(MusicPlaybackService.K_MUSIC_LX_SCRIPT, safeCode);
+            bumpContextRev(sp, ed);
+            ed.apply();
 
-            if (MusicPlaybackService.getInstance() != null) {
+            if (MusicPlaybackService.isServiceActiveOrStarting()) {
                 // 洛雪脚本常达数百 KB，经同进程 SharedPreferences 交接避免 Binder Intent 越界抛 TransactionTooLargeException
                 Intent intent = new Intent(getContext(), MusicPlaybackService.class);
                 intent.setAction(MusicPlaybackService.ACTION_SYNC_LX_SCRIPT);
@@ -686,11 +698,11 @@ public class MusicPlayerPlugin extends Plugin {
     public void setAutoCache(PluginCall call) {
         Boolean enabled = call.getBoolean("enabled", true);
         boolean val = enabled == null || enabled.booleanValue();
-        getContext().getSharedPreferences(MusicPlaybackService.SHARED_PREFS, Context.MODE_PRIVATE)
-                .edit()
-                .putBoolean(MusicPlaybackService.K_MUSIC_AUTO_CACHE, val)
-                .apply();
-        if (MusicPlaybackService.getInstance() != null) {
+        SharedPreferences sp = getContext().getSharedPreferences(MusicPlaybackService.SHARED_PREFS, Context.MODE_PRIVATE);
+        SharedPreferences.Editor ed = sp.edit().putBoolean(MusicPlaybackService.K_MUSIC_AUTO_CACHE, val);
+        bumpContextRev(sp, ed);
+        ed.apply();
+        if (MusicPlaybackService.isServiceActiveOrStarting()) {
             Intent intent = new Intent(getContext(), MusicPlaybackService.class);
             intent.setAction(MusicPlaybackService.ACTION_SET_AUTO_CACHE);
             intent.putExtra("enabled", val);

@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ThemeConfig, ThemeMode } from '../../../shared/theme/themeStyles';
+import { showToast } from '../../../shared/store/uiStore';
 import { BottomSheet } from '../../../shared/ui';
 import { tapTick } from '../../../shared/utils/haptics';
 import { findActiveLyricIndex } from './lrcParser';
@@ -48,7 +49,7 @@ import {
   setDesktopLyricSheetOpen,
   setPlayerSheetOpen,
   setQueueSheetOpen,
-  toggleFavoriteTrack,
+  toggleFavoriteTrackSafe,
   useMusicStore,
 } from './musicStore';
 import { getSupportedQualities } from './sourceAdapters';
@@ -105,6 +106,7 @@ export const MusicPlayerSheet: React.FC<MusicPlayerSheetProps> = ({ theme }) => 
   const showTranslation = useMusicStore((s) => s.showTranslation);
   const desktopLyric = useMusicStore((s) => s.desktopLyric);
   const errorMessage = useMusicStore((s) => s.errorMessage);
+  const engineDiagnostic = useMusicStore((s) => s.engineDiagnostic);
   const favorites = useMusicStore((s) => s.favorites);
   const sources = useMusicStore((s) => s.sources);
   const activeSourceId = useMusicStore((s) => s.activeSourceId);
@@ -411,8 +413,15 @@ export const MusicPlayerSheet: React.FC<MusicPlayerSheetProps> = ({ theme }) => 
             </div>
 
             {errorMessage && (
-              <div className="rounded-2xl border border-rose-500/25 bg-rose-500/10 px-3.5 py-2.5 flex items-center justify-between gap-3">
-                <p className="text-[12px] text-rose-200 leading-relaxed">{errorMessage}</p>
+              <div className="rounded-2xl border border-rose-500/25 bg-rose-500/10 px-3.5 py-2.5 flex items-start justify-between gap-3">
+                <div className="min-w-0 space-y-1">
+                  <p className="text-[12px] text-rose-200 leading-relaxed">{errorMessage}</p>
+                  {engineDiagnostic && !/^quickjs:idle$/i.test(engineDiagnostic) && (
+                    <p className="text-[10px] font-mono text-rose-200/90 break-all">
+                      后台引擎：{engineDiagnostic}
+                    </p>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => void playTrack(currentTrack)}
@@ -506,7 +515,10 @@ export const MusicPlayerSheet: React.FC<MusicPlayerSheetProps> = ({ theme }) => 
                 aria-label={isFav ? '取消收藏当前歌曲' : '收藏当前歌曲'}
                 onClick={() => {
                   tapTick();
-                  toggleFavoriteTrack(currentTrack);
+                  const res = toggleFavoriteTrackSafe(currentTrack);
+                  if (!res.ok) {
+                    showToast('本地存储空间不足，收藏保存失败');
+                  }
                 }}
                 className={`flex flex-col items-center justify-center gap-1 py-2 rounded-2xl transition-colors active:scale-95 cursor-pointer ${
                   isFav ? 'text-rose-400 bg-rose-500/10' : `${theme.textMuted} hover:bg-white/[0.05]`

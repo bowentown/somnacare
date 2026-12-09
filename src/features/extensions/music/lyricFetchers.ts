@@ -335,9 +335,15 @@ export async function fetchTrackLyricBundle(
         params.set('artist', track.artist);
         params.set('title', track.title);
         const res = await musicHttpRequest({ url: `${cleanBase}/rest/getLyrics.view?${params.toString()}` });
-        const json = JSON.parse(res.body);
-        const subLrc = String(json?.['subsonic-response']?.lyrics?.value || '').trim();
-        if (subLrc) subBundle = { main: subLrc };
+        // M16：必须先校验 HTTP 2xx 与 Subsonic 业务状态非 failed，绝不将 500/鉴权失败正文当歌词
+        if (res.statusCode >= 200 && res.statusCode < 300 && res.body) {
+          const json = JSON.parse(res.body);
+          const subResp = json?.['subsonic-response'];
+          if (subResp && subResp.status !== 'failed') {
+            const subLrc = String(subResp?.lyrics?.value || '').trim();
+            if (subLrc) subBundle = { main: subLrc };
+          }
+        }
       }
       if (!opts.allowPublicFallback) return subBundle ?? { main: '' };
       if (subBundle) {
@@ -354,17 +360,31 @@ export async function fetchTrackLyricBundle(
         const headers: Record<string, string> = {};
         if (source.authHeader) headers.Authorization = source.authHeader;
         const res = await musicHttpRequest({ url, headers });
-        let customLrc = '';
-        let customTrans: string | undefined;
-        try {
-          const json = JSON.parse(res.body);
-          customLrc = String(json?.lyric ?? json?.lrc ?? json?.data?.lyric ?? '').trim();
-          const t = String(json?.tlyric ?? json?.translation ?? json?.trans ?? '').trim();
-          if (t) customTrans = cleanUsableTranslationLrc(t);
-        } catch {
-          customLrc = res.body.trim();
+        // M16：拒绝非 2xx 错误页、HTML 错误正文与业务失败 JSON
+        if (res.statusCode >= 200 && res.statusCode < 300 && res.body) {
+          let customLrc = '';
+          let customTrans: string | undefined;
+          const trimmedBody = res.body.trim();
+          const looksLikeHtml = /^\s*<!doctype\s+html|^\s*<html[\s>]/i.test(trimmedBody);
+          if (trimmedBody && !looksLikeHtml) {
+            try {
+              const json = JSON.parse(trimmedBody);
+              const bizFailed =
+                json?.status === 'failed' ||
+                json?.status === 'error' ||
+                json?.ok === false ||
+                (typeof json?.code === 'number' && json.code >= 400);
+              if (!bizFailed) {
+                customLrc = String(json?.lyric ?? json?.lrc ?? json?.data?.lyric ?? '').trim();
+                const t = String(json?.tlyric ?? json?.translation ?? json?.trans ?? '').trim();
+                if (t) customTrans = cleanUsableTranslationLrc(t);
+              }
+            } catch {
+              customLrc = trimmedBody;
+            }
+          }
+          if (customLrc) customBundle = { main: customLrc, translation: customTrans };
         }
-        if (customLrc) customBundle = { main: customLrc, translation: customTrans };
       }
       if (!opts.allowPublicFallback) return customBundle ?? { main: '' };
       if (customBundle) {
@@ -372,14 +392,38 @@ export async function fetchTrackLyricBundle(
         if (enriched?.main) return enriched;
       }
     } else if (source?.kind === 'lx_script' && source.scriptCode) {
+      // 纵深防御：私有曲目即便被误配到 LX 源也不外发歌词元数据（除非用户显式允许公共兜底）
+      if (isPrivateSource && !opts.allowPublicFallback) return { main: '' };
       const declared = source.lxSources?.[track.platform];
       if (declared?.actions?.includes('lyric')) {
         try {
           const sandbox = await getOrBootLxSandbox(source.id, source.scriptCode);
+          const extraId =
+            track.extra?.id !== undefined && track.extra?.id !== null && String(track.extra.id).trim() !== ''
+              ? String(track.extra.id).trim()
+              : track.rawId;
+          const extraSongmid =
+            typeof track.extra?.songmid === 'string' && track.extra.songmid.trim()
+              ? track.extra.songmid.trim()
+              : track.rawId;
+          const extraHash =
+            typeof track.extra?.hash === 'string' && track.extra.hash.trim()
+              ? track.extra.hash.trim()
+              : track.rawId;
           const raw = await sandbox.invokeRequest<any>({
             source: track.platform,
             action: 'lyric',
-            info: { musicInfo: { ...(track.extra || {}), id: track.rawId, name: track.title, singer: track.artist } },
+            info: {
+              musicInfo: {
+                ...(track.extra || {}),
+                // M12：保留 QQ 数字 songid（extra.id），不再被 songmid/rawId 覆写
+                id: extraId,
+                songmid: extraSongmid,
+                hash: extraHash,
+                name: track.title,
+                singer: track.artist,
+              },
+            },
           });
           let lxBundle: FetchedLyricBundle | null = null;
           if (typeof raw === 'string' && raw.trim()) lxBundle = { main: raw.trim() };

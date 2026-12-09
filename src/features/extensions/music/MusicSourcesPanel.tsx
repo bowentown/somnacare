@@ -4,6 +4,7 @@ import {
   Code2,
   FileUp,
   Globe,
+  KeyRound,
   Link2,
   Loader2,
   Server,
@@ -51,7 +52,37 @@ export const MusicSourcesPanel: React.FC<MusicSourcesPanelProps> = ({
   const [httpAuth, setHttpAuth] = useState('');
 
   const [formMsg, setFormMsg] = useState<string | null>(null);
+  /** M11：编辑/重新认证既有音源，保留原 source.id 使备份恢复后的私库收藏自动复原可用 */
+  const [editingSource, setEditingSource] = useState<MusicSourceConfig | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const startEditingSource = (src: MusicSourceConfig) => {
+    tapTick();
+    setEditingSource(src);
+    setAddKind(src.kind);
+    setFormMsg(null);
+    if (src.kind === 'subsonic') {
+      setSubName(src.name);
+      setSubServerUrl(src.serverUrl || '');
+      setSubUsername(src.username || '');
+      setSubPassword('');
+    } else if (src.kind === 'custom_http') {
+      setHttpName(src.name);
+      setHttpSearchTpl(src.searchUrlTemplate || '');
+      setHttpPlayTpl(src.playUrlTemplate || '');
+      setHttpLyricTpl(src.lyricUrlTemplate || '');
+      setHttpAuth('');
+    } else {
+      setLxCode(src.scriptCode || '');
+      setLxRemoteUrl(src.scriptUrl || '');
+      setLxCustomSearchUrl(src.customSearchUrl || '');
+    }
+  };
+
+  const cancelEditingSource = () => {
+    setEditingSource(null);
+    setFormMsg(null);
+  };
 
   const handlePickLxFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -108,7 +139,8 @@ export const MusicSourcesPanel: React.FC<MusicSourcesPanelProps> = ({
     setFormMsg(null);
     try {
       const sandbox = await bootLxSandbox(trimmed);
-      const id = makeSourceId('lx');
+      const isEditing = editingSource?.kind === 'lx_script';
+      const id = isEditing ? editingSource.id : makeSourceId('lx');
       const cfg: MusicSourceConfig = {
         id,
         kind: 'lx_script',
@@ -117,19 +149,25 @@ export const MusicSourcesPanel: React.FC<MusicSourcesPanelProps> = ({
         version: sandbox.meta.version || undefined,
         author: sandbox.meta.author || undefined,
         enabled: true,
-        addedAt: Date.now(),
+        addedAt: isEditing ? editingSource.addedAt : Date.now(),
         scriptCode: trimmed,
         scriptUrl: normalizeMusicHttpsUrl(lxRemoteUrl) ?? undefined,
         lxSources: sandbox.sources,
         customSearchUrl: lxCustomSearchUrl.trim() || undefined,
       };
       sandbox.dispose();
-      addOrUpdateSource(cfg);
+      if (isEditing) disposeLxSandbox(id);
+      if (!addOrUpdateSource(cfg)) {
+        setFormMsg('本地存储空间不足，音源保存失败，请清理空间后重试');
+        showToast('本地存储空间不足，音源保存失败');
+        return;
+      }
+      setEditingSource(null);
       setLxCode('');
       setLxRemoteUrl('');
       setLxCustomSearchUrl('');
       setFormMsg(null);
-      showToast(`已导入音源「${cfg.name}」`);
+      showToast(isEditing ? `已更新音源「${cfg.name}」` : `已导入音源「${cfg.name}」`);
       onSourceAdded();
     } catch (err) {
       setFormMsg(err instanceof Error ? err.message : '脚本验证失败：未遵循洛雪音源协议');
@@ -150,22 +188,28 @@ export const MusicSourcesPanel: React.FC<MusicSourcesPanelProps> = ({
       return;
     }
     tapTick();
+    const isEditing = editingSource?.kind === 'subsonic';
     const cfg: MusicSourceConfig = {
-      id: makeSourceId('sub'),
+      id: isEditing ? editingSource.id : makeSourceId('sub'),
       kind: 'subsonic',
       name: subName.trim() || 'Subsonic 私有曲库',
       enabled: true,
-      addedAt: Date.now(),
+      addedAt: isEditing ? editingSource.addedAt : Date.now(),
       serverUrl: safeUrl,
       username: subUsername.trim(),
       password: subPassword,
     };
-    addOrUpdateSource(cfg);
+    if (!addOrUpdateSource(cfg)) {
+      setFormMsg('本地存储空间不足，保存私有曲库失败');
+      showToast('本地存储空间不足，保存失败');
+      return;
+    }
+    setEditingSource(null);
     setSubServerUrl('');
     setSubUsername('');
     setSubPassword('');
     setFormMsg(null);
-    showToast(`已添加私有曲库「${cfg.name}」`);
+    showToast(isEditing ? `已重新认证私有曲库「${cfg.name}」` : `已添加私有曲库「${cfg.name}」`);
     onSourceAdded();
   };
 
@@ -191,25 +235,31 @@ export const MusicSourcesPanel: React.FC<MusicSourcesPanelProps> = ({
       return;
     }
     tapTick();
+    const isEditing = editingSource?.kind === 'custom_http';
     const cfg: MusicSourceConfig = {
-      id: makeSourceId('http'),
+      id: isEditing ? editingSource.id : makeSourceId('http'),
       kind: 'custom_http',
       name: httpName.trim() || '自定义 HTTP 音源',
       enabled: true,
-      addedAt: Date.now(),
+      addedAt: isEditing ? editingSource.addedAt : Date.now(),
       searchUrlTemplate: tpl,
       playUrlTemplate: httpPlayTpl.trim() || undefined,
       lyricUrlTemplate: httpLyricTpl.trim() || undefined,
       authHeader: httpAuth.trim() || undefined,
     };
-    addOrUpdateSource(cfg);
+    if (!addOrUpdateSource(cfg)) {
+      setFormMsg('本地存储空间不足，保存 HTTP 音源失败');
+      showToast('本地存储空间不足，保存失败');
+      return;
+    }
+    setEditingSource(null);
     setHttpName('');
     setHttpSearchTpl('');
     setHttpPlayTpl('');
     setHttpLyricTpl('');
     setHttpAuth('');
     setFormMsg(null);
-    showToast(`已添加音源「${cfg.name}」`);
+    showToast(isEditing ? `已更新音源「${cfg.name}」` : `已添加音源「${cfg.name}」`);
     onSourceAdded();
   };
 
@@ -229,6 +279,7 @@ export const MusicSourcesPanel: React.FC<MusicSourcesPanelProps> = ({
           <p className={`text-[11.5px] font-medium px-1 ${theme.textMuted}`}>已添加的音源</p>
           {sources.map((src) => {
             const isActive = src.id === activeSource?.id;
+            const needsReauth = src.kind === 'subsonic' && !src.password;
             const platforms = src.lxSources ? Object.keys(src.lxSources) : [];
             return (
               <div
@@ -241,7 +292,9 @@ export const MusicSourcesPanel: React.FC<MusicSourcesPanelProps> = ({
                   type="button"
                   onClick={() => {
                     tapTick();
-                    setActiveSource(src.id);
+                    if (!setActiveSource(src.id)) {
+                      showToast('本地存储写入失败，未能切换音源');
+                    }
                   }}
                   className="min-w-0 flex-1 text-left space-y-1 cursor-pointer focus:outline-none"
                 >
@@ -254,6 +307,11 @@ export const MusicSourcesPanel: React.FC<MusicSourcesPanelProps> = ({
                     </span>
                     {src.version && (
                       <span className={`text-[10px] ${theme.textMuted}`}>v{src.version}</span>
+                    )}
+                    {needsReauth && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-amber-500/15 text-amber-200">
+                        需重新认证
+                      </span>
                     )}
                     {isActive && (
                       <span className="inline-flex items-center gap-0.5 text-[10px] text-emerald-300 font-medium">
@@ -271,30 +329,65 @@ export const MusicSourcesPanel: React.FC<MusicSourcesPanelProps> = ({
                   </p>
                 </button>
 
-                <button
-                  type="button"
-                  aria-label={`删除音源「${src.name}」`}
-                  onClick={() => {
-                    tapTick();
-                    disposeLxSandbox(src.id);
-                    removeSource(src.id);
-                    showToast(`已移除音源「${src.name}」`);
-                  }}
-                  className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${theme.textMuted} hover:text-rose-300 hover:bg-white/[0.06] cursor-pointer`}
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    aria-label={needsReauth ? `重新认证音源「${src.name}」` : `编辑音源「${src.name}」`}
+                    onClick={() => startEditingSource(src)}
+                    className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer ${
+                      needsReauth
+                        ? 'text-amber-200 bg-amber-500/15 hover:bg-amber-500/25'
+                        : `${theme.textMuted} hover:text-white hover:bg-white/[0.06]`
+                    }`}
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-label={`删除音源「${src.name}」`}
+                    onClick={() => {
+                      tapTick();
+                      if (!removeSource(src.id)) {
+                        showToast('本地存储写入失败，未能删除该音源');
+                        return;
+                      }
+                      disposeLxSandbox(src.id);
+                      if (editingSource?.id === src.id) setEditingSource(null);
+                      showToast(`已移除音源「${src.name}」`);
+                    }}
+                    className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${theme.textMuted} hover:text-rose-300 hover:bg-white/[0.06] cursor-pointer`}
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             );
           })}
         </div>
       )}
 
-      {/* 新增音源卡片 */}
+      {/* 新增 / 编辑音源卡片 */}
       <div className={`rounded-[22px] border ${theme.cardBorder} ${theme.cardBg} p-4 space-y-3.5`}>
         <div className="flex items-center justify-between gap-2">
-          <h3 className={`text-[14px] font-semibold ${theme.textPrimary}`}>添加自定义音源</h3>
+          <h3 className={`text-[14px] font-semibold ${theme.textPrimary}`}>
+            {editingSource ? `编辑 / 重新认证：${editingSource.name}` : '添加自定义音源'}
+          </h3>
+          {editingSource && (
+            <button
+              type="button"
+              onClick={cancelEditingSource}
+              className={`px-2.5 py-1 rounded-full text-[11px] font-medium border ${theme.cardBorder} ${theme.textMuted} hover:text-white cursor-pointer shrink-0`}
+            >
+              取消编辑
+            </button>
+          )}
         </div>
+        {editingSource && (
+          <div className="rounded-xl border border-sky-400/25 bg-sky-500/10 px-3 py-2 text-[11.5px] text-sky-200 leading-relaxed">
+            保留原音源 ID 更新配置，备份恢复后的既有私有收藏将自动恢复播放权限。
+          </div>
+        )}
 
         {/* 三种模式切换 */}
         <div className="grid grid-cols-3 gap-1.5">
@@ -313,10 +406,11 @@ export const MusicSourcesPanel: React.FC<MusicSourcesPanelProps> = ({
                 type="button"
                 onClick={() => {
                   tapTick();
+                  setEditingSource(null);
                   setAddKind(m.kind);
                   setFormMsg(null);
                 }}
-                className={`flex items-center justify-center gap-1 py-2 px-2 rounded-xl text-[11.5px] font-medium border transition-colors cursor-pointer ${
+                className={`flex items-center justify-center gap-1 py-2 px-1.5 rounded-xl text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap ${
                   selected
                     ? `${theme.accentBg} ${theme.accentFg} border-transparent`
                     : `${theme.cardBorder} ${theme.cardInnerBg} ${theme.textSecondary}`
@@ -447,7 +541,7 @@ export const MusicSourcesPanel: React.FC<MusicSourcesPanelProps> = ({
               type="submit"
               className={`w-full py-2.5 rounded-2xl text-[13px] font-semibold ${theme.accentBg} ${theme.accentFg} active:scale-[0.98] transition-transform cursor-pointer`}
             >
-              保存 Subsonic 曲库
+              {editingSource?.kind === 'subsonic' ? '更新并重新认证 Subsonic 曲库' : '保存 Subsonic 曲库'}
             </button>
           </form>
         )}
@@ -502,7 +596,7 @@ export const MusicSourcesPanel: React.FC<MusicSourcesPanelProps> = ({
               type="submit"
               className={`w-full py-2.5 rounded-2xl text-[13px] font-semibold ${theme.accentBg} ${theme.accentFg} active:scale-[0.98] transition-transform cursor-pointer`}
             >
-              保存 HTTP 音源
+              {editingSource?.kind === 'custom_http' ? '更新 HTTP 音源' : '保存 HTTP 音源'}
             </button>
           </form>
         )}

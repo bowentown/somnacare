@@ -98,17 +98,19 @@ public final class MusicPlaybackService extends Service {
     static final String K_MUSIC_AUTO_CACHE = "music_auto_cache";
     static final String K_MUSIC_LX_SOURCE_ID = "music_lx_source_id";
     static final String K_MUSIC_LX_SCRIPT = "music_lx_script";
+    static final String K_MUSIC_CONTEXT_REV = "music_context_rev";
 
     private static final String CHANNEL_ID = "somnacare_music_playback";
     private static final int NOTIF_ID = 41088;
     private static final int MAX_SYNCED_QUEUE_SIZE = 500;
     private static final int MAX_COVER_BYTES = 1024 * 1024;
-    private static final long TRANSITION_WAKELOCK_MS = 25_000L;
+    private static final long TRANSITION_WAKELOCK_MS = 45_000L;
+    private static final long PREFETCH_WAKELOCK_MS = 60_000L;
     private static final long PRELOADED_STREAM_TTL_MS = 10L * 60L * 1000L;
-    private static final int MAX_CONSECUTIVE_AUTO_ERRORS = 3;
+    private static final int MAX_CONSECUTIVE_AUTO_ERRORS = 6;
     private static final String DEFAULT_UA =
             "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
-    private static final String[] CROSS_PLATFORM_PRIORITY = new String[]{"kw", "wy", "kg"};
+    private static final String[] CROSS_PLATFORM_PRIORITY = new String[]{"kw", "wy", "tx", "kg"};
 
     public interface Callback {
         void onStateChanged(String status, String trackId, int posMs, int durMs, long timerEndAt, String error);
@@ -227,7 +229,9 @@ public final class MusicPlaybackService extends Service {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService artPool = Executors.newSingleThreadExecutor();
-    private final ExecutorService resolvePool = Executors.newFixedThreadPool(2);
+    // 严格隔离「快速直链解析/紧急切歌池」与「大文件预下载池」，杜绝 30MB 预下载堵死曲终切歌
+    private final ExecutorService resolvePool = Executors.newFixedThreadPool(3);
+    private final ExecutorService prefetchDownloadPool = Executors.newSingleThreadExecutor();
     private final ExecutorService autoCachePool = Executors.newSingleThreadExecutor();
     private final Random shuffleRng = new Random();
 
@@ -235,28 +239,40 @@ public final class MusicPlaybackService extends Service {
     private MediaSession mediaSession;
     private PowerManager powerManager;
     private PowerManager.WakeLock transitionWakeLock;
+    private PowerManager.WakeLock prefetchWakeLock;
     private DesktopLyricOverlay desktopLyric;
     private MusicCacheStore cacheStore;
     private NativeLxEngine nativeLxEngine;
 
     private final List<QueueTrackItem> nativeQueue = new ArrayList<>();
-    // 与前端共享同步的 Fisher-Yates 真洗牌牌堆（受 nativeQueue 锁保护）；pendingNextRound 用于轮末预取时保留本轮「上一首」历史
+    // 与前端共享同步的 Fisher-Yates 真洗牌牌堆（受 nativeQueue 锁保护）；
+    // nativeShuffleHistory / nativeShuffleRedo 跨轮保存真实已听历史（M19），pendingNextRound 用于轮末预取时保留本轮历史
+    private static final int MAX_SHUFFLE_HISTORY = 100;
     private final List<String> nativeShuffleOrder = new ArrayList<>();
+    private final List<String> nativeShuffleHistory = new ArrayList<>();
+    private final List<String> nativeShuffleRedo = new ArrayList<>();
     private List<String> pendingNextRoundShuffleOrder = null;
     private volatile String loopMode = "list";
     private volatile String preferredQuality = "320k";
     private volatile boolean autoCacheEnabled = true;
     private volatile String lxSourceId = "";
     private volatile String lxScriptCode = "";
+    private long loadedContextRev = -1L;
     private volatile PreloadedStream jsPreloadedNext = null;
     private volatile PreloadedStream nativeResolvedNext = null;
     private volatile boolean appVisible = true;
 
     private QueueTrackItem queuedNextTrack = null;
+    private boolean queuedNextFromLocal = false;
     private long queuedNextForGen = 0L;
     private long queuedNextForPrefetchGen = 0L;
-    // 独立预取代次：队列变更 / 音源脚本热更新时递增，立即作废在途 resolvePool 预取结果而不误伤主切歌链路
+    private String inflightPrefetchTrackId = "";
+    private long inflightPrefetchForGen = 0L;
+    private long inflightPrefetchForPGen = 0L;
+    // 独立预取代次：队列变更 / 音源脚本热更新时递增，立即作废在途预取结果而不误伤主切歌链路
     private volatile long prefetchGen = 0L;
+    private volatile String lastBackgroundDiagnostic = "idle";
+    private volatile String lastErrorMessage = "";
 
     private volatile String currentTrackId = "";
     private String currentTitle = "极光睡眠 · 自由音乐";
@@ -273,6 +289,7 @@ public final class MusicPlaybackService extends Service {
     private volatile int lastKnownPositionMs = 0;
     private float baseVolume = 0.85f;
     private volatile long sleepTimerEndAt = 0L;
+    private volatile long sleepTimerEndElapsedMs = 0L;
     private boolean isForeground = false;
     private long lastJsPlaySeq = 0L;
     private long nativePlaybackGen = 0L;
@@ -285,6 +302,30 @@ public final class MusicPlaybackService extends Service {
 
     private final Runnable prefetchNextRunnable = this::prefetchNextTrackInBackground;
     private final Runnable autoCacheCurrentRunnable = this::autoCacheCurrentTrackInBackground;
+    private final Runnable sleepTimerDeadlineRunnable = () -> stopIfSleepTimerExpired(false);
+
+    /**
+     * M02 统一单调睡眠定时截止判定：
+     * - 自动链路（ticker/曲终/切歌/缓冲就绪/无缝接力/容错兜底）跨过截止点时一律停播、清预挂并发出单次 sleepTimerEnded；
+     * - 用户到期后明确手动触发播放/续播/手动切歌时仅清理过期标记并放行。
+     */
+    private boolean stopIfSleepTimerExpired(boolean fromManualAction) {
+        long deadline = sleepTimerEndElapsedMs;
+        if (!MusicPlayerLogic.isSleepTimerExpired(deadline, android.os.SystemClock.elapsedRealtime())) {
+            return false;
+        }
+        handler.removeCallbacks(sleepTimerDeadlineRunnable);
+        sleepTimerEndElapsedMs = 0L;
+        sleepTimerEndAt = 0L;
+        if (fromManualAction) {
+            return false;
+        }
+        nativePlaybackGen++;
+        clearQueuedNextItems();
+        pauseInternal();
+        emitAction("sleepTimerEnded");
+        return true;
+    }
 
     private void armPetBubble() {
         pendingPetBubbleUntilMs = android.os.SystemClock.elapsedRealtime() + 12_000L;
@@ -301,12 +342,10 @@ public final class MusicPlaybackService extends Service {
         @Override
         public void run() {
             if (exoPlayer != null && "playing".equals(status)) {
-                if (sleepTimerEndAt > 0L) {
-                    long rem = sleepTimerEndAt - System.currentTimeMillis();
+                if (sleepTimerEndElapsedMs > 0L) {
+                    long rem = sleepTimerEndElapsedMs - android.os.SystemClock.elapsedRealtime();
                     if (rem <= 0L) {
-                        sleepTimerEndAt = 0L;
-                        pauseInternal();
-                        emitAction("sleepTimerEnded");
+                        stopIfSleepTimerExpired(false);
                         return;
                     }
                     float fade = MusicPlayerLogic.computeFadeFactor(rem);
@@ -349,7 +388,11 @@ public final class MusicPlaybackService extends Service {
                 durationMs = safeExoDurationMs();
                 releaseTransitionWakeLock();
                 if (exoPlayer.getPlayWhenReady()) {
+                    if (stopIfSleepTimerExpired(false)) {
+                        return;
+                    }
                     consecutiveAutoErrors = 0;
+                    lastErrorMessage = "";
                     status = "playing";
                     desiredPlaying = true;
                     if (desktopLyric != null) {
@@ -386,6 +429,9 @@ public final class MusicPlaybackService extends Service {
                     releaseTransitionWakeLock();
                     return;
                 }
+                if (stopIfSleepTimerExpired(false)) {
+                    return;
+                }
                 status = "loading";
                 pendingPetBubbleUntilMs = 0L;
                 if (desktopLyric != null) desktopLyric.setPlayingState(false, currentTitle, currentArtist);
@@ -402,6 +448,7 @@ public final class MusicPlaybackService extends Service {
             int st = exoPlayer.getPlaybackState();
             if (isPlaying) {
                 consecutiveAutoErrors = 0;
+                lastErrorMessage = "";
                 status = "playing";
                 desiredPlaying = true;
                 durationMs = safeExoDurationMs();
@@ -511,9 +558,14 @@ public final class MusicPlaybackService extends Service {
         handler.removeCallbacks(ticker);
         handler.removeCallbacks(prefetchNextRunnable);
         handler.removeCallbacks(autoCacheCurrentRunnable);
+        handler.removeCallbacks(sleepTimerDeadlineRunnable);
+        sleepTimerEndElapsedMs = 0L;
+        sleepTimerEndAt = 0L;
         releaseTransitionWakeLock();
+        releasePrefetchWakeLock();
         artPool.shutdownNow();
         resolvePool.shutdownNow();
+        prefetchDownloadPool.shutdownNow();
         autoCachePool.shutdownNow();
         if (nativeLxEngine != null) {
             nativeLxEngine.close();
@@ -597,7 +649,16 @@ public final class MusicPlaybackService extends Service {
                 break;
             case ACTION_SET_TIMER: {
                 int sec = intent.getIntExtra("durationSec", 0);
-                sleepTimerEndAt = sec > 0 ? System.currentTimeMillis() + sec * 1000L : 0L;
+                handler.removeCallbacks(sleepTimerDeadlineRunnable);
+                if (sec > 0) {
+                    long durMs = sec * 1000L;
+                    sleepTimerEndAt = System.currentTimeMillis() + durMs;
+                    sleepTimerEndElapsedMs = android.os.SystemClock.elapsedRealtime() + durMs;
+                    handler.postDelayed(sleepTimerDeadlineRunnable, durMs);
+                } else {
+                    sleepTimerEndAt = 0L;
+                    sleepTimerEndElapsedMs = 0L;
+                }
                 applyPlayerVolume(baseVolume);
                 emitState(null);
                 break;
@@ -655,7 +716,7 @@ public final class MusicPlaybackService extends Service {
                         pendingTrackSyncOnResume = false;
                         emitTrackChanged(currentTrackId);
                     }
-                    emitState(null);
+                    emitState("error".equals(status) && !lastErrorMessage.isEmpty() ? lastErrorMessage : null);
                 }
                 break;
             }
@@ -668,15 +729,19 @@ public final class MusicPlaybackService extends Service {
                 String shuffleJson = fromPrefs ? sp.getString(K_MUSIC_SHUFFLE_ORDER, "") : intent.getStringExtra("shuffleOrderJson");
                 if (fromPrefs) {
                     autoCacheEnabled = sp.getBoolean(K_MUSIC_AUTO_CACHE, autoCacheEnabled);
+                    loadedContextRev = sp.getLong(K_MUSIC_CONTEXT_REV, loadedContextRev);
                 } else if (intent.hasExtra("autoCache")) {
                     autoCacheEnabled = intent.getBooleanExtra("autoCache", true);
                 }
                 jsPreloadedNext = null;
                 nativeResolvedNext = null;
                 applySyncedQueue(queueJson, nextLoop, nextQuality, shuffleJson, !fromPrefs);
-                if (fromPrefs && "playing".equals(status)) {
+                if (fromPrefs) {
+                    // M09：无论播放中或暂停态，队列/循环模式/音质变更一律同步清掉旧预挂槽，避免恢复后播已删曲目
                     clearQueuedNextItems();
-                    scheduleNativePrefetchNext();
+                    if (desiredPlaying && ("playing".equals(status) || "loading".equals(status))) {
+                        scheduleNativePrefetchNext();
+                    }
                 }
                 break;
             }
@@ -694,6 +759,8 @@ public final class MusicPlaybackService extends Service {
                             .putString(K_MUSIC_LX_SOURCE_ID, lxSourceId)
                             .putString(K_MUSIC_LX_SCRIPT, lxScriptCode)
                             .apply();
+                } else {
+                    loadedContextRev = sp.getLong(K_MUSIC_CONTEXT_REV, loadedContextRev);
                 }
                 if (nativeLxEngine != null) {
                     if (!lxScriptCode.isEmpty()) {
@@ -702,8 +769,9 @@ public final class MusicPlaybackService extends Service {
                         nativeLxEngine.reset();
                     }
                 }
-                if ("playing".equals(status)) {
-                    clearQueuedNextItems();
+                // M09：脚本更新同样在暂停态立即清旧预挂槽
+                clearQueuedNextItems();
+                if (desiredPlaying && ("playing".equals(status) || "loading".equals(status))) {
                     scheduleNativePrefetchNext();
                 }
                 break;
@@ -722,8 +790,10 @@ public final class MusicPlaybackService extends Service {
                             preExt,
                             System.currentTimeMillis() + PRELOADED_STREAM_TTL_MS
                     );
-                    if ("playing".equals(status) && queuedNextTrack == null) {
-                        scheduleNativePrefetchNext();
+                    if (desiredPlaying
+                            && ("playing".equals(status) || "loading".equals(status))
+                            && (queuedNextTrack == null || !queuedNextFromLocal)) {
+                        scheduleNativePrefetchNext(150L);
                     }
                 }
                 break;
@@ -784,7 +854,13 @@ public final class MusicPlaybackService extends Service {
     public String getStatus() { return status; }
     public String getCurrentTrackId() { return currentTrackId; }
     public String getLoopMode() { return loopMode; }
-    public long getSleepTimerEndAt() { return sleepTimerEndAt; }
+    public long getSleepTimerEndAt() {
+        if (sleepTimerEndElapsedMs <= 0L) return 0L;
+        if (MusicPlayerLogic.isSleepTimerExpired(sleepTimerEndElapsedMs, android.os.SystemClock.elapsedRealtime())) {
+            return 0L;
+        }
+        return sleepTimerEndAt;
+    }
     public DesktopLyricOverlay getDesktopLyric() { return desktopLyric; }
     public List<String> getShuffleOrderSnapshot() {
         synchronized (nativeQueue) {
@@ -792,7 +868,13 @@ public final class MusicPlaybackService extends Service {
         }
     }
     public String getEngineDiagnostic() {
-        return nativeLxEngine != null ? nativeLxEngine.getLastDiagnostic() : "quickjs:null";
+        String eng = nativeLxEngine != null ? nativeLxEngine.getLastDiagnostic() : "quickjs:null";
+        String bg = lastBackgroundDiagnostic;
+        return (bg != null && !bg.isEmpty() && !"idle".equals(bg)) ? (bg + " | " + eng) : eng;
+    }
+
+    public String getLastErrorMessage() {
+        return lastErrorMessage != null ? lastErrorMessage : "";
     }
 
     private void startPlayback(
@@ -804,10 +886,27 @@ public final class MusicPlaybackService extends Service {
             String cachedPath,
             Map<String, String> rawHeaders
     ) {
+        startPlayback(trackId, title, artist, rawUrl, coverUrl, cachedPath, rawHeaders, false);
+    }
+
+    private void startPlayback(
+            String trackId,
+            String title,
+            String artist,
+            String rawUrl,
+            String coverUrl,
+            String cachedPath,
+            Map<String, String> rawHeaders,
+            boolean autoAdvance
+    ) {
+        if (stopIfSleepTimerExpired(!autoAdvance)) {
+            releaseTransitionWakeLock();
+            return;
+        }
         if (exoPlayer == null) {
             initExoPlayer();
         }
-        refreshPersistedContextIfEmpty();
+        refreshPersistedContextIfStale();
         if (nativeLxEngine != null && lxScriptCode != null && !lxScriptCode.isEmpty()) {
             nativeLxEngine.prewarmAsync(lxScriptCode);
         }
@@ -818,12 +917,19 @@ public final class MusicPlaybackService extends Service {
         clearQueuedNextItems();
 
         String nextTrackId = trackId != null ? trackId : "";
+        String prevTrackId = currentTrackId;
         boolean trackChanged = !nextTrackId.equals(currentTrackId);
         if (trackChanged) {
             // 切至新曲目时立即作废已消费或过时的预解析缓存，杜绝熄屏后反复命中旧预载曲目
             jsPreloadedNext = null;
             nativeResolvedNext = null;
             promotePendingShuffleRoundIfMatched(nextTrackId);
+            if (!autoAdvance) {
+                synchronized (nativeQueue) {
+                    recordShuffleHistoryLocked(prevTrackId);
+                    nativeShuffleRedo.clear();
+                }
+            }
         }
         currentTrackId = nextTrackId;
         currentTitle = (title != null && !title.isEmpty()) ? title : "自由音乐";
@@ -834,10 +940,8 @@ public final class MusicPlaybackService extends Service {
         currentPlayedFromLocal = false;
         durationMs = 0;
         lastKnownPositionMs = 0;
-        if (sleepTimerEndAt > 0L && System.currentTimeMillis() >= sleepTimerEndAt) {
-            sleepTimerEndAt = 0L;
-        }
         desiredPlaying = true;
+        lastErrorMessage = "";
         status = "loading";
 
         if (trackChanged) {
@@ -879,7 +983,8 @@ public final class MusicPlaybackService extends Service {
                 if (safeUrl == null) {
                     releaseTransitionWakeLock();
                     status = "error";
-                    emitState("音频地址不是有效的 HTTPS 链接");
+                    lastErrorMessage = "音频地址不是有效的 HTTPS 链接";
+                    emitState(lastErrorMessage);
                     return;
                 }
                 Map<String, String> headers = MusicPlayerLogic.sanitizeHeaders(rawHeaders);
@@ -896,7 +1001,8 @@ public final class MusicPlaybackService extends Service {
         } catch (Exception e) {
             releaseTransitionWakeLock();
             status = "error";
-            emitState("播放器初始化失败: " + e.getMessage());
+            lastErrorMessage = "播放器初始化失败: " + e.getMessage();
+            emitState(lastErrorMessage);
         }
     }
 
@@ -919,8 +1025,10 @@ public final class MusicPlaybackService extends Service {
             DefaultDataSource.Factory fileFactory = new DefaultDataSource.Factory(getApplicationContext());
             return new ProgressiveMediaSource.Factory(fileFactory).createMediaSource(item);
         }
+        // R04：初始直链已归一化为 HTTPS，禁止 HTTPS -> HTTP 降级跳转（同协议 HTTPS -> HTTPS 重定向不受影响）
         DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
                 .setUserAgent(DEFAULT_UA)
+                .setAllowCrossProtocolRedirects(false)
                 .setConnectTimeoutMs(12_000)
                 .setReadTimeoutMs(15_000);
         if (headers != null && !headers.isEmpty()) {
@@ -937,7 +1045,12 @@ public final class MusicPlaybackService extends Service {
 
     /** ExoPlayer 自动/手动无缝切换至队列下一首 MediaItem 时 0ms 同步元数据并预备再下一首 */
     private void onSeamlessExoTrackTransition(ActiveMediaMeta meta) {
+        // M02：无缝切歌跨过睡眠截止点时立刻停播，严禁清零截止时间继续整夜播放
+        if (stopIfSleepTimerExpired(false)) {
+            return;
+        }
         QueueTrackItem nextTrack = meta.track;
+        String prevTrackId = currentTrackId;
         if (exoPlayer != null) {
             int curIdx = exoPlayer.getCurrentMediaItemIndex();
             if (curIdx > 0) {
@@ -949,17 +1062,31 @@ public final class MusicPlaybackService extends Service {
             }
         }
         queuedNextTrack = null;
+        queuedNextFromLocal = false;
         queuedNextForGen = 0L;
         queuedNextForPrefetchGen = 0L;
+        inflightPrefetchTrackId = "";
+        inflightPrefetchForGen = 0L;
+        inflightPrefetchForPGen = 0L;
         jsPreloadedNext = null;
         nativeResolvedNext = null;
         prefetchGen++;
         nativePlaybackGen++;
         currentTrackRetried = false;
         consecutiveAutoErrors = 0;
+        lastErrorMessage = "";
+        lastBackgroundDiagnostic = meta.fromLocalFile
+                ? ("seamless:local:" + nextTrack.id)
+                : ("seamless:url:" + nextTrack.id);
         if (!appVisible) pendingTrackSyncOnResume = true;
 
         promotePendingShuffleRoundIfMatched(nextTrack.id);
+        if (!nextTrack.id.equals(prevTrackId)) {
+            synchronized (nativeQueue) {
+                recordShuffleHistoryLocked(prevTrackId);
+                nativeShuffleRedo.clear();
+            }
+        }
         currentTrackId = nextTrack.id;
         currentTitle = !nextTrack.title.isEmpty() ? nextTrack.title : "自由音乐";
         currentArtist = nextTrack.artist;
@@ -969,9 +1096,6 @@ public final class MusicPlaybackService extends Service {
         currentPlayedFromLocal = meta.fromLocalFile;
         currentAlbumArt = null;
         currentCoverUrl = "";
-        if (sleepTimerEndAt > 0L && System.currentTimeMillis() >= sleepTimerEndAt) {
-            sleepTimerEndAt = 0L;
-        }
         desiredPlaying = true;
         lastKnownPositionMs = 0;
         durationMs = safeExoDurationMs();
@@ -999,23 +1123,78 @@ public final class MusicPlaybackService extends Service {
         scheduleAutoCacheCurrent();
     }
 
-    /** 播放异常自愈：先清过期链接并重新解析重试 1 次；仍不可用则自动跳播下一首（最多连跳 3 首） */
+    /** 播放异常自愈：先区分是否属于预挂下一首报错（避免误把第 1 首从头重播），再重解重试 1 次，仍不可用则智能跳播/离线兜底 */
     private void handleExoPlaybackError(PlaybackException error) {
         handler.removeCallbacks(ticker);
         handler.removeCallbacks(prefetchNextRunnable);
         handler.removeCallbacks(autoCacheCurrentRunnable);
-        clearQueuedNextItems();
+        final QueueTrackItem prevQueuedNext = queuedNextTrack;
+        final boolean prevQueuedLocal = queuedNextFromLocal;
+        final int curItemIdx = exoPlayer != null ? exoPlayer.getCurrentMediaItemIndex() : 0;
+        final int errCode = error != null ? error.errorCode : 0;
         pendingPetBubbleUntilMs = 0L;
 
         if (!desiredPlaying) {
+            clearQueuedNextItems();
             releaseTransitionWakeLock();
+            releasePrefetchWakeLock();
             return;
+        }
+        if (stopIfSleepTimerExpired(false)) {
+            return;
+        }
+
+        // 情形 A：ExoPlayer 正在播本地第 1 首，后台预缓冲第 2 首远程直链出错（例如直链过期 403/网络抖动）→ 绝不重播第 1 首！
+        if (curItemIdx == 0
+                && currentPlayedFromLocal
+                && prevQueuedNext != null
+                && !prevQueuedLocal
+                && MusicPlayerLogic.isRemoteNetworkExoErrorCode(errCode)) {
+            lastBackgroundDiagnostic = "exo_next_prebuf_err:" + (error != null ? error.getErrorCodeName() : errCode);
+            clearQueuedNextItems();
+            PreloadedStream pre = jsPreloadedNext;
+            if (pre != null && prevQueuedNext.id.equals(pre.trackId)) jsPreloadedNext = null;
+            PreloadedStream nat = nativeResolvedNext;
+            if (nat != null && prevQueuedNext.id.equals(nat.trackId)) nativeResolvedNext = null;
+
+            boolean nearEnd = durationMs > 0 && lastKnownPositionMs >= Math.max(0, durationMs - 4000);
+            if (nearEnd) {
+                advanceQueueNatively(true, true);
+                return;
+            }
+            if (exoPlayer != null && exoPlayer.getMediaItemCount() > 0) {
+                try {
+                    exoPlayer.prepare();
+                    if (lastKnownPositionMs > 0) exoPlayer.seekTo(lastKnownPositionMs);
+                    exoPlayer.setPlayWhenReady(true);
+                    scheduleNativePrefetchNext(1200L);
+                    return;
+                } catch (Exception ignored) {
+                    /* 回落正常错误处理 */
+                }
+            }
+        }
+
+        clearQueuedNextItems();
+
+        // 情形 B：ExoPlayer 已步进到索引 1（第 2 首）但在 onMediaItemTransition 触发前就报错 → 将重试目标对准第 2 首而非第 1 首
+        if (curItemIdx > 0 && prevQueuedNext != null && !prevQueuedNext.id.isEmpty()
+                && !prevQueuedNext.id.equals(currentTrackId)) {
+            promotePendingShuffleRoundIfMatched(prevQueuedNext.id);
+            currentTrackId = prevQueuedNext.id;
+            currentTitle = !prevQueuedNext.title.isEmpty() ? prevQueuedNext.title : "自由音乐";
+            currentArtist = prevQueuedNext.artist;
+            currentPlayedFromLocal = prevQueuedLocal;
+            currentTrackRetried = false;
+            if (!appVisible) pendingTrackSyncOnResume = true;
+            emitTrackChanged(currentTrackId);
         }
 
         // 1. 当前曲目首次失败：清除可能已损坏的临时预下载文件或过期预载直链，重新解析一次
         QueueTrackItem curItem = findQueueTrackById(currentTrackId);
         if (!currentTrackRetried && curItem != null) {
             currentTrackRetried = true;
+            lastBackgroundDiagnostic = "exo_retry:" + (error != null ? error.getErrorCodeName() : "ERR");
             PreloadedStream pre = jsPreloadedNext;
             if (pre != null && curItem.id.equals(pre.trackId)) jsPreloadedNext = null;
             PreloadedStream nat = nativeResolvedNext;
@@ -1026,7 +1205,11 @@ public final class MusicPlaybackService extends Service {
                     //noinspection ResultOfMethodCallIgnored
                     pref.delete();
                 }
-                cacheStore.remove(curItem.id);
+                // 仅在文件确实损坏/缺失/不可解码时清理永久离线缓存，防止焦点抖动或瞬态异常误删完好离线文件
+                File perm = cacheStore.findCachedFile(curItem.id);
+                if (perm == null || perm.length() < 4096 || MusicPlayerLogic.isCorruptLocalMediaErrorCode(errCode)) {
+                    cacheStore.remove(curItem.id);
+                }
             }
             acquireTransitionWakeLock();
             final long gen = ++nativePlaybackGen;
@@ -1039,6 +1222,9 @@ public final class MusicPlaybackService extends Service {
                         releaseTransitionWakeLock();
                         return;
                     }
+                    if (stopIfSleepTimerExpired(false)) {
+                        return;
+                    }
                     if (fresh != null) {
                         startPlayback(
                                 curItem.id,
@@ -1047,7 +1233,8 @@ public final class MusicPlaybackService extends Service {
                                 fresh.url,
                                 curItem.coverUrl,
                                 fresh.localPath,
-                                fresh.headers
+                                fresh.headers,
+                                true
                         );
                     } else {
                         skipAfterUnrecoverableError(error);
@@ -1070,20 +1257,37 @@ public final class MusicPlaybackService extends Service {
             advanceQueueNatively(true, true);
             return;
         }
+        if (desiredPlaying && qSize > 1 && tryFallbackOfflineCachedTrack(currentTrackId)) {
+            return;
+        }
         releaseTransitionWakeLock();
+        releasePrefetchWakeLock();
         status = "error";
         if (desktopLyric != null) desktopLyric.setPlayingState(false, currentTitle, currentArtist);
         updateMediaSessionState();
+        promoteForeground();
         String code = error != null ? error.getErrorCodeName() : "UNKNOWN";
-        emitState("音频流加载或解码失败 (" + code + ")");
+        lastBackgroundDiagnostic = "exo_fatal:" + code;
+        lastErrorMessage = "音频流加载或解码失败 (" + code + ")";
+        emitState(lastErrorMessage);
         syncPetSharedState(null);
     }
 
     private void clearQueuedNextItems() {
+        clearQueuedNextItems(true);
+    }
+
+    private void clearQueuedNextItems(boolean bumpPrefetchGen) {
         queuedNextTrack = null;
+        queuedNextFromLocal = false;
         queuedNextForGen = 0L;
         queuedNextForPrefetchGen = 0L;
-        prefetchGen++;
+        if (bumpPrefetchGen) {
+            prefetchGen++;
+            inflightPrefetchTrackId = "";
+            inflightPrefetchForGen = 0L;
+            inflightPrefetchForPGen = 0L;
+        }
         if (exoPlayer != null) {
             try {
                 int curIdx = exoPlayer.getCurrentMediaItemIndex();
@@ -1221,6 +1425,7 @@ public final class MusicPlaybackService extends Service {
         handler.removeCallbacks(prefetchNextRunnable);
         handler.removeCallbacks(autoCacheCurrentRunnable);
         releaseTransitionWakeLock();
+        releasePrefetchWakeLock();
         if (exoPlayer != null) {
             try {
                 getCurrentPositionMs();
@@ -1243,10 +1448,9 @@ public final class MusicPlaybackService extends Service {
 
     private void resumeInternal() {
         if (exoPlayer == null) return;
-        if (sleepTimerEndAt > 0L && System.currentTimeMillis() >= sleepTimerEndAt) {
-            sleepTimerEndAt = 0L;
-        }
+        stopIfSleepTimerExpired(true);
         desiredPlaying = true;
+        lastErrorMessage = "";
         try {
             applyPlayerVolume(baseVolume);
             if (exoPlayer.getPlaybackState() == Player.STATE_IDLE && exoPlayer.getMediaItemCount() > 0) {
@@ -1298,14 +1502,25 @@ public final class MusicPlaybackService extends Service {
         handler.removeCallbacks(ticker);
         handler.removeCallbacks(prefetchNextRunnable);
         handler.removeCallbacks(autoCacheCurrentRunnable);
+        handler.removeCallbacks(sleepTimerDeadlineRunnable);
+        sleepTimerEndElapsedMs = 0L;
+        sleepTimerEndAt = 0L;
         releaseTransitionWakeLock();
+        releasePrefetchWakeLock();
         queuedNextTrack = null;
+        queuedNextFromLocal = false;
         queuedNextForGen = 0L;
         queuedNextForPrefetchGen = 0L;
+        inflightPrefetchTrackId = "";
+        inflightPrefetchForGen = 0L;
+        inflightPrefetchForPGen = 0L;
+        lastErrorMessage = "";
         jsPreloadedNext = null;
         nativeResolvedNext = null;
         synchronized (nativeQueue) {
             pendingNextRoundShuffleOrder = null;
+            nativeShuffleHistory.clear();
+            nativeShuffleRedo.clear();
         }
         prefetchGen++;
         sleepTimerEndAt = 0L;
@@ -1767,6 +1982,32 @@ public final class MusicPlaybackService extends Service {
         }
     }
 
+    private void acquirePrefetchWakeLock() {
+        try {
+            if (powerManager == null) return;
+            if (prefetchWakeLock == null) {
+                prefetchWakeLock = powerManager.newWakeLock(
+                        PowerManager.PARTIAL_WAKE_LOCK,
+                        "SomnaCare:MusicPrefetch"
+                );
+                prefetchWakeLock.setReferenceCounted(false);
+            }
+            prefetchWakeLock.acquire(PREFETCH_WAKELOCK_MS);
+        } catch (Exception ignored) {
+            /* ignore */
+        }
+    }
+
+    private void releasePrefetchWakeLock() {
+        try {
+            if (prefetchWakeLock != null && prefetchWakeLock.isHeld()) {
+                prefetchWakeLock.release();
+            }
+        } catch (Exception ignored) {
+            /* ignore */
+        }
+    }
+
     private void loadPersistedPlaybackContext() {
         try {
             SharedPreferences sp = getSharedPreferences(SHARED_PREFS, Context.MODE_PRIVATE);
@@ -1777,26 +2018,32 @@ public final class MusicPlaybackService extends Service {
             String lm = sp.getString(K_MUSIC_LOOP_MODE, "list");
             String pq = sp.getString(K_MUSIC_QUALITY, "320k");
             String shufJson = sp.getString(K_MUSIC_SHUFFLE_ORDER, "");
+            loadedContextRev = sp.getLong(K_MUSIC_CONTEXT_REV, 0L);
             applySyncedQueue(qJson, lm, pq, shufJson, false);
         } catch (Exception ignored) {
             /* ignore */
         }
     }
 
-    private void refreshPersistedContextIfEmpty() {
-        boolean needQueue;
-        synchronized (nativeQueue) {
-            needQueue = nativeQueue.isEmpty();
-        }
-        boolean needScript = lxScriptCode == null || lxScriptCode.isEmpty();
-        if (!needQueue && !needScript) return;
+    /** 只要 SharedPreferences 中的队列/脚本版本号更新或本地上下文为空，就原子刷新，彻底消除冷启动同步丢包竞态 */
+    private void refreshPersistedContextIfStale() {
         try {
             SharedPreferences sp = getSharedPreferences(SHARED_PREFS, Context.MODE_PRIVATE);
-            if (needScript) {
+            long rev = sp.getLong(K_MUSIC_CONTEXT_REV, 0L);
+            boolean needQueue;
+            synchronized (nativeQueue) {
+                needQueue = nativeQueue.isEmpty();
+            }
+            boolean needScript = lxScriptCode == null || lxScriptCode.isEmpty();
+            boolean revChanged = rev != loadedContextRev;
+            if (!revChanged && !needQueue && !needScript) return;
+            loadedContextRev = rev;
+            if (revChanged || needScript) {
+                autoCacheEnabled = sp.getBoolean(K_MUSIC_AUTO_CACHE, autoCacheEnabled);
                 lxSourceId = sp.getString(K_MUSIC_LX_SOURCE_ID, "");
                 lxScriptCode = sp.getString(K_MUSIC_LX_SCRIPT, "");
             }
-            if (needQueue) {
+            if (revChanged || needQueue) {
                 String qJson = sp.getString(K_MUSIC_QUEUE_JSON, "");
                 String lm = sp.getString(K_MUSIC_LOOP_MODE, loopMode);
                 String pq = sp.getString(K_MUSIC_QUALITY, preferredQuality);
@@ -1845,6 +2092,7 @@ public final class MusicPlaybackService extends Service {
                 nativeShuffleOrder.clear();
             }
             pendingNextRoundShuffleOrder = null;
+            nativeShuffleRedo.clear();
         }
         if (persist) {
             SharedPreferences.Editor ed = getSharedPreferences(SHARED_PREFS, Context.MODE_PRIVATE).edit()
@@ -1858,10 +2106,24 @@ public final class MusicPlaybackService extends Service {
                 ed.putString(K_MUSIC_SHUFFLE_ORDER, serializeShuffleOrderLocked());
             }
             ed.apply();
-            if ("playing".equals(status)) {
-                clearQueuedNextItems();
+            // M09：队列或播放模式变化时无论是否暂停都立即清理旧预挂项，仅在播放中重新预取
+            clearQueuedNextItems();
+            if (desiredPlaying && ("playing".equals(status) || "loading".equals(status))) {
                 scheduleNativePrefetchNext();
             }
+        }
+    }
+
+    private void recordShuffleHistoryLocked(String leavingTrackId) {
+        if (!"shuffle".equalsIgnoreCase(loopMode)) return;
+        if (leavingTrackId == null || leavingTrackId.isEmpty()) return;
+        if (!nativeShuffleHistory.isEmpty()
+                && leavingTrackId.equals(nativeShuffleHistory.get(nativeShuffleHistory.size() - 1))) {
+            return;
+        }
+        nativeShuffleHistory.add(leavingTrackId);
+        while (nativeShuffleHistory.size() > MAX_SHUFFLE_HISTORY) {
+            nativeShuffleHistory.remove(0);
         }
     }
 
@@ -1971,9 +2233,14 @@ public final class MusicPlaybackService extends Service {
     }
 
     private void scheduleNativePrefetchNext() {
+        scheduleNativePrefetchNext(600L);
+    }
+
+    private void scheduleNativePrefetchNext(long delayMs) {
         handler.removeCallbacks(prefetchNextRunnable);
-        if (!desiredPlaying || !"playing".equals(status)) return;
-        handler.postDelayed(prefetchNextRunnable, 2000L);
+        if (!desiredPlaying) return;
+        if (!"playing".equals(status) && !"loading".equals(status)) return;
+        handler.postDelayed(prefetchNextRunnable, Math.max(0L, delayMs));
     }
 
     private QueueTrackItem pickQueueTarget(boolean autoAdvance, boolean forward, boolean commitRoundTransition) {
@@ -1992,10 +2259,44 @@ public final class MusicPlaybackService extends Service {
                     persistShuffleOrderLocked();
                 }
                 if (!forward) {
-                    String prevId = MusicPlayerLogic.stepShufflePrev(nativeShuffleOrder, currentTrackId);
-                    QueueTrackItem prevItem = findQueueTrackByIdLocked(prevId);
+                    java.util.HashSet<String> validSet = new java.util.HashSet<>(qIds);
+                    MusicPlayerLogic.ShufflePrevResult prevRes = MusicPlayerLogic.stepShufflePrevWithHistory(
+                            nativeShuffleHistory, nativeShuffleOrder, validSet, currentTrackId
+                    );
+                    if (commitRoundTransition && prevRes.fromHistory) {
+                        nativeShuffleHistory.clear();
+                        nativeShuffleHistory.addAll(prevRes.remainingHistory);
+                        if (currentTrackId != null && !currentTrackId.isEmpty()) {
+                            nativeShuffleRedo.add(currentTrackId);
+                            while (nativeShuffleRedo.size() > MAX_SHUFFLE_HISTORY) {
+                                nativeShuffleRedo.remove(0);
+                            }
+                        }
+                    }
+                    QueueTrackItem prevItem = findQueueTrackByIdLocked(prevRes.prevId);
                     if (prevItem != null) return prevItem;
                 } else {
+                    if (!nativeShuffleRedo.isEmpty()) {
+                        java.util.HashSet<String> validSet = new java.util.HashSet<>(qIds);
+                        for (int idx = nativeShuffleRedo.size() - 1; idx >= 0; idx--) {
+                            String redoId = nativeShuffleRedo.get(idx);
+                            if (redoId != null && !redoId.isEmpty()
+                                    && !redoId.equals(currentTrackId)
+                                    && validSet.contains(redoId)) {
+                                QueueTrackItem redoItem = findQueueTrackByIdLocked(redoId);
+                                if (redoItem != null) {
+                                    if (commitRoundTransition) {
+                                        recordShuffleHistoryLocked(currentTrackId);
+                                        while (nativeShuffleRedo.size() > idx) {
+                                            nativeShuffleRedo.remove(nativeShuffleRedo.size() - 1);
+                                        }
+                                    }
+                                    return redoItem;
+                                }
+                            }
+                        }
+                        if (commitRoundTransition) nativeShuffleRedo.clear();
+                    }
                     int deckIdx = (currentTrackId != null && !currentTrackId.isEmpty())
                             ? nativeShuffleOrder.indexOf(currentTrackId) : -1;
                     String nextId;
@@ -2022,7 +2323,12 @@ public final class MusicPlaybackService extends Service {
                         nextId = nextRound.isEmpty() ? "" : nextRound.get(0);
                     }
                     QueueTrackItem nextItem = findQueueTrackByIdLocked(nextId);
-                    if (nextItem != null) return nextItem;
+                    if (nextItem != null) {
+                        if (commitRoundTransition && !nextItem.id.equals(currentTrackId)) {
+                            recordShuffleHistoryLocked(currentTrackId);
+                        }
+                        return nextItem;
+                    }
                 }
             }
             int curIdx = -1;
@@ -2043,11 +2349,14 @@ public final class MusicPlaybackService extends Service {
     }
 
     /**
-     * 播放当前曲目期间，后台提前解析下一首并将其音频下载至本地磁盘，
-     * 随后追加为 ExoPlayer 本地文件 MediaSource，确保曲终 0ms 零网络依赖无缝接力。
+     * 双阶段无缝预取管道（彻底解耦解析池与大文件下载池）：
+     * - 阶段 1（resolvePool，<1s）：拿到缓存文件或新鲜直链立刻挂载为 ExoPlayer 下一项，保证哪怕下载来不及也能立刻接力；
+     * - 阶段 2（prefetchDownloadPool，独立线程 + 局部 WakeLock）：在屏幕仍亮或刚熄屏的黄金联网窗口内将下一首完整落盘到本地，
+     *   落盘后原地无感把 ExoPlayer 第 2 项从远程 URL 升级为本地文件，免疫国产 ROM 熄屏 3–5 分钟后掐断后台网络。
      */
     private void prefetchNextTrackInBackground() {
-        if (!desiredPlaying || !"playing".equals(status)) return;
+        if (!desiredPlaying || exoPlayer == null) return;
+        if (!MusicPlayerLogic.shouldKeepPrefetchForPlayback(desiredPlaying, exoPlayer.getPlaybackState())) return;
         final long gen = nativePlaybackGen;
         final long pGen = prefetchGen;
         final QueueTrackItem target = pickQueueTarget(true, true, false);
@@ -2055,7 +2364,8 @@ public final class MusicPlaybackService extends Service {
         if (queuedNextTrack != null
                 && target.id.equals(queuedNextTrack.id)
                 && queuedNextForGen == gen
-                && queuedNextForPrefetchGen == pGen) {
+                && queuedNextForPrefetchGen == pGen
+                && queuedNextFromLocal) {
             return;
         }
 
@@ -2067,7 +2377,8 @@ public final class MusicPlaybackService extends Service {
                 appendNextMediaSourceToExo(
                         target,
                         new ResolvedNativeSource(localHit.getAbsolutePath(), "", Collections.emptyMap(), "mp3"),
-                        gen
+                        gen,
+                        pGen
                 );
                 return;
             }
@@ -2075,78 +2386,135 @@ public final class MusicPlaybackService extends Service {
                 appendNextMediaSourceToExo(
                         target,
                         new ResolvedNativeSource(null, currentStreamUrl, currentStreamHeaders, currentStreamExt),
-                        gen
+                        gen,
+                        pGen
                 );
                 return;
             }
         }
 
+        // 去重：同一曲目在同一代次已有预取/下载在途时不重复占用线程（避免与 ACTION_PRELOAD_NEXT 双发撞锁）
+        if (target.id.equals(inflightPrefetchTrackId)
+                && inflightPrefetchForGen == gen
+                && inflightPrefetchForPGen == pGen) {
+            return;
+        }
+        inflightPrefetchTrackId = target.id;
+        inflightPrefetchForGen = gen;
+        inflightPrefetchForPGen = pGen;
+
         final String playingTrackId = currentTrackId;
+        acquirePrefetchWakeLock();
         resolvePool.execute(() -> {
-            if (gen != nativePlaybackGen || pGen != prefetchGen || !desiredPlaying) return;
-            ResolvedNativeSource resolved = resolveTrackSourceNatively(target, false);
-            if (resolved == null) return;
-            if (gen != nativePlaybackGen || pGen != prefetchGen || !desiredPlaying) return;
+            boolean handedToDownloader = false;
+            try {
+                if (gen != nativePlaybackGen || pGen != prefetchGen || !desiredPlaying) return;
+                ResolvedNativeSource resolved = resolveTrackSourceNatively(target, false);
+                if (resolved == null) {
+                    lastBackgroundDiagnostic = "prefetch:resolve_null:" + target.platform;
+                    return;
+                }
+                if (gen != nativePlaybackGen || pGen != prefetchGen || !desiredPlaying) return;
 
-            // 先记下已解析好的新鲜直链：即使还没下载完曲目就结束，也能 0ms 免脚本直接起播
-            if (resolved.url != null && !resolved.url.isEmpty()) {
-                nativeResolvedNext = new PreloadedStream(
-                        target.id,
-                        resolved.url,
-                        resolved.headers,
-                        resolved.ext,
-                        System.currentTimeMillis() + PRELOADED_STREAM_TTL_MS
-                );
-            }
+                // 先记下已解析好的新鲜直链：即使曲目极短或下载中断，也能 0ms 免脚本直接起播
+                if (resolved.url != null && !resolved.url.isEmpty()) {
+                    nativeResolvedNext = new PreloadedStream(
+                            target.id,
+                            resolved.url,
+                            resolved.headers,
+                            resolved.ext,
+                            System.currentTimeMillis() + PRELOADED_STREAM_TTL_MS
+                    );
+                }
 
-            // 关键：在当前曲目播放、无线电与前后台网络均活跃的窗口内，直接把下一首落盘到本地！
-            // 这样曲终切歌时 ExoPlayer 直接读本地文件，彻底免疫 CDN 连接超时、签名过期与国产 ROM 熄屏断网
-            String localFilePath = resolved.localPath;
-            if ((localFilePath == null || localFilePath.isEmpty()) && cacheStore != null
-                    && resolved.url != null && !resolved.url.isEmpty()) {
-                try {
-                    if (autoCacheEnabled) {
-                        MusicCacheStore.CachedItem item = cacheStore.downloadToCache(
-                                target.id, resolved.url, resolved.headers, resolved.ext, playingTrackId
-                        );
-                        localFilePath = item.path;
-                    } else {
-                        File rolled = cacheStore.downloadToRollingPrefetch(
-                                target.id, resolved.url, resolved.headers, resolved.ext, playingTrackId
-                        );
-                        localFilePath = rolled.getAbsolutePath();
+                final boolean hasLocalAlready = resolved.localPath != null && !resolved.localPath.isEmpty();
+                // 阶段 1：立刻挂载（本地文件或新鲜直链），绝不再因 STATE_BUFFERING 短暂抖动而静默丢弃
+                handler.post(() -> {
+                    if (gen != nativePlaybackGen || pGen != prefetchGen || exoPlayer == null) return;
+                    if (!MusicPlayerLogic.shouldKeepPrefetchForPlayback(desiredPlaying, exoPlayer.getPlaybackState())) return;
+                    if (exoPlayer.getCurrentMediaItemIndex() != 0) return;
+                    if (queuedNextTrack == null || !target.id.equals(queuedNextTrack.id) || !queuedNextFromLocal) {
+                        appendNextMediaSourceToExo(target, resolved, gen, pGen);
+                        lastBackgroundDiagnostic = hasLocalAlready
+                                ? ("prefetch:local_hit:" + target.id)
+                                : ("prefetch:url_queued:" + target.id);
                     }
-                } catch (Exception ignored) {
-                    // 预下载失败时退化为挂载新鲜 HTTPS 流
+                });
+
+                // 阶段 2：在独立预下载线程池把下一首完整落盘到本地，完成后原地无感升级 ExoPlayer 队列第 2 项
+                if (!hasLocalAlready && cacheStore != null && resolved.url != null && !resolved.url.isEmpty()) {
+                    prefetchDownloadPool.execute(() -> {
+                        try {
+                            if (gen != nativePlaybackGen || pGen != prefetchGen || !desiredPlaying) return;
+                            acquirePrefetchWakeLock();
+                            String localFilePath;
+                            if (autoCacheEnabled) {
+                                MusicCacheStore.CachedItem item = cacheStore.downloadToCache(
+                                        target.id, resolved.url, resolved.headers, resolved.ext, playingTrackId
+                                );
+                                localFilePath = item.path;
+                            } else {
+                                File rolled = cacheStore.downloadToRollingPrefetch(
+                                        target.id, resolved.url, resolved.headers, resolved.ext, playingTrackId
+                                );
+                                localFilePath = rolled.getAbsolutePath();
+                            }
+                            if (localFilePath == null || localFilePath.isEmpty()) return;
+                            final ResolvedNativeSource localSrc = new ResolvedNativeSource(
+                                    localFilePath,
+                                    resolved.url,
+                                    resolved.headers,
+                                    resolved.ext
+                            );
+                            handler.post(() -> {
+                                if (gen != nativePlaybackGen || pGen != prefetchGen || exoPlayer == null) return;
+                                if (!MusicPlayerLogic.shouldKeepPrefetchForPlayback(desiredPlaying, exoPlayer.getPlaybackState())) return;
+                                if (exoPlayer.getCurrentMediaItemIndex() != 0) return;
+                                appendNextMediaSourceToExo(target, localSrc, gen, pGen);
+                                lastBackgroundDiagnostic = "prefetch:local_ready:" + target.id;
+                            });
+                        } catch (Exception dlErr) {
+                            lastBackgroundDiagnostic = "prefetch:dl_err:" + dlErr.getClass().getSimpleName();
+                        } finally {
+                            handler.post(() -> {
+                                if (target.id.equals(inflightPrefetchTrackId)
+                                        && inflightPrefetchForGen == gen
+                                        && inflightPrefetchForPGen == pGen) {
+                                    inflightPrefetchTrackId = "";
+                                }
+                            });
+                            releasePrefetchWakeLock();
+                        }
+                    });
+                    handedToDownloader = true;
+                }
+            } finally {
+                if (!handedToDownloader) {
+                    handler.post(() -> {
+                        if (target.id.equals(inflightPrefetchTrackId)
+                                && inflightPrefetchForGen == gen
+                                && inflightPrefetchForPGen == pGen) {
+                            inflightPrefetchTrackId = "";
+                        }
+                    });
+                    releasePrefetchWakeLock();
                 }
             }
-
-            final ResolvedNativeSource finalSrc = new ResolvedNativeSource(
-                    localFilePath,
-                    resolved.url,
-                    resolved.headers,
-                    resolved.ext
-            );
-
-            handler.post(() -> {
-                if (gen != nativePlaybackGen || pGen != prefetchGen || !desiredPlaying || exoPlayer == null) return;
-                if (exoPlayer.getPlaybackState() == Player.STATE_ENDED || !"playing".equals(status)) return;
-                appendNextMediaSourceToExo(target, finalSrc, gen);
-            });
         });
     }
 
-    private void appendNextMediaSourceToExo(QueueTrackItem target, ResolvedNativeSource src, long forGen) {
+    private void appendNextMediaSourceToExo(QueueTrackItem target, ResolvedNativeSource src, long forGen, long forPGen) {
         if (exoPlayer == null) return;
         try {
-            clearQueuedNextItems();
+            clearQueuedNextItems(false);
             MediaSource nextSource = buildMediaSource(target, src.localPath, src.url, src.headers, src.ext);
             exoPlayer.addMediaSource(nextSource);
             queuedNextTrack = target;
+            queuedNextFromLocal = src.localPath != null && !src.localPath.isEmpty();
             queuedNextForGen = forGen;
-            queuedNextForPrefetchGen = prefetchGen;
+            queuedNextForPrefetchGen = forPGen;
         } catch (Exception ignored) {
-            clearQueuedNextItems();
+            clearQueuedNextItems(false);
         }
     }
 
@@ -2174,52 +2542,114 @@ public final class MusicPlaybackService extends Service {
                 return new ResolvedNativeSource(null, pre.url, pre.headers, pre.ext);
             }
         }
-        // 3. 进程内 QuickJS 沙箱直接执行洛雪脚本（先试原平台，失败自动跨平台静默换源 kw/wy/kg）
-        refreshPersistedContextIfEmpty();
+        // 3. 进程内 QuickJS 沙箱直接执行洛雪脚本（先试原平台，失败自动跨平台静默换源 kw/wy/tx/kg）
+        refreshPersistedContextIfStale();
         String code = lxScriptCode;
-        if (nativeLxEngine != null && code != null && !code.isEmpty()) {
-            String primaryPlat = track.platform != null ? track.platform.trim().toLowerCase(Locale.ROOT) : "";
-            if (isLxPlatform(primaryPlat)) {
-                try {
-                    JSONObject musicInfo = buildMusicInfoJson(track);
-                    NativeLxEngine.ResolvedStream res = nativeLxEngine.resolveMusicUrl(
-                            code, primaryPlat, preferredQuality, musicInfo, 9000
-                    );
-                    if (res != null && res.url != null) {
-                        return new ResolvedNativeSource(null, res.url, res.headers, res.ext);
-                    }
-                } catch (Exception ignored) {
-                    /* 进入跨平台静默换源 */
-                }
-            }
+        if (nativeLxEngine == null || code == null || code.isEmpty()) {
+            lastBackgroundDiagnostic = "resolve:no_script:" + track.platform;
+            return null;
+        }
 
-            // 原平台无权限或灰歌（常见于 QQ 音乐导入歌单）：直接原生跨平台搜索同歌名+歌手换源
-            List<String> declared = nativeLxEngine.getDeclaredPlatforms();
-            int tried = 0;
-            for (String fbPlat : CROSS_PLATFORM_PRIORITY) {
-                if (tried >= 2) break;
-                if (fbPlat.equals(primaryPlat)) continue;
-                if (!declared.isEmpty() && !declared.contains(fbPlat)) continue;
-                tried++;
-                NativeCrossPlatformSearch.MatchedCandidate matched =
-                        NativeCrossPlatformSearch.findBestMatch(track.title, track.artist, fbPlat);
-                if (matched == null) continue;
+        String primaryPlat = track.platform != null ? track.platform.trim().toLowerCase(Locale.ROOT) : "";
+        if (isLxPlatform(primaryPlat)) {
+            try {
+                JSONObject musicInfo = buildMusicInfoJson(track);
                 NativeLxEngine.ResolvedStream res = nativeLxEngine.resolveMusicUrl(
-                        code, fbPlat, preferredQuality, matched.musicInfo, 9000
+                        code, primaryPlat, preferredQuality, musicInfo, 7000
                 );
                 if (res != null && res.url != null) {
                     return new ResolvedNativeSource(null, res.url, res.headers, res.ext);
                 }
+            } catch (Exception ignored) {
+                /* 进入跨平台静默换源 */
+            }
+        }
+
+        // 原平台无权限或灰歌（常见于 QQ / 网易云导入歌单）：直接原生跨平台搜索同歌名+歌手换源
+        List<String> declared = nativeLxEngine.getDeclaredPlatforms();
+        int tried = 0;
+        for (String fbPlat : CROSS_PLATFORM_PRIORITY) {
+            if (tried >= 3) break;
+            if (fbPlat.equals(primaryPlat)) continue;
+            if (!declared.isEmpty() && !declared.contains(fbPlat)) continue;
+            tried++;
+            // 跨平台换源期间续租唤醒锁，防止慢网络中途 CPU 休眠
+            if (transitionWakeLock != null && transitionWakeLock.isHeld()) {
+                acquireTransitionWakeLock();
+            }
+            NativeCrossPlatformSearch.MatchedCandidate matched =
+                    NativeCrossPlatformSearch.findBestMatch(track.title, track.artist, fbPlat);
+            if (matched == null) continue;
+            NativeLxEngine.ResolvedStream res = nativeLxEngine.resolveMusicUrl(
+                    code, fbPlat, preferredQuality, matched.musicInfo, 7000
+            );
+            if (res != null && res.url != null) {
+                return new ResolvedNativeSource(null, res.url, res.headers, res.ext);
             }
         }
         return null;
     }
 
+    /** 后台彻底断网或在线连续失败兜底：扫描队列中已离线缓存的未播曲目，保证熄屏持续发声而不静音卡死 */
+    private boolean tryFallbackOfflineCachedTrack(String afterTrackId) {
+        if (stopIfSleepTimerExpired(false)) return false;
+        if (cacheStore == null) return false;
+        List<QueueTrackItem> snapshot;
+        synchronized (nativeQueue) {
+            if (nativeQueue.size() <= 1) return false;
+            snapshot = new ArrayList<>(nativeQueue);
+        }
+        int n = snapshot.size();
+        int startIdx = 0;
+        if (afterTrackId != null && !afterTrackId.isEmpty()) {
+            for (int i = 0; i < n; i++) {
+                if (afterTrackId.equals(snapshot.get(i).id)) {
+                    startIdx = (i + 1) % n;
+                    break;
+                }
+            }
+        }
+        for (int step = 0; step < n; step++) {
+            QueueTrackItem cand = snapshot.get((startIdx + step) % n);
+            if (cand == null || cand.id.isEmpty() || cand.id.equals(currentTrackId)) continue;
+            File cached = cacheStore.findCachedFile(cand.id);
+            if (cached != null && cached.isFile() && cached.length() >= 4096) {
+                consecutiveAutoErrors = 0;
+                lastBackgroundDiagnostic = "fallback:offline_cached:" + cand.id;
+                if (!appVisible) pendingTrackSyncOnResume = true;
+                startPlayback(
+                        cand.id,
+                        cand.title,
+                        cand.artist,
+                        "",
+                        cand.coverUrl,
+                        cached.getAbsolutePath(),
+                        null,
+                        true
+                );
+                emitTrackChanged(cand.id);
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void advanceQueueNatively(boolean autoAdvance, boolean forward) {
-        refreshPersistedContextIfEmpty();
+        if (stopIfSleepTimerExpired(!autoAdvance)) {
+            releaseTransitionWakeLock();
+            return;
+        }
+        refreshPersistedContextIfStale();
         QueueTrackItem target = pickQueueTarget(autoAdvance, forward, true);
         if (target == null) {
             releaseTransitionWakeLock();
+            lastBackgroundDiagnostic = "advance:empty_queue";
+            if (!appVisible && autoAdvance) {
+                status = "paused";
+                updateMediaSessionState();
+                promoteForeground();
+                syncPetSharedState("paused");
+            }
             emitAction(autoAdvance ? "ended" : (forward ? "next" : "prev"));
             return;
         }
@@ -2230,9 +2660,6 @@ public final class MusicPlaybackService extends Service {
             handler.removeCallbacks(prefetchNextRunnable);
             handler.removeCallbacks(autoCacheCurrentRunnable);
             clearQueuedNextItems();
-            if (sleepTimerEndAt > 0L && System.currentTimeMillis() >= sleepTimerEndAt) {
-                sleepTimerEndAt = 0L;
-            }
             if (exoPlayer != null) {
                 try {
                     exoPlayer.pause();
@@ -2257,8 +2684,14 @@ public final class MusicPlaybackService extends Service {
                     releaseTransitionWakeLock();
                     return;
                 }
+                if (stopIfSleepTimerExpired(!autoAdvance)) {
+                    return;
+                }
                 if (src != null) {
                     if (!appVisible) pendingTrackSyncOnResume = true;
+                    lastBackgroundDiagnostic = (src.localPath != null && !src.localPath.isEmpty())
+                            ? ("advance:local:" + resolvedTarget.id)
+                            : ("advance:url:" + resolvedTarget.id);
                     startPlayback(
                             resolvedTarget.id,
                             resolvedTarget.title,
@@ -2266,11 +2699,12 @@ public final class MusicPlaybackService extends Service {
                             src.url,
                             resolvedTarget.coverUrl,
                             src.localPath,
-                            src.headers
+                            src.headers,
+                            autoAdvance
                     );
                     emitTrackChanged(resolvedTarget.id);
                 } else {
-                    // 单曲原生解析失败时尝试跳过最多 2 首，避免一首失效曲目卡死整晚助眠队列
+                    // 单曲原生解析失败时自动跳过最多 5 首（共 6 次尝试），防止灰歌/限流卡死整晚助眠队列
                     consecutiveAutoErrors++;
                     int qSize;
                     synchronized (nativeQueue) {
@@ -2281,8 +2715,27 @@ public final class MusicPlaybackService extends Service {
                         advanceQueueNatively(true, true);
                         return;
                     }
+                    // 在线全部失败（常见于国产 ROM 熄屏断网）时自动切换至队列中已离线缓存的曲目兜底续播
+                    if (autoAdvance && qSize > 1 && tryFallbackOfflineCachedTrack(resolvedTarget.id)) {
+                        return;
+                    }
                     releaseTransitionWakeLock();
-                    emitAction(autoAdvance ? "ended" : (forward ? "next" : "prev"));
+                    releasePrefetchWakeLock();
+                    String diag = getEngineDiagnostic();
+                    lastBackgroundDiagnostic = "advance_failed:" + resolvedTarget.platform;
+                    if (!appVisible && autoAdvance) {
+                        // 熄屏/后台不可把 status 永久卡在 loading 等冻结 WebView：直接落错误态并记录可读诊断
+                        desiredPlaying = false;
+                        status = "error";
+                        lastErrorMessage = "后台切歌失败：" + MusicPlayerLogic.summarizeBackgroundDiagnostic(diag);
+                        if (desktopLyric != null) desktopLyric.setPlayingState(false, currentTitle, currentArtist);
+                        updateMediaSessionState();
+                        promoteForeground();
+                        emitState(lastErrorMessage);
+                        syncPetSharedState(null);
+                    } else {
+                        emitAction(autoAdvance ? "ended" : (forward ? "next" : "prev"));
+                    }
                 }
             });
         });
@@ -2331,9 +2784,10 @@ public final class MusicPlaybackService extends Service {
                     info.put(k, track.extra.opt(k));
                 }
             }
-            info.put("id", track.rawId);
-            if (!info.has("songmid")) info.put("songmid", track.rawId);
-            if (!info.has("hash")) info.put("hash", track.rawId);
+            // M12：保留 QQ 数字 songid（extra.id），仅在缺失或空串时回落 rawId
+            if (info.optString("id", "").isEmpty()) info.put("id", track.rawId);
+            if (info.optString("songmid", "").isEmpty()) info.put("songmid", track.rawId);
+            if (info.optString("hash", "").isEmpty()) info.put("hash", track.rawId);
             info.put("name", track.title);
             info.put("singer", track.artist);
             info.put("albumName", track.album);

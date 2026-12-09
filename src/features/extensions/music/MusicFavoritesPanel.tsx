@@ -25,7 +25,7 @@ import {
   toggleAutoCacheEnabled,
 } from './musicController';
 import { formatBytes, formatDuration, getCachedTrackBytes } from './musicFormatters';
-import { clearRecentTracks, removeFavoriteTracks, useMusicStore } from './musicStore';
+import { clearRecentTracks, removeFavoriteTracksSafe, useMusicStore } from './musicStore';
 import { MusicTrackRow } from './MusicTrackRow';
 import type { MusicTrack, PlaybackStatus } from './types';
 
@@ -82,9 +82,9 @@ export const MusicFavoritesPanel: React.FC<MusicFavoritesPanelProps> = ({
     if (!q) return favorites;
     return favorites.filter(
       (t) =>
-        t.title.toLowerCase().includes(q) ||
-        t.artist.toLowerCase().includes(q) ||
-        (t.album && t.album.toLowerCase().includes(q)),
+        (typeof t.title === 'string' && t.title.toLowerCase().includes(q)) ||
+        (typeof t.artist === 'string' && t.artist.toLowerCase().includes(q)) ||
+        (typeof t.album === 'string' && t.album.toLowerCase().includes(q)),
     );
   }, [favorites, filterText]);
 
@@ -132,17 +132,23 @@ export const MusicFavoritesPanel: React.FC<MusicFavoritesPanelProps> = ({
       danger: true,
     });
     if (!ok) return;
-    const removed = removeFavoriteTracks(chosenIds);
+    const res = removeFavoriteTracksSafe(chosenIds);
+    if (!res.ok) {
+      showToast('本地存储写入失败，未能移出所选收藏');
+      return;
+    }
     exitManageMode();
-    if (removed > 0) {
-      showToast(`已从收藏移出 ${removed} 首歌曲`);
+    if (res.removed > 0) {
+      showToast(`已从收藏移出 ${res.removed} 首歌曲`);
     }
   };
 
   const handleClearCache = async () => {
     const ok = await confirmDialog({
       title: '清空离线音乐缓存',
-      message: `将移除全部 ${totalCacheInfo.count} 首本地缓存音频（约 ${formatBytes(totalCacheInfo.bytes)}），不会删除收藏列表。`,
+      message: batchProgress
+        ? `将同时取消进行中的批量下载，并移除全部 ${totalCacheInfo.count} 首本地缓存音频（约 ${formatBytes(totalCacheInfo.bytes)}），不会删除收藏列表。`
+        : `将移除全部 ${totalCacheInfo.count} 首本地缓存音频（约 ${formatBytes(totalCacheInfo.bytes)}），不会删除收藏列表。`,
       confirmText: '清空缓存',
       danger: true,
     });
@@ -159,7 +165,10 @@ export const MusicFavoritesPanel: React.FC<MusicFavoritesPanelProps> = ({
       danger: true,
     });
     if (ok) {
-      clearRecentTracks();
+      if (!clearRecentTracks()) {
+        showToast('本地存储写入失败，未能清空最近播放记录');
+        return;
+      }
       showToast('已清空最近播放记录');
     }
   };

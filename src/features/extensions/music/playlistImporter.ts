@@ -286,10 +286,18 @@ async function fetchQqDissPageViaMusicu(
     body: bodyStr,
     timeoutMs: 12000,
   });
-  if (res.statusCode < 200 || res.statusCode >= 300) return null;
+  if (res.statusCode < 200 || res.statusCode >= 300) {
+    throw new Error(`QQ 音乐歌单接口异常（HTTP ${res.statusCode}）`);
+  }
   const json = parseJsonOrJsonp(res.body);
+  const reqCode = typeof json?.req_0?.code === 'number' ? json.req_0.code : 0;
   const data = json?.req_0?.data;
-  if (!data || typeof data !== 'object') return null;
+  if (!data || typeof data !== 'object') {
+    if (reqCode !== 0) {
+      throw new Error(`QQ 音乐歌单接口返回异常（code ${reqCode}）`);
+    }
+    return null;
+  }
   const dir = data.dirinfo || {};
   const songs: any[] = Array.isArray(data.songlist) ? data.songlist : [];
   const total = Number(data.total_song_num ?? dir.songnum ?? songs.length) || songs.length;
@@ -324,6 +332,10 @@ async function fetchQqPlaylist(playlistId: string, sourceId: string): Promise<Im
     }
   };
 
+  let lastHttpStatus: number | null = null;
+  let lastErrorMsg: string | null = null;
+  let gotValidChannelResponse = false;
+
   // 通道 1：经典 fcg_ucc_getcdinfo_byids_cp 接口（单次返回快、稳定）
   try {
     const url =
@@ -342,6 +354,7 @@ async function fetchQqPlaylist(playlistId: string, sourceId: string): Promise<Im
       const json = parseJsonOrJsonp(res.body);
       const cd = Array.isArray(json?.cdlist) ? json.cdlist[0] : null;
       if (cd && typeof cd === 'object') {
+        gotValidChannelResponse = true;
         if (cd.dissname) name = decodeHtmlEntities(String(cd.dissname)).trim();
         if (cd.nickname) creator = decodeHtmlEntities(String(cd.nickname)).trim();
         if (typeof cd.logo === 'string' && cd.logo) {
@@ -350,10 +363,17 @@ async function fetchQqPlaylist(playlistId: string, sourceId: string): Promise<Im
         const songlist: any[] = Array.isArray(cd.songlist) ? cd.songlist : [];
         totalDeclared = Number(cd.total_song_num ?? cd.songnum ?? songlist.length) || songlist.length;
         appendSongs(songlist);
+      } else if (typeof json?.code === 'number' && json.code !== 0) {
+        lastErrorMsg = `QQ 音乐歌单接口返回异常（code ${json.code}）`;
+      } else {
+        gotValidChannelResponse = true;
       }
+    } else {
+      lastHttpStatus = res.statusCode;
+      lastErrorMsg = `QQ 音乐歌单服务异常（HTTP ${res.statusCode}）`;
     }
-  } catch {
-    // 通道 1 异常时自动回落通道 2
+  } catch (err) {
+    lastErrorMsg = err instanceof Error ? err.message : '网络请求失败';
   }
 
   // 通道 2：u.y.qq.com 聚合网关分页兜底 / 大歌单补全
@@ -364,6 +384,7 @@ async function fetchQqPlaylist(playlistId: string, sourceId: string): Promise<Im
       try {
         const res = await fetchQqDissPageViaMusicu(playlistId, begin, 100);
         if (!res) break;
+        gotValidChannelResponse = true;
         if (res.name && name.startsWith('QQ 音乐歌单 #')) name = res.name;
         if (!creator && res.creator) creator = res.creator;
         if (!coverUrl && res.coverUrl) coverUrl = res.coverUrl;
@@ -375,15 +396,34 @@ async function fetchQqPlaylist(playlistId: string, sourceId: string): Promise<Im
         if (tracks.length === before || begin >= Math.min(totalDeclared || MAX_IMPORT_TRACKS, MAX_IMPORT_TRACKS)) {
           break;
         }
-      } catch {
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        const httpMatch = msg.match(/HTTP\s+(\d{3})/);
+        if (httpMatch) lastHttpStatus = Number(httpMatch[1]);
+        if (msg) lastErrorMsg = msg;
         break;
       }
     }
   }
 
   if (tracks.length === 0) {
+    // M18：服务端故障（5xx/429/网络异常）与私密/空歌单明确分开；仅存在有效 2xx 空结果时才提示私密，且仅建议建独立公开歌单
+    if (!gotValidChannelResponse) {
+      if (lastHttpStatus === 429) {
+        throw new Error('获取 QQ 音乐歌单请求过于频繁（HTTP 429），请稍后再试');
+      }
+      if (lastHttpStatus && lastHttpStatus >= 500) {
+        throw new Error(`QQ 音乐歌单服务暂时不可用（HTTP ${lastHttpStatus}），请稍后重试`);
+      }
+      if (lastHttpStatus === 401 || lastHttpStatus === 403) {
+        throw new Error(`QQ 音乐歌单访问被拒绝（HTTP ${lastHttpStatus}），请确认歌单已设为公开或稍后重试`);
+      }
+      if (lastErrorMsg) {
+        throw new Error(`获取 QQ 音乐歌单失败：${lastErrorMsg}`);
+      }
+    }
     throw new Error(
-      '未读取到歌单歌曲：QQ 音乐默认将「我喜欢」或个人主页设为私密。请在 QQ 音乐 App 中将主页访问设为公开，或将喜欢的歌曲转存为公开歌单后复制链接再试。',
+      '未读取到歌单歌曲：该歌单为空或已被设为私密。建议在 QQ 音乐中将喜欢的歌曲复制到新建的公开歌单，再复制该公开歌单链接导入。',
     );
   }
 
@@ -427,25 +467,32 @@ async function fetchNeteasePlaylist(playlistId: string, sourceId: string): Promi
       ? (normalizeMusicHttpsUrl(pl.coverImgUrl) ?? undefined)
       : undefined;
 
-  const seen = new Set<string>();
-  const tracks: MusicTrack[] = [];
+  const byId = new Map<string, MusicTrack>();
+  const initialOrder: string[] = [];
   const rawTracks: any[] = Array.isArray(pl.tracks) ? pl.tracks : [];
   for (const s of rawTracks) {
-    if (tracks.length >= MAX_IMPORT_TRACKS) break;
+    if (byId.size >= MAX_IMPORT_TRACKS) break;
     const t = mapWySongToTrack(s, sourceId);
-    if (!t || seen.has(t.rawId)) continue;
-    seen.add(t.rawId);
-    tracks.push(t);
+    if (!t || byId.has(t.rawId)) continue;
+    byId.set(t.rawId, t);
+    initialOrder.push(t.rawId);
   }
 
   // 若 trackIds 比 tracks 多，分批拉取剩余歌曲详情（解决 v6 接口默认仅返前 10 首问题）
-  const trackIds: string[] = Array.isArray(pl.trackIds)
-    ? pl.trackIds.map((it: any) => String(it?.id || '')).filter(Boolean)
-    : [];
-  const totalDeclared = Math.max(Number(pl.trackCount) || 0, trackIds.length, tracks.length);
-  const missingIds = trackIds
-    .filter((id) => !seen.has(id))
-    .slice(0, Math.max(0, MAX_IMPORT_TRACKS - tracks.length));
+  const trackIds: string[] = [];
+  const seenDeclaredIds = new Set<string>();
+  if (Array.isArray(pl.trackIds)) {
+    for (const it of pl.trackIds) {
+      const id = String(it?.id || '').trim();
+      if (id && !seenDeclaredIds.has(id)) {
+        seenDeclaredIds.add(id);
+        trackIds.push(id);
+      }
+    }
+  }
+  const totalDeclared = Math.max(Number(pl.trackCount) || 0, trackIds.length, byId.size);
+  const targetTrackIds = trackIds.slice(0, MAX_IMPORT_TRACKS);
+  const missingIds = targetTrackIds.filter((id) => !byId.has(id));
 
   for (let i = 0; i < missingIds.length; i += 200) {
     const batch = missingIds.slice(i, i + 200);
@@ -465,15 +512,33 @@ async function fetchNeteasePlaylist(playlistId: string, sourceId: string): Promi
         const detailJson = parseJsonOrJsonp(detailRes.body);
         const songs: any[] = Array.isArray(detailJson?.songs) ? detailJson.songs : [];
         for (const s of songs) {
-          if (tracks.length >= MAX_IMPORT_TRACKS) break;
           const t = mapWySongToTrack(s, sourceId);
-          if (!t || seen.has(t.rawId)) continue;
-          seen.add(t.rawId);
-          tracks.push(t);
+          if (!t || byId.has(t.rawId)) continue;
+          byId.set(t.rawId, t);
         }
       }
     } catch {
       break;
+    }
+  }
+
+  // M21：详情补全后按原歌单 trackIds 顺序重建曲序，避免首/中间缺项被错误追加至末尾
+  const tracks: MusicTrack[] = [];
+  const emitted = new Set<string>();
+  for (const id of targetTrackIds) {
+    if (tracks.length >= MAX_IMPORT_TRACKS) break;
+    const t = byId.get(id);
+    if (t && !emitted.has(id)) {
+      emitted.add(id);
+      tracks.push(t);
+    }
+  }
+  for (const id of initialOrder) {
+    if (tracks.length >= MAX_IMPORT_TRACKS) break;
+    const t = byId.get(id);
+    if (t && !emitted.has(id)) {
+      emitted.add(id);
+      tracks.push(t);
     }
   }
 

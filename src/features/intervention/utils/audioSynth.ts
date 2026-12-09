@@ -461,6 +461,8 @@ class SleepAudioSynthesizer {
 
   // Ringing alarm tone for custom wakeup alarms
   public playAlarm(tone: 'gentle_chime' | 'aurora_melody' | 'radar_beep' = 'gentle_chime') {
+    // R11：Web 闹钟起响时主动抢占音频焦点暂停自由音乐，避免闹钟与音乐重叠混播
+    claimAudioFocus('soundscape');
     this.initContext();
     if (!this.ctx) return;
     this.stop();
@@ -787,9 +789,12 @@ class SleepAudioSynthesizer {
 
 export const sleepAudio = new SleepAudioSynthesizer();
 
-// 自定义音乐起播时自动停止全部白噪音层，避免双声源重叠
+// 自定义音乐起播时自动停止白噪音层（不静音正在响铃的闹钟），避免双声源重叠
 onAudioFocusClaimed((channel) => {
   if (channel === 'music') {
     sleepAudio.stopAllLayers(true);
+    if (sleepAudio.getIsPlaying() && sleepAudio.getCurrentType() !== 'alarm') {
+      sleepAudio.stop();
+    }
   }
 });

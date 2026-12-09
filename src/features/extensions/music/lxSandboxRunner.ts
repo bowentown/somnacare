@@ -351,9 +351,24 @@ function hashCode(str: string): string {
   return `${str.length}:${h >>> 0}`;
 }
 
+function isUnitTestRuntime(): boolean {
+  try {
+    const proc = (globalThis as Record<string, unknown>).process as { env?: Record<string, string | undefined> } | undefined;
+    if (proc?.env?.VITEST) return true;
+  } catch {
+    /* ignore */
+  }
+  try {
+    if ((import.meta as unknown as { env?: { MODE?: string } })?.env?.MODE === 'test') return true;
+  } catch {
+    /* ignore */
+  }
+  return false;
+}
+
 /**
  * 在隔离 Web Worker 中加载并握手一个洛雪自定义源 `.js` 脚本。
- * 若运行环境无 Worker（如纯 Node 单测），自动走受限沙箱降级验证（同样阻断 DOM 访问）。
+ * R01 安全红线：非测试环境下若运行宿主不支持独立 Web Worker，直接拒绝执行用户脚本，绝不静默降级至主线程 new Function。
  */
 export async function bootLxSandbox(
   code: string,
@@ -362,7 +377,10 @@ export async function bootLxSandbox(
   const meta = parseLxScriptMeta(code);
 
   if (typeof Worker === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
-    return bootFallbackSandbox(code, meta);
+    if (isUnitTestRuntime()) {
+      return bootFallbackSandbox(code, meta);
+    }
+    throw new Error('当前运行环境不支持隔离 Web Worker，已拒绝执行自定义音源脚本');
   }
 
   const blob = new Blob([WORKER_BOOTSTRAP], { type: 'application/javascript' });

@@ -1556,4 +1556,157 @@ describe('music extension core', () => {
       fetchSpy.mockRestore();
     }
   });
+
+  it('NativeLxEngine QuickJS 引导层补齐 Web Worker 常用 API、支持顶层 return 且吸收孤儿 Promise 拒绝', async () => {
+    const { readFileSync } = await import('node:fs');
+    const vm = await import('node:vm');
+    const javaSrc = readFileSync(
+      'plugins/cap-music-player/android/src/main/java/com/somnacare/musicplayer/NativeLxEngine.java',
+      'utf8',
+    );
+    const match = javaSrc.match(/private static final String BOOTSTRAP_JS =([\s\S]*?)\)\(\);";/);
+    expect(match).not.toBeNull();
+    const parts = [...`${match![1]})();"`.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) =>
+      JSON.parse(`"${m[1]}"`),
+    );
+    const bootstrapJs = parts.join('');
+
+    const emitted: Array<Record<string, any>> = [];
+    const sandbox: Record<string, any> = {
+      __somnaEmit: (raw: string) => {
+        emitted.push(JSON.parse(raw));
+      },
+      __somnaMd5: (s: string) => `md5_${s.length}`,
+      URL: undefined,
+      URLSearchParams: undefined,
+      crypto: undefined,
+      performance: undefined,
+      queueMicrotask: undefined,
+      setTimeout: undefined,
+      clearTimeout: undefined,
+      setInterval: undefined,
+      clearInterval: undefined,
+      fetch: undefined,
+    };
+    const ctx = vm.createContext(sandbox);
+    vm.runInContext(bootstrapJs, ctx);
+
+    // 验证 URL / crypto / performance / fetch 全部就位
+    const parsedUrl = vm.runInContext(
+      `var u = new URL('/api/song?id=42&q=320k', 'https://music.example.com:8443/base/');
+       JSON.stringify({ origin: u.origin, pathname: u.pathname, id: u.searchParams.get('id'), uuidLen: crypto.randomUUID().length, perfType: typeof performance.now() });`,
+      ctx,
+    );
+    expect(JSON.parse(parsedUrl)).toEqual({
+      origin: 'https://music.example.com:8443',
+      pathname: '/api/song',
+      id: '42',
+      uuidLen: 36,
+      perfType: 'number',
+    });
+
+    // 验证用户脚本含顶层 return、let/const、fetch + lx.request 及返回 rejected Promise 均能正常初始化并解析直链
+    const userScript = `
+      const BASE = 'https://api.example.com';
+      if (lx.env !== 'mobile') return;
+      lx.on(lx.EVENT_NAMES.request, async ({ source, action, info }) => {
+        if (action !== 'musicUrl') return null;
+        const u = new URL('/play', BASE);
+        u.searchParams.set('id', info.musicInfo.id);
+        const resp = await fetch(u.toString());
+        const data = await resp.json();
+        return data.url;
+      });
+      lx.send(lx.EVENT_NAMES.inited, { sources: { kw: { name: 'KW', qualitys: ['128k', '320k'] } } });
+      return Promise.reject(new Error('detached update check failed'));
+    `;
+    vm.runInContext(`globalThis.__lxRunUserScript(${JSON.stringify(userScript)});`, ctx);
+    expect(emitted.some((e) => e.kind === 'lx_send' && e.eventName === 'inited')).toBe(true);
+
+    // 调用 __lxInvoke 并通过 __lxHttpRes 回注 HTTP 响应，确认拿到最终播放直链
+    vm.runInContext(
+      `globalThis.__lxInvoke(7, ${JSON.stringify(
+        JSON.stringify({ source: 'kw', action: 'musicUrl', info: { type: '320k', musicInfo: { id: '9981' } } }),
+      )});`,
+      ctx,
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    const httpReq = emitted.find((e) => e.kind === 'http_req');
+    expect(httpReq).toBeDefined();
+    expect(httpReq!.payload.url).toBe('https://api.example.com/play?id=9981');
+
+    vm.runInContext(
+      `globalThis.__lxHttpRes(${httpReq!.id}, 200, {"content-type":"application/json"}, ${JSON.stringify(
+        JSON.stringify({ url: 'https://cdn.example.com/9981.mp3' }),
+      )}, null);`,
+      ctx,
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    const callRes = emitted.find((e) => e.kind === 'call_res' && e.id === 7);
+    expect(callRes).toBeDefined();
+    expect(callRes!.result).toBe('https://cdn.example.com/9981.mp3');
+  });
+
+  it('熄屏后台切到第 2 首失败后回前台同步，完整保留原生错误文案与 engineDiagnostic 诊断', async () => {
+    const t1 = {
+      id: 'lx:kw:s1',
+      rawId: 's1',
+      sourceId: 'lx_1',
+      platform: 'kw' as const,
+      title: '第一首',
+      artist: '歌手甲',
+    };
+    const t2 = {
+      id: 'lx:kw:s2',
+      rawId: 's2',
+      sourceId: 'lx_1',
+      platform: 'kw' as const,
+      title: '第二首',
+      artist: '歌手乙',
+    };
+    musicStore.setState({
+      queue: [t1, t2],
+      favorites: [t1, t2],
+      currentTrack: t1,
+      status: 'playing',
+      errorMessage: null,
+      engineDiagnostic: null,
+    });
+
+    const prevWin = (globalThis as any).window;
+    (globalThis as any).window = {
+      ...(prevWin || {}),
+      Capacitor: {
+        isNativePlatform: () => true,
+        Plugins: {
+          MusicPlayer: {
+            getStatus: vi.fn(async () => ({
+              status: 'error',
+              trackId: t2.id,
+              positionMs: 0,
+              durationMs: 0,
+              sleepTimerEndAt: 0,
+              error: '后台切歌失败：音源暂未返回可用播放链接',
+              engineDiagnostic: 'advance_failed:kw | quickjs:call_err:kw:320k:403',
+            })),
+            listCachedTracks: vi.fn(async () => ({ items: [], totalBytes: 0 })),
+            syncPlaybackQueue: vi.fn(async () => ({ ok: true, count: 2 })),
+            syncLxScript: vi.fn(async () => ({ ok: true })),
+            addListener: vi.fn(async () => ({ remove: async () => {} })),
+          },
+        },
+      },
+    };
+
+    try {
+      await syncPlaybackStateFromNative();
+      const after = musicStore.getState();
+      expect(after.currentTrack?.id).toBe(t2.id);
+      expect(after.status).toBe('error');
+      expect(after.errorMessage).toBe('后台切歌失败：音源暂未返回可用播放链接');
+      expect(after.engineDiagnostic).toBe('advance_failed:kw | quickjs:call_err:kw:320k:403');
+    } finally {
+      (globalThis as any).window = prevWin;
+    }
+  });
 });

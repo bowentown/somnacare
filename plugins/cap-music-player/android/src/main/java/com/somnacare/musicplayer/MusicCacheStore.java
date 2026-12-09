@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 收藏音乐离线本地缓存存储（应用私有 files/music_cache 目录，音频与 LRC 歌词原子落盘）。
@@ -49,6 +50,8 @@ public final class MusicCacheStore {
     private static final Object LRU_LOCK = new Object();
     private static final Object PREFETCH_LOCK = new Object();
     private static final ConcurrentHashMap<String, Object> KEY_LOCKS = new ConcurrentHashMap<>();
+    /** R09：清空缓存代次，清空期间在途下载禁止回写覆盖空目录 */
+    private static final AtomicLong CLEAR_GEN = new AtomicLong(0L);
 
     /** POSIX 下优先直接原子替换，避免先删后改产生可见空窗；仅在首次重命名失败时降级删旧重试 */
     private static boolean atomicReplace(File part, File target) {
@@ -194,18 +197,40 @@ public final class MusicCacheStore {
         }
     }
 
-    public File findCachedFile(String trackId) {
-        String key = MusicPlayerLogic.sanitizeCacheKey(trackId);
-        File[] files = cacheDir.listFiles();
+    private boolean legacyKeyMatchesTrack(String legacyKey, String trackId) {
+        if (trackId == null || trackId.trim().isEmpty()) return false;
+        String cleanId = trackId.trim();
+        Map<String, String> idx = readIndexSnapshot();
+        String mapped = idx.get(legacyKey);
+        // 若旧键在索引中登记了另一个不同原始 ID，绝不串读/误删另一首歌
+        return mapped == null || mapped.isEmpty() || cleanId.equals(mapped);
+    }
+
+    private File findAudioByKey(File dir, String key, boolean touchMtime) {
+        File[] files = dir.listFiles();
         if (files == null) return null;
         String prefix = key + ".";
         for (File f : files) {
             if (f.isFile() && f.getName().startsWith(prefix) && !f.getName().endsWith(".part") && f.length() > 0) {
-                // 命中缓存时续期 mtime，确保常听收藏在 500MB LRU 淘汰中始终优先保留
-                //noinspection ResultOfMethodCallIgnored
-                f.setLastModified(System.currentTimeMillis());
+                if (touchMtime) {
+                    // 命中缓存时续期 mtime，确保常听收藏在 500MB LRU 淘汰中始终优先保留
+                    //noinspection ResultOfMethodCallIgnored
+                    f.setLastModified(System.currentTimeMillis());
+                }
                 return f;
             }
+        }
+        return null;
+    }
+
+    public File findCachedFile(String trackId) {
+        String key = MusicPlayerLogic.sanitizeCacheKey(trackId);
+        File hit = findAudioByKey(cacheDir, key, true);
+        if (hit != null) return hit;
+        // 兼容升级前旧缓存文件（仅在索引未指向其他原始 ID 时放行，彻底杜绝 M10 碰撞串歌）
+        String legacyKey = MusicPlayerLogic.legacySanitizeCacheKey(trackId);
+        if (!legacyKey.equals(key) && legacyKeyMatchesTrack(legacyKey, trackId)) {
+            return findAudioByKey(cacheDir, legacyKey, true);
         }
         return null;
     }
@@ -213,15 +238,7 @@ public final class MusicCacheStore {
     /** 查找临时滚动预下载槽中的下一首本地音频（不计入用户永久缓存列表） */
     public File findPrefetchedFile(String trackId) {
         String key = MusicPlayerLogic.sanitizeCacheKey(trackId);
-        File[] files = prefetchDir.listFiles();
-        if (files == null) return null;
-        String prefix = key + ".";
-        for (File f : files) {
-            if (f.isFile() && f.getName().startsWith(prefix) && !f.getName().endsWith(".part") && f.length() > 0) {
-                return f;
-            }
-        }
-        return null;
+        return findAudioByKey(prefetchDir, key, false);
     }
 
     /** 清理临时滚动预下载目录（支持保留正在播放或刚落盘的受保护曲目，防止误删当前播放源） */
@@ -297,14 +314,18 @@ public final class MusicCacheStore {
             String ext,
             String extraProtectedTrackId
     ) throws IOException {
+        final long clearGenAtStart = CLEAR_GEN.get();
         String key = MusicPlayerLogic.sanitizeCacheKey(trackId);
         String safeExt = MusicPlayerLogic.sanitizeExt(ext);
         File target = new File(cacheDir, key + "." + safeExt);
         File part = new File(cacheDir, key + "." + safeExt + "." + System.nanoTime() + ".part");
         long total;
         synchronized (lockForKey(key)) {
+            if (CLEAR_GEN.get() != clearGenAtStart) {
+                throw new IOException("离线缓存已清空，已取消本次写入");
+            }
             // 先原子下载并提交，成功后再清理同曲目的旧音频扩展名（绝不提前删除已有缓存与已缓存歌词）
-            total = downloadStreamAtomically(rawUrl, rawHeaders, target, part);
+            total = downloadStreamAtomically(rawUrl, rawHeaders, target, part, clearGenAtStart);
             File[] files = cacheDir.listFiles();
             String prefix = key + ".";
             if (files != null) {
@@ -325,6 +346,7 @@ public final class MusicCacheStore {
         protectedKeys.add(key);
         if (extraProtectedTrackId != null && !extraProtectedTrackId.trim().isEmpty()) {
             protectedKeys.add(MusicPlayerLogic.sanitizeCacheKey(extraProtectedTrackId));
+            protectedKeys.add(MusicPlayerLogic.legacySanitizeCacheKey(extraProtectedTrackId));
         }
         enforceLruLimit(DEFAULT_MAX_CACHE_BYTES, protectedKeys);
         String canonicalId = (trackId != null && !trackId.trim().isEmpty()) ? trackId.trim() : key;
@@ -336,6 +358,16 @@ public final class MusicCacheStore {
             Map<String, String> rawHeaders,
             File target,
             File part
+    ) throws IOException {
+        return downloadStreamAtomically(rawUrl, rawHeaders, target, part, -1L);
+    }
+
+    private long downloadStreamAtomically(
+            String rawUrl,
+            Map<String, String> rawHeaders,
+            File target,
+            File part,
+            long expectedClearGen
     ) throws IOException {
         String currentUrl = MusicPlayerLogic.normalizeHttpsUrl(rawUrl);
         if (currentUrl == null) {
@@ -401,6 +433,11 @@ public final class MusicCacheStore {
                     part.delete();
                     throw new IOException("下载的音频内容过小或无效");
                 }
+                if (expectedClearGen >= 0L && CLEAR_GEN.get() != expectedClearGen) {
+                    //noinspection ResultOfMethodCallIgnored
+                    part.delete();
+                    throw new IOException("离线缓存已清空，已取消本次写入");
+                }
                 if (!atomicReplace(part, target)) {
                     //noinspection ResultOfMethodCallIgnored
                     part.delete();
@@ -420,8 +457,7 @@ public final class MusicCacheStore {
         throw new IOException("重定向次数过多");
     }
 
-    public boolean remove(String trackId) {
-        String key = MusicPlayerLogic.sanitizeCacheKey(trackId);
+    private boolean removeByCacheKey(String key) {
         synchronized (lockForKey(key)) {
             File[] files = cacheDir.listFiles();
             boolean removed = false;
@@ -441,6 +477,16 @@ public final class MusicCacheStore {
             removeTrackIdMapping(key);
             return removed;
         }
+    }
+
+    public boolean remove(String trackId) {
+        String key = MusicPlayerLogic.sanitizeCacheKey(trackId);
+        boolean removed = removeByCacheKey(key);
+        String legacyKey = MusicPlayerLogic.legacySanitizeCacheKey(trackId);
+        if (!legacyKey.equals(key) && legacyKeyMatchesTrack(legacyKey, trackId)) {
+            if (removeByCacheKey(legacyKey)) removed = true;
+        }
+        return removed;
     }
 
     /** 原子落盘离线歌词包（JSON 格式存储主歌词与译文，真断网播缓存曲目 0ms 读回） */
@@ -477,7 +523,12 @@ public final class MusicCacheStore {
     public String readCachedLyric(String trackId) {
         String key = MusicPlayerLogic.sanitizeCacheKey(trackId);
         File target = new File(lyricsDir, key + ".lrc.json");
-        if (!target.isFile() || target.length() <= 0 || target.length() > MAX_LYRIC_BYTES) return null;
+        if (!target.isFile() || target.length() <= 0 || target.length() > MAX_LYRIC_BYTES) {
+            String legacyKey = MusicPlayerLogic.legacySanitizeCacheKey(trackId);
+            if (legacyKey.equals(key) || !legacyKeyMatchesTrack(legacyKey, trackId)) return null;
+            target = new File(lyricsDir, legacyKey + ".lrc.json");
+            if (!target.isFile() || target.length() <= 0 || target.length() > MAX_LYRIC_BYTES) return null;
+        }
         try (FileInputStream fis = new FileInputStream(target); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             byte[] buf = new byte[4096];
             int n;
@@ -531,13 +582,14 @@ public final class MusicCacheStore {
             List<String> toEvict = MusicPlayerLogic.selectLruEvictionKeys(metas, maxBytes, protectedTrackKeys);
             int evicted = 0;
             for (String key : toEvict) {
-                if (remove(key)) evicted++;
+                if (removeByCacheKey(key)) evicted++;
             }
             return evicted;
         }
     }
 
     public void clearAll() {
+        CLEAR_GEN.incrementAndGet();
         synchronized (LRU_LOCK) {
             File[] files = cacheDir.listFiles();
             if (files != null) {

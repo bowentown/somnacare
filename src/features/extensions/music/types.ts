@@ -117,6 +117,7 @@ export interface MusicStoreState {
   showTranslation: boolean;
   desktopLyric: DesktopLyricConfig;
   errorMessage: string | null;
+  engineDiagnostic: string | null;
   cachedMap: Record<string, number>;
   cachingIds: Record<string, boolean>;
   batchCacheProgress: BatchCacheProgress | null;

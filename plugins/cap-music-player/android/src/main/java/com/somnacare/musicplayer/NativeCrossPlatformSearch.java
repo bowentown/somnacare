@@ -45,6 +45,8 @@ final class NativeCrossPlatformSearch {
                 rawInfos = searchNetease(keyword);
             } else if ("kg".equals(plat)) {
                 rawInfos = searchKugou(keyword);
+            } else if ("tx".equals(plat)) {
+                rawInfos = searchQqMusic(keyword);
             } else {
                 return null;
             }
@@ -173,6 +175,91 @@ final class NativeCrossPlatformSearch {
             info.put("hash", hash);
             info.put("name", name);
             info.put("singer", singer);
+            info.put("albumName", album);
+            out.add(info);
+        }
+        return out;
+    }
+
+    private static List<JSONObject> searchQqMusic(String keyword) throws Exception {
+        JSONObject reqBody = new JSONObject();
+        JSONObject comm = new JSONObject();
+        comm.put("_channelid", "0");
+        comm.put("ct", "19");
+        comm.put("cv", "2151");
+        comm.put("guid", "1F70E520B2EAA7D25E11760783C53CA9");
+        comm.put("patch", "118");
+        comm.put("tmeAppID", "qqmusic");
+        comm.put("tmeLoginType", 0);
+        comm.put("uin", "0");
+        reqBody.put("comm", comm);
+
+        JSONObject searchSvc = new JSONObject();
+        searchSvc.put("module", "music.search.SearchCgiService");
+        searchSvc.put("method", "DoSearchForQQMusicDesktop");
+        JSONObject param = new JSONObject();
+        param.put("grp", 1);
+        param.put("num_per_page", 12);
+        param.put("page_num", 1);
+        param.put("query", keyword);
+        param.put("search_type", 0);
+        searchSvc.put("param", param);
+        reqBody.put("music.search.SearchCgiService", searchSvc);
+
+        java.util.HashMap<String, String> headers = new java.util.HashMap<>();
+        headers.put("Content-Type", "application/json; charset=UTF-8");
+        headers.put("Referer", "https://y.qq.com/");
+        headers.put("Origin", "https://y.qq.com");
+        MusicHttpClient.HttpResult res = MusicHttpClient.execute(
+                "https://u.y.qq.com/cgi-bin/musicu.fcg",
+                "POST",
+                headers,
+                reqBody.toString(),
+                8000
+        );
+        if (res.statusCode < 200 || res.statusCode >= 300 || res.body == null) return Collections.emptyList();
+        JSONObject json = new JSONObject(res.body);
+        JSONObject svc = json.optJSONObject("music.search.SearchCgiService");
+        JSONObject data = svc != null ? svc.optJSONObject("data") : null;
+        JSONObject body = data != null ? data.optJSONObject("body") : null;
+        JSONObject song = body != null ? body.optJSONObject("song") : null;
+        JSONArray list = song != null ? song.optJSONArray("list") : null;
+        if (list == null) return Collections.emptyList();
+        List<JSONObject> out = new ArrayList<>();
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject s = list.optJSONObject(i);
+            if (s == null) continue;
+            String mid = s.optString("mid", "").trim();
+            if (mid.isEmpty()) mid = s.optString("songmid", "").trim();
+            String name = s.optString("name", "").trim();
+            if (name.isEmpty()) name = s.optString("title", "").trim();
+            if (mid.isEmpty() || name.isEmpty()) continue;
+            StringBuilder singers = new StringBuilder();
+            JSONArray sr = s.optJSONArray("singer");
+            if (sr != null) {
+                for (int j = 0; j < sr.length(); j++) {
+                    JSONObject a = sr.optJSONObject(j);
+                    if (a == null) continue;
+                    String an = a.optString("name", "").trim();
+                    if (!an.isEmpty()) {
+                        if (singers.length() > 0) singers.append(" / ");
+                        singers.append(an);
+                    }
+                }
+            }
+            JSONObject al = s.optJSONObject("album");
+            String album = al != null ? al.optString("name", "").trim() : "";
+            JSONObject fileObj = s.optJSONObject("file");
+            String mediaMid = fileObj != null ? fileObj.optString("media_mid", mid).trim() : mid;
+            String numId = s.optString("id", "").trim();
+            if (numId.isEmpty() || "0".equals(numId)) numId = s.optString("songid", "").trim();
+            JSONObject info = new JSONObject();
+            info.put("id", (!numId.isEmpty() && !"0".equals(numId)) ? numId : mid);
+            info.put("songmid", mid);
+            info.put("strMediaMid", mediaMid.isEmpty() ? mid : mediaMid);
+            info.put("hash", mid);
+            info.put("name", name);
+            info.put("singer", singers.length() > 0 ? singers.toString() : "未知艺人");
             info.put("albumName", album);
             out.add(info);
         }

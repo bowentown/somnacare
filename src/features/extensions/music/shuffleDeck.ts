@@ -138,3 +138,37 @@ export function stepShufflePrev(
   if (curIdx > 0) return deck[curIdx - 1];
   return deck[deck.length - 1];
 }
+
+export interface ShufflePrevResult {
+  prevId: string;
+  remainingHistory: string[];
+  fromHistory: boolean;
+}
+
+/**
+ * 跨轮随机「上一首」（M19）：
+ * 优先逆序弹出仍在当前队列内且非当前曲的真实已听历史，确保跨轮重洗后「上一首」仍精确退回刚刚听完的那一首；
+ * 仅当真实历史栈为空时才退化为牌堆逆序。
+ */
+export function stepShufflePrevWithHistory(
+  historyStack: readonly string[],
+  deck: readonly string[],
+  validQueueIds: ReadonlySet<string> | null,
+  currentId: string | null | undefined,
+): ShufflePrevResult {
+  if (historyStack.length > 0) {
+    const copy = [...historyStack];
+    while (copy.length > 0) {
+      const cand = copy.pop() ?? '';
+      if (!cand) continue;
+      if (currentId && cand === currentId) continue;
+      if (validQueueIds && validQueueIds.size > 0 && !validQueueIds.has(cand)) continue;
+      return { prevId: cand, remainingHistory: copy, fromHistory: true };
+    }
+  }
+  return {
+    prevId: stepShufflePrev(deck, currentId),
+    remainingHistory: [],
+    fromHistory: false,
+  };
+}

@@ -13,7 +13,7 @@ import { showToast } from '../../../shared/store/uiStore';
 import { BottomSheet } from '../../../shared/ui';
 import { tapTick } from '../../../shared/utils/haptics';
 import { buildTrackDedupeKey, formatDuration } from './musicFormatters';
-import { importFavoriteTracks } from './musicStore';
+import { importFavoriteTracksSafe } from './musicStore';
 import {
   fetchExternalPlaylist,
   type ImportedPlaylistResult,
@@ -128,7 +128,11 @@ export const MusicPlaylistImportSheet: React.FC<MusicPlaylistImportSheetProps> =
       return;
     }
     tapTick();
-    const { added, skipped } = importFavoriteTracks(chosen);
+    const { added, skipped, ok } = importFavoriteTracksSafe(chosen);
+    if (!ok) {
+      showToast('本地存储空间不足，歌单导入保存失败');
+      return;
+    }
     if (added > 0) {
       showToast(
         skipped > 0

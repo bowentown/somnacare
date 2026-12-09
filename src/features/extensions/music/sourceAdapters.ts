@@ -82,24 +82,31 @@ export async function searchTracks(
     if (resp?.status === 'failed') {
       throw new Error(resp?.error?.message || 'Subsonic 鉴权或查询失败');
     }
-    const songs: any[] = resp?.searchResult3?.song || [];
-    return songs.map((s) => {
-      const rawId = String(s.id);
-      // 安全边界（R04）：绝不把含用户名/salt/md5(password+salt) 的签权 URL 写入 Track 对象，
-      // 防止收藏与 JSON 备份携带可重放凭据；播放时由 resolveTrackStream 实时签名。
-      return {
-        id: `${source.id}:custom:${rawId}`,
-        rawId,
-        sourceId: source.id,
-        sourceKind: 'subsonic',
-        platform: 'custom',
-        title: String(s.title || '未知曲目'),
-        artist: String(s.artist || '未知艺人'),
-        album: s.album ? String(s.album) : undefined,
-        durationSec: s.duration ? Number(s.duration) : undefined,
-        extra: s.coverArt ? { coverArt: String(s.coverArt) } : undefined,
-      };
-    });
+    const rawSongs = resp?.searchResult3?.song;
+    const songs: any[] = Array.isArray(rawSongs)
+      ? rawSongs
+      : rawSongs && typeof rawSongs === 'object'
+        ? [rawSongs]
+        : [];
+    return songs
+      .filter((s) => s && typeof s === 'object' && s.id !== undefined && s.id !== null)
+      .map((s) => {
+        const rawId = String(s.id);
+        // 安全边界（R04）：绝不把含用户名/salt/md5(password+salt) 的签权 URL 写入 Track 对象，
+        // 防止收藏与 JSON 备份携带可重放凭据；播放时由 resolveTrackStream 实时签名。
+        return {
+          id: `${source.id}:custom:${rawId}`,
+          rawId,
+          sourceId: source.id,
+          sourceKind: 'subsonic' as const,
+          platform: 'custom' as const,
+          title: String(s.title || '未知曲目'),
+          artist: String(s.artist || '未知艺人'),
+          album: typeof s.album === 'string' && s.album ? s.album : undefined,
+          durationSec: s.duration ? Number(s.duration) : undefined,
+          extra: s.coverArt ? { coverArt: String(s.coverArt) } : undefined,
+        };
+      });
   }
 
   if (source.kind === 'custom_http') {
@@ -197,7 +204,8 @@ export async function resolveTrackStream(
       if (safe) {
         const refTpl = source.playUrlTemplate || source.searchUrlTemplate;
         const refUrl = refTpl ? normalizeMusicHttpsUrl(refTpl.replace(/\{[^}]+\}/g, 'test')) : null;
-        const sameOrigin = !refUrl || isSameOriginUrl(safe, refUrl);
+        // R03 fail-closed：无法解析参考端点时绝不向第三方直链附带 Authorization
+        const sameOrigin = Boolean(refUrl) && isSameOriginUrl(safe, refUrl as string);
         return {
           url: safe,
           headers: source.authHeader && sameOrigin ? { Authorization: source.authHeader } : undefined,
@@ -252,6 +260,18 @@ export async function resolveTrackStream(
     let errMsg = '音源未能解析播放链接';
     for (const q of order) {
       try {
+        const extraId =
+          targetTrack.extra?.id !== undefined && targetTrack.extra?.id !== null && String(targetTrack.extra.id).trim() !== ''
+            ? String(targetTrack.extra.id).trim()
+            : targetTrack.rawId;
+        const extraSongmid =
+          typeof targetTrack.extra?.songmid === 'string' && targetTrack.extra.songmid.trim()
+            ? targetTrack.extra.songmid.trim()
+            : targetTrack.rawId;
+        const extraHash =
+          typeof targetTrack.extra?.hash === 'string' && targetTrack.extra.hash.trim()
+            ? targetTrack.extra.hash.trim()
+            : targetTrack.rawId;
         const result = await sandbox.invokeRequest<unknown>({
           source: plat,
           action: 'musicUrl',
@@ -259,9 +279,10 @@ export async function resolveTrackStream(
             type: q,
             musicInfo: {
               ...(targetTrack.extra || {}),
-              id: targetTrack.rawId,
-              songmid: targetTrack.extra?.songmid ?? targetTrack.rawId,
-              hash: targetTrack.extra?.hash ?? targetTrack.rawId,
+              // M12：保留 QQ 数字 songid（extra.id），不再被 songmid/rawId 覆写
+              id: extraId,
+              songmid: extraSongmid,
+              hash: extraHash,
               name: targetTrack.title,
               singer: targetTrack.artist,
               albumName: targetTrack.album || '',

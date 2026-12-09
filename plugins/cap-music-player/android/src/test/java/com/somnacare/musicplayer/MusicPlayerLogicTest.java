@@ -172,16 +172,31 @@ public class MusicPlayerLogicTest {
         java.util.List<String> evicted = MusicPlayerLogic.selectLruEvictionKeys(metas, 500L, "playing_protected");
         assertEquals(java.util.Arrays.asList("oldest", "mid"), evicted);
 
-        // 原生跨平台换源严格拒收翻唱，精准命中同歌手括号变体
+        // 原生跨平台换源严格拒收翻唱/Live/致敬乐队，精准命中同歌手专辑变体（M20）
         java.util.List<MusicPlayerLogic.CrossPlatformCandidate> cands = java.util.Arrays.asList(
                 new MusicPlayerLogic.CrossPlatformCandidate("晴天", "翻唱路人"),
-                new MusicPlayerLogic.CrossPlatformCandidate("晴天 (Live 版)", "周杰伦")
+                new MusicPlayerLogic.CrossPlatformCandidate("晴天 (Live 版)", "周杰伦"),
+                new MusicPlayerLogic.CrossPlatformCandidate("晴天 (专辑版)", "周杰伦")
         );
-        assertEquals(1, MusicPlayerLogic.pickBestCrossPlatformIndex("晴天", "周杰伦", cands));
+        assertEquals(2, MusicPlayerLogic.pickBestCrossPlatformIndex("晴天", "周杰伦", cands));
         assertEquals(-1, MusicPlayerLogic.pickBestCrossPlatformIndex(
                 "晴天",
                 "周杰伦",
                 java.util.Collections.singletonList(new MusicPlayerLogic.CrossPlatformCandidate("晴天", "无关歌手"))
+        ));
+        assertEquals(-1, MusicPlayerLogic.pickBestCrossPlatformIndex(
+                "Synthetic Song",
+                "Fixture Singer",
+                java.util.Collections.singletonList(
+                        new MusicPlayerLogic.CrossPlatformCandidate("Synthetic Song (Live)", "Fixture Singer Tribute Band")
+                )
+        ));
+        assertEquals(0, MusicPlayerLogic.pickBestCrossPlatformIndex(
+                "Synthetic Song (Live)",
+                "Fixture Singer",
+                java.util.Collections.singletonList(
+                        new MusicPlayerLogic.CrossPlatformCandidate("Synthetic Song (Live 版)", "Fixture Singer")
+                )
         ));
     }
 
@@ -264,5 +279,81 @@ public class MusicPlayerLogicTest {
         assertTrue(MusicPlayerLogic.isPlaceholderTranslation("  ///  "));
         assertTrue(MusicPlayerLogic.isPlaceholderTranslation(""));
         assertFalse(MusicPlayerLogic.isPlaceholderTranslation("这是一句真实的中文译文"));
+    }
+
+    @Test
+    public void backgroundErrorClassificationAndPrefetchGuardsWork() {
+        // 远端网络 IO 错误识别（用于区分本地第 1 首播放期间，预缓冲第 2 首远程直链报错）
+        assertTrue(MusicPlayerLogic.isRemoteNetworkExoErrorCode(2001));
+        assertTrue(MusicPlayerLogic.isRemoteNetworkExoErrorCode(2004));
+        assertTrue(MusicPlayerLogic.isRemoteNetworkExoErrorCode(2007));
+        assertFalse(MusicPlayerLogic.isRemoteNetworkExoErrorCode(2005));
+        assertFalse(MusicPlayerLogic.isRemoteNetworkExoErrorCode(3001));
+
+        // 仅真实文件缺失/解析/解码失败才判定本地缓存损坏
+        assertTrue(MusicPlayerLogic.isCorruptLocalMediaErrorCode(2005));
+        assertTrue(MusicPlayerLogic.isCorruptLocalMediaErrorCode(3001));
+        assertTrue(MusicPlayerLogic.isCorruptLocalMediaErrorCode(4003));
+        assertFalse(MusicPlayerLogic.isCorruptLocalMediaErrorCode(2001));
+        assertFalse(MusicPlayerLogic.isCorruptLocalMediaErrorCode(2004));
+
+        // STATE_BUFFERING(2) 与 STATE_READY(3) 均保留预取，IDLE(1) 与 ENDED(4) 丢弃
+        assertTrue(MusicPlayerLogic.shouldKeepPrefetchForPlayback(true, 2));
+        assertTrue(MusicPlayerLogic.shouldKeepPrefetchForPlayback(true, 3));
+        assertFalse(MusicPlayerLogic.shouldKeepPrefetchForPlayback(false, 3));
+        assertFalse(MusicPlayerLogic.shouldKeepPrefetchForPlayback(true, 1));
+        assertFalse(MusicPlayerLogic.shouldKeepPrefetchForPlayback(true, 4));
+
+        // 后台诊断摘要可读且不泄露原始 URL
+        assertTrue(MusicPlayerLogic.summarizeBackgroundDiagnostic("quickjs:so_load_failed").contains("加载失败"));
+        assertTrue(MusicPlayerLogic.summarizeBackgroundDiagnostic("resolve:no_script:tx").contains("脚本"));
+        assertTrue(MusicPlayerLogic.summarizeBackgroundDiagnostic("quickjs:boot_failed:err").contains("初始化失败"));
+        assertTrue(MusicPlayerLogic.summarizeBackgroundDiagnostic("SocketTimeoutException: timed out").contains("电池无限制"));
+    }
+
+    @Test
+    public void reviewRegressionsCacheCollisionIpv6LoopbackSleepDeadlineAndCrossRoundHistory() {
+        // M10：缓存键抗碰撞（斜杠 vs 下划线、超长同前缀 ID 绝不碰撞）
+        String kSlash = MusicPlayerLogic.sanitizeCacheKey("private:a/b");
+        String kUnder = MusicPlayerLogic.sanitizeCacheKey("private:a_b");
+        assertNotEquals(kSlash, kUnder);
+        assertTrue(kSlash.matches("^[a-zA-Z0-9_-]+$"));
+        assertTrue(kUnder.matches("^[a-zA-Z0-9_-]+$"));
+        String longPrefix = "private:very_long_server_prefix_0123456789_abcdefghijklmnopqrstuvwxyz_0123456789_";
+        assertNotEquals(
+                MusicPlayerLogic.sanitizeCacheKey(longPrefix + "track_1"),
+                MusicPlayerLogic.sanitizeCacheKey(longPrefix + "track_2")
+        );
+
+        // R05：阻断十六进制 IPv4-mapped IPv6 回环与链路本地地址
+        assertNull(MusicPlayerLogic.normalizeHttpsUrl("https://[::ffff:7f00:1]/secret"));
+        assertNull(MusicPlayerLogic.normalizeHttpsUrl("https://[::ffff:7f00:0001]/secret"));
+        assertNull(MusicPlayerLogic.normalizeHttpsUrl("https://[0:0:0:0:0:ffff:7f00:1]/secret"));
+        assertNull(MusicPlayerLogic.normalizeHttpsUrl("https://[::ffff:a9fe:a9fe]/latest/meta-data"));
+        assertNull(MusicPlayerLogic.normalizeHttpsUrl("https://[::ffff:0:0]/api"));
+        assertNull(MusicPlayerLogic.normalizeHttpsUrl("https://[fe80::1]/api"));
+        assertNull(MusicPlayerLogic.normalizeHttpsUrl("https://sub.localhost/api"));
+        assertNotNull(MusicPlayerLogic.normalizeHttpsUrl("https://[::ffff:808:808]/ok.mp3"));
+
+        // M02：单调睡眠定时截止判定
+        assertFalse(MusicPlayerLogic.isSleepTimerExpired(0L, 10_000L));
+        assertFalse(MusicPlayerLogic.isSleepTimerExpired(10_001L, 10_000L));
+        assertTrue(MusicPlayerLogic.isSleepTimerExpired(10_000L, 10_000L));
+        assertTrue(MusicPlayerLogic.isSleepTimerExpired(9_999L, 10_000L));
+
+        // M19：跨轮洗牌后点击「上一首」必须精准返回旧轮刚刚听完的 d，而不是新轮末尾 b
+        java.util.List<String> round2Deck = java.util.Arrays.asList("a", "d", "c", "b");
+        java.util.List<String> history = java.util.Arrays.asList("a", "c", "b", "d");
+        java.util.Set<String> validQueue = new java.util.HashSet<>(round2Deck);
+        MusicPlayerLogic.ShufflePrevResult prev1 = MusicPlayerLogic.stepShufflePrevWithHistory(
+                history, round2Deck, validQueue, "a"
+        );
+        assertTrue(prev1.fromHistory);
+        assertEquals("d", prev1.prevId);
+        MusicPlayerLogic.ShufflePrevResult prev2 = MusicPlayerLogic.stepShufflePrevWithHistory(
+                prev1.remainingHistory, round2Deck, validQueue, "d"
+        );
+        assertTrue(prev2.fromHistory);
+        assertEquals("b", prev2.prevId);
     }
 }

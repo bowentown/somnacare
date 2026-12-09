@@ -10,7 +10,7 @@ import {
   removeTrackOfflineCache,
 } from './musicController';
 import { formatDuration } from './musicFormatters';
-import { toggleFavoriteTrack } from './musicStore';
+import { toggleFavoriteTrackSafe } from './musicStore';
 import type { MusicTrack, PlaybackStatus } from './types';
 
 export interface MusicTrackRowProps {
@@ -146,8 +146,12 @@ export const MusicTrackRow: React.FC<MusicTrackRowProps> = React.memo(function M
           aria-label={isFav ? `取消收藏「${track.title}」` : `收藏「${track.title}」`}
           onClick={() => {
             tapTick();
-            const added = toggleFavoriteTrack(track);
-            showToast(added ? `已收藏「${track.title}」` : `已取消收藏「${track.title}」`);
+            const res = toggleFavoriteTrackSafe(track);
+            if (!res.ok) {
+              showToast('本地存储空间不足，收藏保存失败');
+              return;
+            }
+            showToast(res.added ? `已收藏「${track.title}」` : `已取消收藏「${track.title}」`);
           }}
           className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 ${
             isFav

@@ -143,6 +143,48 @@ export function isNativeMusicAvailable(): boolean {
   return getNativeMusic() !== null;
 }
 
+/** 阻断回环、链路本地及 IPv4-mapped IPv6（含十六进制 [::ffff:7f00:1] 形式，R05） */
+export function isBlockedMusicHost(rawHost: string): boolean {
+  const lower = rawHost.trim().toLowerCase().replace(/\.+$/, '');
+  if (!lower) return true;
+  const bare = lower.startsWith('[') && lower.endsWith(']') ? lower.slice(1, -1) : lower;
+  if (
+    !bare ||
+    bare === 'localhost' ||
+    bare.endsWith('.localhost') ||
+    bare === '127.0.0.1' ||
+    bare === '0.0.0.0' ||
+    bare === '::' ||
+    bare === '::1' ||
+    bare.startsWith('127.') ||
+    bare.startsWith('0.') ||
+    bare.startsWith('169.254.') ||
+    bare.startsWith('fe80:')
+  ) {
+    return true;
+  }
+  if (/^(0{1,4}:){7}0{0,3}[01]$/.test(bare)) return true;
+  const mappedIdx = bare.indexOf('ffff:');
+  if (mappedIdx >= 0) {
+    const prefix = bare.slice(0, mappedIdx);
+    if (prefix === '::' || /^(0{1,4}:){5}$/.test(prefix)) {
+      const tail = bare.slice(mappedIdx + 5);
+      if (tail.includes('.')) {
+        return tail.startsWith('127.') || tail.startsWith('0.') || tail.startsWith('169.254.');
+      }
+      const parts = tail.split(':');
+      if (parts.length !== 2 || !/^[0-9a-f]{1,4}$/.test(parts[0]) || !/^[0-9a-f]{1,4}$/.test(parts[1])) {
+        return true;
+      }
+      const hi = parseInt(parts[0], 16);
+      const b0 = (hi >> 8) & 0xff;
+      const b1 = hi & 0xff;
+      return b0 === 127 || b0 === 0 || (b0 === 169 && b1 === 254);
+    }
+  }
+  return false;
+}
+
 /** 仅允许 https（自动把 http 升级为 https，遵守 usesCleartextTraffic="false" 安全基线） */
 export function normalizeMusicHttpsUrl(raw: string): string | null {
   const trimmed = raw.trim();
@@ -151,16 +193,7 @@ export function normalizeMusicHttpsUrl(raw: string): string | null {
   if (!/^https:\/\//i.test(upgraded)) return null;
   try {
     const u = new URL(upgraded);
-    const host = u.hostname.toLowerCase();
-    if (
-      !host ||
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === '0.0.0.0' ||
-      host === '[::1]' ||
-      host.startsWith('127.') ||
-      host.startsWith('169.254.')
-    ) {
+    if (isBlockedMusicHost(u.hostname)) {
       return null;
     }
     return u.toString();
@@ -173,6 +206,7 @@ export function normalizeMusicHttpsUrl(raw: string): string | null {
 let webAudio: HTMLAudioElement | null = null;
 let webTrackId = '';
 let webStatus: PlaybackStatus = 'idle';
+let webPlayGen = 0;
 let webBaseVolume = 0.85;
 let webSleepEndAt = 0;
 let webTimerHandle: number | null = null;
@@ -372,6 +406,7 @@ export async function musicBridgePlay(opts: NativePlayOpts): Promise<{ ok: boole
   }
   const cached = webCacheBlobs.get(opts.trackId);
   const src = cached ? cached.url : opts.url;
+  const gen = ++webPlayGen;
   webTrackId = opts.trackId;
   webStatus = 'loading';
   emitWebState();
@@ -379,9 +414,12 @@ export async function musicBridgePlay(opts: NativePlayOpts): Promise<{ ok: boole
   audio.src = src;
   try {
     await audio.play();
+    // R08：旧 play Promise 晚到时绝不覆盖已经切换/暂停的新播放会话状态
+    if (gen !== webPlayGen) return { ok: true, fromCache: Boolean(cached) };
     webStatus = 'playing';
     emitWebState();
   } catch {
+    if (gen !== webPlayGen) return { ok: true, fromCache: Boolean(cached) };
     // 浏览器无音频流或自动播放拦截时保持可观测状态
     webStatus = 'paused';
     emitWebState();
@@ -395,6 +433,7 @@ export async function musicBridgePause(): Promise<void> {
     await plugin.pause();
     return;
   }
+  webPlayGen += 1;
   if (webAudio) webAudio.pause();
   if (webStatus === 'playing' || webStatus === 'loading') {
     webStatus = 'paused';
@@ -409,11 +448,14 @@ export async function musicBridgeResume(): Promise<void> {
     return;
   }
   if (!webAudio) return;
+  const gen = ++webPlayGen;
   try {
     await webAudio.play();
+    if (gen !== webPlayGen) return;
     webStatus = 'playing';
     emitWebState();
   } catch {
+    if (gen !== webPlayGen) return;
     webStatus = 'paused';
     emitWebState();
   }
@@ -425,6 +467,7 @@ export async function musicBridgeStop(): Promise<void> {
     await plugin.stop();
     return;
   }
+  webPlayGen += 1;
   webSleepEndAt = 0;
   startWebSleepWatcher();
   if (webAudio) {
@@ -449,16 +492,21 @@ export async function musicBridgeSeek(positionMs: number): Promise<void> {
   }
 }
 
-export async function musicBridgeSetSleepTimer(durationSec: number): Promise<void> {
+export async function musicBridgeSetSleepTimer(durationSec: number): Promise<boolean> {
   const plugin = getNativeMusic();
   if (plugin) {
-    await plugin.setSleepTimer({ durationSec: Math.max(0, Math.round(durationSec)) });
-    return;
+    try {
+      const res = await plugin.setSleepTimer({ durationSec: Math.max(0, Math.round(durationSec)) });
+      return res?.ok !== false;
+    } catch {
+      return false;
+    }
   }
   webSleepEndAt = durationSec > 0 ? Date.now() + durationSec * 1000 : 0;
   if (webAudio) webAudio.volume = webBaseVolume;
   startWebSleepWatcher();
   emitWebState();
+  return true;
 }
 
 export async function musicBridgeCacheTrack(opts: {
@@ -671,29 +719,33 @@ export async function musicBridgeSyncQueue(opts: {
   quality: MusicQuality;
   autoCache: boolean;
   shuffleOrder?: string[];
-}): Promise<void> {
+}): Promise<boolean> {
   const plugin = getNativeMusic();
   if (plugin && typeof plugin.syncPlaybackQueue === 'function') {
     try {
-      await plugin.syncPlaybackQueue(opts);
+      const res = await plugin.syncPlaybackQueue(opts);
+      return res?.ok !== false;
     } catch {
-      /* ignore */
+      return false;
     }
   }
+  return true;
 }
 
 export async function musicBridgeSyncLxScript(opts: {
   sourceId: string;
   scriptCode: string;
-}): Promise<void> {
+}): Promise<boolean> {
   const plugin = getNativeMusic();
   if (plugin && typeof plugin.syncLxScript === 'function') {
     try {
-      await plugin.syncLxScript(opts);
+      const res = await plugin.syncLxScript(opts);
+      return res?.ok !== false;
     } catch {
-      /* ignore */
+      return false;
     }
   }
+  return true;
 }
 
 export async function musicBridgePreloadNext(opts: {
@@ -712,15 +764,17 @@ export async function musicBridgePreloadNext(opts: {
   }
 }
 
-export async function musicBridgeSetAutoCache(enabled: boolean): Promise<void> {
+export async function musicBridgeSetAutoCache(enabled: boolean): Promise<boolean> {
   const plugin = getNativeMusic();
   if (plugin && typeof plugin.setAutoCache === 'function') {
     try {
-      await plugin.setAutoCache({ enabled });
+      const res = await plugin.setAutoCache({ enabled });
+      return res?.ok !== false;
     } catch {
-      /* ignore */
+      return false;
     }
   }
+  return true;
 }
 
 /** 仅供单测主动注入状态/动作事件，验证 500ms 心跳与原生后台切歌回调 */

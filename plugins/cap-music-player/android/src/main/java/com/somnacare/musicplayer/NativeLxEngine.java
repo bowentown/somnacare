@@ -64,10 +64,15 @@ public final class NativeLxEngine {
             + "  var pendingHttp = {};\n"
             + "  var httpSeq = 0;\n"
             + "  var timers = {};\n"
+            + "  var intervals = {};\n"
             + "  var timerSeq = 0;\n"
+            + "  var __bootEpoch = Date.now();\n"
             + "  var B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';\n"
             + "  if (typeof globalThis.self === 'undefined') globalThis.self = globalThis;\n"
             + "  if (typeof globalThis.window === 'undefined') globalThis.window = globalThis;\n"
+            + "  function swallowRejection(ret) {\n"
+            + "    if (ret && typeof ret.catch === 'function') { try { ret.catch(function(){}); } catch (_) {} }\n"
+            + "  }\n"
             + "  function emit(obj) { globalThis.__somnaEmit(JSON.stringify(obj)); }\n"
             + "  function utf8Encode(str) {\n"
             + "    var s = String(str == null ? '' : str);\n"
@@ -235,6 +240,70 @@ public final class NativeLxEngine {
             + "      return out.join('&');\n"
             + "    };\n"
             + "  }\n"
+            + "  if (typeof globalThis.URL !== 'function') {\n"
+            + "    globalThis.URL = function(input, base) {\n"
+            + "      var raw = String(input == null ? '' : input).trim();\n"
+            + "      if (base != null && !/^[a-zA-Z][a-zA-Z0-9+.-]*:\\/\\//.test(raw)) {\n"
+            + "        var b = new globalThis.URL(String(base));\n"
+            + "        if (raw.charAt(0) === '/') raw = b.origin + raw;\n"
+            + "        else if (raw.charAt(0) === '?') raw = b.origin + b.pathname + raw;\n"
+            + "        else if (raw.charAt(0) === '#') raw = b.origin + b.pathname + b.search + raw;\n"
+            + "        else raw = b.origin + b.pathname.replace(/\\/[^\\/]*$/, '/') + raw;\n"
+            + "      }\n"
+            + "      var m = /^([a-zA-Z][a-zA-Z0-9+.-]*:)\\/\\/([^\\/?#]+)([^?#]*)(\\?[^#]*)?(#.*)?$/.exec(raw);\n"
+            + "      if (!m) throw new TypeError('Invalid URL: ' + raw);\n"
+            + "      this.protocol = m[1].toLowerCase();\n"
+            + "      var authority = m[2];\n"
+            + "      var atIdx = authority.lastIndexOf('@');\n"
+            + "      var hostPart = atIdx >= 0 ? authority.slice(atIdx + 1) : authority;\n"
+            + "      var colonIdx = hostPart.lastIndexOf(':');\n"
+            + "      if (colonIdx > 0 && hostPart.indexOf(']') < colonIdx) {\n"
+            + "        this.hostname = hostPart.slice(0, colonIdx);\n"
+            + "        this.port = hostPart.slice(colonIdx + 1);\n"
+            + "      } else {\n"
+            + "        this.hostname = hostPart;\n"
+            + "        this.port = '';\n"
+            + "      }\n"
+            + "      this.host = this.port ? (this.hostname + ':' + this.port) : this.hostname;\n"
+            + "      this.origin = this.protocol + '//' + this.host;\n"
+            + "      this.pathname = m[3] || '/';\n"
+            + "      this.search = m[4] || '';\n"
+            + "      this.hash = m[5] || '';\n"
+            + "      this.searchParams = new globalThis.URLSearchParams(this.search);\n"
+            + "      this.href = this.origin + this.pathname + this.search + this.hash;\n"
+            + "    };\n"
+            + "    globalThis.URL.prototype.toString = function() {\n"
+            + "      var qs = this.searchParams ? this.searchParams.toString() : '';\n"
+            + "      var s = qs ? ('?' + qs) : this.search;\n"
+            + "      return this.origin + this.pathname + s + this.hash;\n"
+            + "    };\n"
+            + "  }\n"
+            + "  if (typeof globalThis.crypto !== 'object' || !globalThis.crypto) {\n"
+            + "    globalThis.crypto = {\n"
+            + "      getRandomValues: function(arr) {\n"
+            + "        if (arr && typeof arr.length === 'number') {\n"
+            + "          for (var i = 0; i < arr.length; i++) arr[i] = Math.floor(Math.random() * 256);\n"
+            + "        }\n"
+            + "        return arr;\n"
+            + "      },\n"
+            + "      randomUUID: function() {\n"
+            + "        var b = new Uint8Array(16);\n"
+            + "        globalThis.crypto.getRandomValues(b);\n"
+            + "        b[6] = (b[6] & 0x0f) | 0x40;\n"
+            + "        b[8] = (b[8] & 0x3f) | 0x80;\n"
+            + "        var h = toHex(b);\n"
+            + "        return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);\n"
+            + "      }\n"
+            + "    };\n"
+            + "  }\n"
+            + "  if (typeof globalThis.performance !== 'object' || !globalThis.performance) {\n"
+            + "    globalThis.performance = { now: function() { return Date.now() - __bootEpoch; } };\n"
+            + "  }\n"
+            + "  if (typeof globalThis.queueMicrotask !== 'function') {\n"
+            + "    globalThis.queueMicrotask = function(fn) {\n"
+            + "      Promise.resolve().then(function() { if (typeof fn === 'function') fn(); }).catch(function(){});\n"
+            + "    };\n"
+            + "  }\n"
             + "  if (typeof globalThis.setTimeout !== 'function') {\n"
             + "    globalThis.setTimeout = function(fn, ms) {\n"
             + "      var id = ++timerSeq;\n"
@@ -246,13 +315,29 @@ public final class NativeLxEngine {
             + "  if (typeof globalThis.clearTimeout !== 'function') {\n"
             + "    globalThis.clearTimeout = function(id) {\n"
             + "      delete timers[id];\n"
+            + "      delete intervals[id];\n"
             + "      emit({ kind: 'timer_clear', id: Number(id) || 0 });\n"
             + "    };\n"
             + "  }\n"
+            + "  if (typeof globalThis.setInterval !== 'function') {\n"
+            + "    globalThis.setInterval = function(fn, ms) {\n"
+            + "      var id = ++timerSeq;\n"
+            + "      var delay = Math.max(50, Math.min(30000, Number(ms) || 1000));\n"
+            + "      timers[id] = fn;\n"
+            + "      intervals[id] = delay;\n"
+            + "      emit({ kind: 'timer_set', id: id, ms: delay });\n"
+            + "      return id;\n"
+            + "    };\n"
+            + "  }\n"
+            + "  if (typeof globalThis.clearInterval !== 'function') {\n"
+            + "    globalThis.clearInterval = globalThis.clearTimeout;\n"
+            + "  }\n"
             + "  globalThis.__lxTimerFire = function(id) {\n"
             + "    var fn = timers[id];\n"
-            + "    delete timers[id];\n"
-            + "    if (typeof fn === 'function') { try { fn(); } catch (_) {} }\n"
+            + "    var repeatMs = intervals[id];\n"
+            + "    if (repeatMs == null) { delete timers[id]; }\n"
+            + "    else if (typeof fn === 'function') { emit({ kind: 'timer_set', id: id, ms: repeatMs }); }\n"
+            + "    if (typeof fn === 'function') { try { swallowRejection(fn()); } catch (_) {} }\n"
             + "  };\n"
             + "  globalThis.lx = {\n"
             + "    EVENT_NAMES: EVENT_NAMES,\n"
@@ -313,10 +398,45 @@ public final class NativeLxEngine {
             + "    var cb = pendingHttp[id];\n"
             + "    delete pendingHttp[id];\n"
             + "    if (typeof cb !== 'function') return;\n"
-            + "    if (errStr) { cb(new Error(errStr), null, null); return; }\n"
+            + "    if (errStr) {\n"
+            + "      try { swallowRejection(cb(new Error(errStr), null, null)); } catch (_) {}\n"
+            + "      return;\n"
+            + "    }\n"
             + "    var parsed = bodyStr;\n"
             + "    try { parsed = JSON.parse(bodyStr); } catch (_) {}\n"
-            + "    cb(null, { statusCode: statusCode, headers: headersObj || {}, body: parsed, raw: bodyStr }, parsed);\n"
+            + "    try {\n"
+            + "      swallowRejection(cb(null, { statusCode: statusCode, headers: headersObj || {}, body: parsed, raw: bodyStr }, parsed));\n"
+            + "    } catch (_) {}\n"
+            + "  };\n"
+            + "  if (typeof globalThis.fetch !== 'function') {\n"
+            + "    globalThis.fetch = function(url, init) {\n"
+            + "      return new Promise(function(resolve, reject) {\n"
+            + "        var o = init || {};\n"
+            + "        globalThis.lx.request(String(url || ''), {\n"
+            + "          method: o.method || 'GET',\n"
+            + "          headers: o.headers || {},\n"
+            + "          body: o.body,\n"
+            + "          timeout: o.timeout || 12000\n"
+            + "        }, function(err, resp) {\n"
+            + "          if (err) { reject(err); return; }\n"
+            + "          var rawText = resp && typeof resp.raw === 'string' ? resp.raw : '';\n"
+            + "          var hdrs = (resp && resp.headers) || {};\n"
+            + "          var code = (resp && resp.statusCode) || 0;\n"
+            + "          resolve({\n"
+            + "            ok: code >= 200 && code < 300,\n"
+            + "            status: code,\n"
+            + "            statusText: '',\n"
+            + "            headers: { get: function(k) { return hdrs[String(k || '').toLowerCase()] || hdrs[k] || null; } },\n"
+            + "            text: function() { return Promise.resolve(rawText); },\n"
+            + "            json: function() { try { return Promise.resolve(JSON.parse(rawText)); } catch (e) { return Promise.reject(e); } }\n"
+            + "          });\n"
+            + "        });\n"
+            + "      });\n"
+            + "    };\n"
+            + "  }\n"
+            + "  globalThis.__lxRunUserScript = function(code) {\n"
+            + "    var runner = new Function(String(code || ''));\n"
+            + "    swallowRejection(runner());\n"
             + "  };\n"
             + "  globalThis.__lxInvoke = function(callId, payloadJson) {\n"
             + "    var fn = handlers[EVENT_NAMES.request];\n"
@@ -346,6 +466,7 @@ public final class NativeLxEngine {
     private volatile String activeScriptHash = "";
     private volatile Map<String, List<String>> declaredQualities = Collections.emptyMap();
     private volatile CompletableFuture<Boolean> initedFuture;
+    private volatile long initedFutureGen = 0L;
     private volatile boolean closed = false;
     private volatile String lastDiagnostic = "quickjs:idle";
 
@@ -479,16 +600,22 @@ public final class NativeLxEngine {
                 return true;
             }
 
+            final CompletableFuture<Boolean> prevInit = initedFuture;
+            if (prevInit != null && !prevInit.isDone()) {
+                prevInit.complete(Boolean.FALSE);
+            }
+            final long nextGen = ctxGen.incrementAndGet();
             final CompletableFuture<Boolean> initFut = new CompletableFuture<>();
+            initedFutureGen = nextGen;
             initedFuture = initFut;
             declaredQualities = Collections.emptyMap();
             final JSONObject metaJson = parseScriptMeta(scriptCode);
-            final long nextGen = ctxGen.incrementAndGet();
 
             CompletableFuture<String> evalFut = new CompletableFuture<>();
             jsThread.execute(() -> {
                 try {
-                    destroyContextOnJsThread();
+                    // M01：清理旧上下文绝不完成本次新建的 initFut（旧 initFut 已在上方归属完毕）
+                    destroyContextOnJsThread(0L);
                     QuickJSContext ctx = QuickJSContext.create();
                     ctx.setMaxStackSize(QJS_MAX_STACK_BYTES);
                     ctx.setMemoryLimit(QJS_MEMORY_LIMIT_BYTES);
@@ -499,6 +626,7 @@ public final class NativeLxEngine {
                         @Override public void error(String info) {}
                     });
 
+                    // 注意：QuickJSContext.getGlobalObject() 为上下文级单例缓存，严禁主动 release()（destroy 时由引擎统一回收）
                     JSObject global = ctx.getGlobalObject();
                     global.setProperty("__somnaEmit", new JSCallFunction() {
                         @Override
@@ -520,12 +648,20 @@ public final class NativeLxEngine {
                     });
 
                     ctx.evaluate(BOOTSTRAP_JS, "somna_bootstrap.js");
-                    ctx.evaluate("globalThis.lx.currentScriptInfo = " + metaJson.toString() + ";", "somna_meta.js");
+                    ctx.evaluate("globalThis.lx.currentScriptInfo = " + escapeJsObjectLiteral(metaJson.toString()) + ";", "somna_meta.js");
                     qjsCtx = ctx;
-                    ctx.evaluate(scriptCode + "\n;'loaded';", "lx_user_source.js");
+                    // 与前台 Web Worker（new Function(code)()）保持一致的函数作用域语义，允许顶层 return 并隔离 let/const；
+                    // 若脚本启动期的附带异步检查（如版本检测）产生 UnhandledPromiseRejectionException，绝不误杀已可用的沙箱实例
+                    try {
+                        ctx.evaluate("globalThis.__lxRunUserScript(" + jsQuote(scriptCode) + ");'loaded';", "lx_user_source.js");
+                    } catch (Throwable scriptErr) {
+                        if (!isUnhandledPromiseRejection(scriptErr)) {
+                            throw scriptErr;
+                        }
+                    }
                     evalFut.complete("ok");
                 } catch (Throwable t) {
-                    destroyContextOnJsThread();
+                    destroyContextOnJsThread(nextGen);
                     evalFut.completeExceptionally(t);
                 }
             });
@@ -569,15 +705,19 @@ public final class NativeLxEngine {
                 try {
                     qjsCtx.evaluate(js, "lx_invoke.js");
                 } catch (Throwable t) {
-                    CompletableFuture<JSONObject> p = pendingCalls.remove(id);
-                    if (p != null) p.completeExceptionally(t);
+                    // 脚本内部附带孤儿 Promise 拒绝不代表本次 __lxInvoke 失败（主链已有 .catch 回传 call_res），严禁因此杀掉沙箱
+                    if (!isUnhandledPromiseRejection(t)) {
+                        CompletableFuture<JSONObject> p = pendingCalls.remove(id);
+                        if (p != null) p.completeExceptionally(t);
+                    }
                 }
             });
             return fut.get(timeoutMs, TimeUnit.MILLISECONDS);
         } catch (Exception e) {
             if (!(e instanceof java.util.concurrent.TimeoutException)
                     && !(e instanceof InterruptedException)
-                    && !(e instanceof java.util.concurrent.CancellationException)) {
+                    && !(e instanceof java.util.concurrent.CancellationException)
+                    && !isUnhandledPromiseRejection(e)) {
                 resetContextAsync();
             }
             throw e;
@@ -596,8 +736,10 @@ public final class NativeLxEngine {
                 if ("inited".equals(eventName)) {
                     JSONObject data = msg.optJSONObject("data");
                     declaredQualities = parseDeclaredQualities(data != null ? data.optJSONObject("sources") : null);
-                    CompletableFuture<Boolean> f = initedFuture;
-                    if (f != null) f.complete(Boolean.TRUE);
+                    if (gen == initedFutureGen) {
+                        CompletableFuture<Boolean> f = initedFuture;
+                        if (f != null) f.complete(Boolean.TRUE);
+                    }
                 }
                 return;
             }
@@ -666,7 +808,7 @@ public final class NativeLxEngine {
             builtCallback = "globalThis.__lxHttpRes("
                     + reqId + ","
                     + res.statusCode + ","
-                    + respHeaders.toString() + ","
+                    + escapeJsObjectLiteral(respHeaders.toString()) + ","
                     + jsQuote(res.body) + ",null);'ok';";
         } catch (Exception e) {
             String errMsg = e.getMessage() != null ? e.getMessage() : "HTTP 请求失败";
@@ -686,12 +828,18 @@ public final class NativeLxEngine {
         });
     }
 
-    private void destroyContextOnJsThread() {
+    /**
+     * 销毁当前 QuickJS 上下文。
+     * failInitForGen：0 表示仅清理旧上下文不触碰新启动的 initFut；正数表示仅失败匹配该代次的 initFut；-1 表示 close 强制失败全部。
+     */
+    private void destroyContextOnJsThread(long failInitForGen) {
         activeScriptHash = "";
         declaredQualities = Collections.emptyMap();
-        CompletableFuture<Boolean> initFut = initedFuture;
-        if (initFut != null && !initFut.isDone()) {
-            initFut.complete(Boolean.FALSE);
+        if (failInitForGen == -1L || (failInitForGen > 0L && initedFutureGen == failInitForGen)) {
+            CompletableFuture<Boolean> initFut = initedFuture;
+            if (initFut != null && !initFut.isDone()) {
+                initFut.complete(Boolean.FALSE);
+            }
         }
         if (qjsCtx != null) {
             try {
@@ -712,15 +860,16 @@ public final class NativeLxEngine {
     }
 
     private void resetContextAsync() {
+        final long oldGen = initedFutureGen;
         ctxGen.incrementAndGet();
         activeScriptHash = "";
         CompletableFuture<Boolean> initFut = initedFuture;
-        if (initFut != null && !initFut.isDone()) {
+        if (initFut != null && !initFut.isDone() && initedFutureGen == oldGen) {
             initFut.complete(Boolean.FALSE);
         }
         if (!jsThread.isShutdown()) {
             try {
-                jsThread.execute(this::destroyContextOnJsThread);
+                jsThread.execute(() -> destroyContextOnJsThread(oldGen));
             } catch (Exception ignored) {
                 /* close 并发期间忽略拒绝提交 */
             }
@@ -732,7 +881,7 @@ public final class NativeLxEngine {
         ctxGen.incrementAndGet();
         try {
             if (!jsThread.isShutdown()) {
-                jsThread.submit(this::destroyContextOnJsThread).get(1500, TimeUnit.MILLISECONDS);
+                jsThread.submit(() -> destroyContextOnJsThread(-1L)).get(1500, TimeUnit.MILLISECONDS);
             }
         } catch (Exception ignored) {
             /* ignore */
@@ -826,6 +975,26 @@ public final class NativeLxEngine {
         return JSONObject.quote(s)
                 .replace("\u2028", "\\u2028")
                 .replace("\u2029", "\\u2029");
+    }
+
+    private static String escapeJsObjectLiteral(String jsonObj) {
+        if (jsonObj == null || jsonObj.isEmpty()) return "{}";
+        return jsonObj
+                .replace("\u2028", "\\u2028")
+                .replace("\u2029", "\\u2029");
+    }
+
+    private static boolean isUnhandledPromiseRejection(Throwable t) {
+        Throwable cur = t;
+        int depth = 0;
+        while (cur != null && depth++ < 6) {
+            String msg = cur.getMessage();
+            if (msg != null && msg.contains("UnhandledPromiseRejection")) {
+                return true;
+            }
+            cur = cur.getCause();
+        }
+        return false;
     }
 
     private static String md5Hex(String input) {
