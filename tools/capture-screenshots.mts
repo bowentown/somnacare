@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = join(ROOT, 'docs', 'screenshots');
-const BASE = 'http://localhost:3000';
+const BASE = process.env.SCREENSHOT_BASE_URL || 'http://localhost:3000';
 
 const pad = (n: number): string => String(n).padStart(2, '0');
 const dstr = (off: number): string => {
@@ -55,7 +55,8 @@ const SEED = {
 const NAV = '主标签栏';
 
 async function main(): Promise<void> {
-  const browser = await chromium.launch();
+  const channel = process.env.PLAYWRIGHT_CHANNEL;
+  const browser = await chromium.launch(channel ? { channel } : {});
   const errors: string[] = [];
 
   const newPage = async (): Promise<import('playwright').Page> => {
@@ -106,18 +107,25 @@ async function main(): Promise<void> {
     await page.waitForTimeout(900);
     await page.screenshot({ path: join(OUT, 'sound-mixer.png') });
     await page.keyboard.press('Escape');
+    await page.waitForTimeout(400);
+
+    // ── 3b. 睡前仪式与「明早再想」本机便签 ──
+    await page.getByRole('button', { name: /睡前仪式/ }).click();
+    await page.getByText('明早再想').first().waitFor({ timeout: 10000 });
+    await page.waitForTimeout(700);
+    await page.screenshot({ path: join(OUT, 'winddown-ritual.png') });
     await page.close();
     const ctx = page.context();
     await ctx.close();
   }
 
-  // ── 4. 趋势（月历 + 图表）──
+  // ── 4. 趋势（图表 + 节律指标）──
   {
     const page = await newPage();
     await seedAndGo(page, SEED.threeWeeks);
     await page.getByRole('navigation', { name: NAV }).getByRole('button', { name: '趋势' }).click();
-    await page.getByTestId('sleep-calendar').waitFor({ timeout: 10000 });
-    await page.waitForTimeout(600);   // 吸附动画落定
+    await page.getByText('历史记录').first().waitFor({ timeout: 10000 });
+    await page.waitForTimeout(800);   // 吸附与图表动画落定
     await page.screenshot({ path: join(OUT, 'trends-tab.png') });
     await page.close();
     await page.context().close();
@@ -128,8 +136,8 @@ async function main(): Promise<void> {
     const page = await newPage();
     await seedAndGo(page, SEED.threeWeeks);
     await page.getByRole('navigation', { name: NAV }).getByRole('button', { name: 'AI顾问' }).click();
-    await page.getByText('大肥鱼的朋友圈').first().waitFor({ timeout: 10000 });
-    await page.waitForTimeout(600);
+    await page.getByText('AI 顾问').first().waitFor({ timeout: 10000 });
+    await page.waitForTimeout(800);
     await page.screenshot({ path: join(OUT, 'ai-tab.png') });
     await page.close();
     await page.context().close();
