@@ -14,6 +14,18 @@ export function localDateOffset(days: number, from: Date = new Date()): string {
   return toLocalDateString(d);
 }
 
+/** 两个 YYYY-MM-DD 本地日历日之间相差的自然日数（toDateKey - fromDateKey，不受夏令时 23h/25h 影响）。 */
+export function calendarDayDiff(fromDateKey: string, toDateKey: string): number {
+  const [y1, m1, d1] = fromDateKey.split('-').map(Number);
+  const [y2, m2, d2] = toDateKey.split('-').map(Number);
+  return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86400000);
+}
+
+/** 按本地日历字段构造偏移 dayDelta 天后的本地钟点 epoch（夏令时切换日前后保持预期本地钟点）。 */
+export function localCalendarClockMs(base: Date, dayDelta: number, hour: number, minute = 0): number {
+  return new Date(base.getFullYear(), base.getMonth(), base.getDate() + dayDelta, hour, minute, 0, 0).getTime();
+}
+
 /**
  * 夜归属日期（第 51 轮口径统一）：一晚睡眠属于"放下手机那晚"——
  * 凌晨 00:36 放下睡到早上 08:31，是"前一晚"的觉，不是醒来那天新开的一晚。

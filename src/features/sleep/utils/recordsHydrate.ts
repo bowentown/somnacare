@@ -14,6 +14,8 @@ import { SleepRecord } from '../../../shared/types/sleep';
 import { sanitizeRecord } from './recordSanitize';
 import { maybeMigrateRecordDatesWithInfo, recordDateMigrationDone } from './recordDateMigration';
 
+export const CORRUPTED_BACKUP_KEY = 'somnacare_sleep_records_backup_corrupted';
+
 export interface RecordsHydrateResult {
   records: SleepRecord[];
   /** 迁移/重打分改变了数据 → 调用方需撤销首次写回跳过标记 */
@@ -26,10 +28,10 @@ export interface RecordsHydrateResult {
   migrationChronotype?: 'night' | 'day' | 'irregular';
   /** 第 72 轮跳过标记：数据从磁盘读出且未经迁移 → 首挂载不写回 */
   skipFirstPersist?: boolean;
-  /** 磁盘数据不可解析（第 135 轮）：原始串已备份到
-   *  somnacare_sleep_records_backup_corrupted，调用方必须禁止本会话写回
-   *  （空数组覆盖 = 不可逆数据丢失），并以只读空态启动 */
+  /** 磁盘数据不可解析：调用方必须进入独立只读保护态，禁止任何路径覆盖原磁盘数据 */
   corrupted?: boolean;
+  /** 损坏原始串是否已成功另存到 CORRUPTED_BACKUP_KEY（失败时不得假报「已备份」） */
+  corruptedBackupSaved?: boolean;
 }
 
 /** 模块级共享 promise（第 128 轮 StrictMode 修正）：effect 双调时两次必须
@@ -49,9 +51,14 @@ export function loadAndMigrateRecords(): Promise<RecordsHydrateResult> {
   return inflight;
 }
 
+/** 重置模块级补水缓存，供用户手动重试加载或单测冷启动复现 */
+export function resetRecordsHydrateCache(): void {
+  inflight = null;
+}
+
 /** 仅供单测模拟冷启动重置模块级补水缓存 */
 export function resetRecordsHydrateForTest(): void {
-  inflight = null;
+  resetRecordsHydrateCache();
 }
 
 /** 段间让出（第 132 轮启动顺滑）：补水三段（解析/清洗/迁移重打分）之间各
@@ -82,11 +89,16 @@ async function loadAndMigrateOnce(): Promise<RecordsHydrateResult> {
     console.error('Failed to parse saved records:', e);
   }
   if (!Array.isArray(parsed)) {
-    // 损坏备份（第 135 轮恢复，语义同旧版 af3d371）：解析失败可能是写入中途
-    // 被杀/存储损坏——原始串仍可能可抢救，先落备份再返回空态。调用方据
-    // corrupted 禁止本会话写回（空数组覆盖磁盘 = 不可逆数据丢失）。
-    try { localStorage.setItem('somnacare_sleep_records_backup_corrupted', saved); } catch { /* ignore */ }
-    return { records: [], needsPersist: false, corrupted: true };
+    // 损坏备份：解析失败可能是写入中途被杀/存储损坏——原始串仍可能可抢救，
+    // 尝试另存备份并如实回报是否写入成功；调用方须据此进入独立只读保护态，绝不覆写原盘。
+    let backupSaved = false;
+    try {
+      localStorage.setItem(CORRUPTED_BACKUP_KEY, saved);
+      backupSaved = true;
+    } catch {
+      backupSaved = false;
+    }
+    return { records: [], needsPersist: false, corrupted: true, corruptedBackupSaved: backupSaved };
   }
 
   await yieldToUi();
@@ -98,7 +110,7 @@ async function loadAndMigrateOnce(): Promise<RecordsHydrateResult> {
 
   // 数据恢复正常后（含合法的空库），上次启动留的"损坏备份"不再有价值
   //（白占同源配额）——语义与第 128 轮一致：只要解析出数组就清
-  try { localStorage.removeItem('somnacare_sleep_records_backup_corrupted'); } catch { /* ignore */ }
+  try { localStorage.removeItem(CORRUPTED_BACKUP_KEY); } catch { /* ignore */ }
 
   if (loaded.length === 0) return { records: [], needsPersist: false };
 

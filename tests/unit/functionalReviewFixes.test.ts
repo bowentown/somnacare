@@ -169,8 +169,8 @@ describe('2026-12-08 系统功能与联动审查修复回归（F02/F03/F08/F09/F
     expect(afterLedger['2026-12-05|nap']).toBe(20);
   });
 
-  it('F08：记录达 2000 上限或配额降级 1000 时，被裁掉的更早记录绝不返回假成功', () => {
-    // 1) 硬上限 2000 条：补记一条更早记录返回 false
+  it('F08：超 2000 条记录不静默截断，配额不足时保留原盘不自动裁剪且不报假成功', () => {
+    // 1) 2000+1 条记录统一按上限 50000 保留，补记更早记录完整保存不静默丢弃
     const list2000: SleepRecord[] = Array.from({ length: 2000 }, (_, i) => {
       const d = new Date(2020, 0, 1 + i);
       const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -179,28 +179,33 @@ describe('2026-12-08 系统功能与联动审查修复回归（F02/F03/F08/F09/F
     sleepStore.setState({ records: list2000, hydrated: true });
     localStorage.setItem('somnacare_sleep_records', JSON.stringify(list2000));
 
-    const oldest = makeRecord({ id: 'too-old', date: '2018-01-01', sleepScore: 95 });
-    expect(saveManualSleepRecord(oldest)).toBe(false);
-    expect(sleepStore.getState().records.some((r) => r.id === 'too-old')).toBe(false);
-    expect(loadTravelState().currentEnergy).toBe(0);
+    const oldest = makeRecord({ id: 'older-2001', date: '2018-01-01', sleepScore: 95 });
+    expect(saveManualSleepRecord(oldest)).toBe(true);
+    expect(sleepStore.getState().records).toHaveLength(2001);
+    expect(sleepStore.getState().records.some((r) => r.id === 'older-2001')).toBe(true);
 
-    // 2) 配额不足降级到 1000 条时，最旧记录在第 1001 位也不得假成功且不破坏原盘
+    // 2) 存储配额不足时（且无可回收缓存）：绝不自动裁剪为 1000 条，原盘完整保留且不报假成功
     const list1000 = list2000.slice(-1000);
     sleepStore.setState({ records: list1000, hydrated: true });
     localStorage.setItem('somnacare_sleep_records', JSON.stringify(list1000));
+    const energyBefore = loadTravelState().currentEnergy;
     const origSetItem = memStorage.setItem;
     let firstWrite = true;
     vi.spyOn(memStorage, 'setItem').mockImplementation((k: string, v: string) => {
       if (k === 'somnacare_sleep_records' && firstWrite) {
         firstWrite = false;
-        throw new Error('QuotaExceededError');
+        const err = new Error('QuotaExceededError');
+        err.name = 'QuotaExceededError';
+        throw err;
       }
       origSetItem(k, v);
     });
     const oldUnderQuota = makeRecord({ id: 'quota-old', date: '2019-01-01', sleepScore: 88 });
     expect(saveManualSleepRecord(oldUnderQuota)).toBe(false);
+    expect(sleepStore.getState().records).toHaveLength(1000);
     expect(sleepStore.getState().records.some((r) => r.id === 'quota-old')).toBe(false);
-    expect(loadTravelState().currentEnergy).toBe(0);
+    expect(loadTravelState().currentEnergy).toBe(energyBefore);
+    expect(JSON.parse(localStorage.getItem('somnacare_sleep_records') || '[]')).toHaveLength(1000);
   });
 
   it('F18：作息切换回滚本身因持续存储故障失败时，显式暴露半提交态、拦截误操作并在恢复可写后无损自愈', () => {

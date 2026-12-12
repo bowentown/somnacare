@@ -391,12 +391,15 @@ export async function searchPublicMetadataForPlatform(
   query: string,
   sourceId: string,
   platform: LxPlatformCode,
+  signal?: AbortSignal,
 ): Promise<MusicTrack[]> {
+  if (signal?.aborted) return [];
   if (platform === 'wy') {
     const url = `https://music.163.com/api/search/get/web?s=${encodeURIComponent(query)}&type=1&offset=0&limit=20`;
     const res = await musicHttpRequest({
       url,
       headers: { Referer: 'https://music.163.com/' },
+      signal,
     });
     const json = parseJsonHttpResponse(res, '网易云搜索');
     // M18：区分 HTTP 200 下的业务鉴权/限流/异常码，绝不伪装成真实零结果
@@ -627,6 +630,7 @@ export async function searchPublicMetadataForPlatform(
       'User-Agent': 'QQMusic 14090508(android 12)',
     },
     body: bodyStr,
+    signal,
   });
   const json = parseJsonHttpResponse(res, 'QQ 音乐搜索');
   const rootCode = typeof json?.code === 'number' ? json.code : 0;

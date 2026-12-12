@@ -7,6 +7,8 @@ export interface MusicHttpRequestOpts {
   headers?: Record<string, string>;
   body?: string;
   timeoutMs?: number;
+  /** 可选取消信号（仅在当前运行时用于中断过期歌词/检索请求，不序列化传给原生层） */
+  signal?: AbortSignal;
 }
 
 export interface MusicHttpResponse {
@@ -355,15 +357,27 @@ export function subscribeDesktopLyricEvents(onChange: (e: DesktopLyricEvent) => 
 }
 
 export async function musicHttpRequest(opts: MusicHttpRequestOpts): Promise<MusicHttpResponse> {
+  if (opts.signal?.aborted) {
+    throw new Error('请求已取消');
+  }
   const plugin = getNativeMusic();
   if (plugin) {
-    return plugin.httpRequest(opts);
+    const { signal: _signal, ...nativeOpts } = opts;
+    return plugin.httpRequest(nativeOpts);
   }
   const safeUrl = normalizeMusicHttpsUrl(opts.url);
   if (!safeUrl) {
     throw new Error('仅允许访问合法 HTTPS 音乐源地址');
   }
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const onExternalAbort = () => ctrl?.abort();
+  if (opts.signal && ctrl) {
+    if (opts.signal.aborted) {
+      ctrl.abort();
+    } else {
+      opts.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
   const timer =
     ctrl && typeof setTimeout !== 'undefined'
       ? setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 12000)
@@ -389,6 +403,7 @@ export async function musicHttpRequest(opts: MusicHttpRequestOpts): Promise<Musi
     };
   } finally {
     if (timer !== null) clearTimeout(timer);
+    if (opts.signal) opts.signal.removeEventListener('abort', onExternalAbort);
   }
 }
 

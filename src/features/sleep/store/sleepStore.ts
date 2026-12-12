@@ -25,7 +25,24 @@ import {
 } from '../../pet/services/travelService';
 
 const RECORDS_KEY = 'somnacare_sleep_records';
-const MAX_RECORDS = 2000;
+const CORRUPTED_BACKUP_KEY = 'somnacare_sleep_records_backup_corrupted';
+/** 与全量备份解析上限一致（单一规则）：常规保存绝不静默截断用户历史记录 */
+export const MAX_SLEEP_RECORDS = 50000;
+
+/** 仅在写入核心睡眠记录触发存储配额异常时优先回收的可再生临时缓存键（绝不触碰用户历史或损坏备份） */
+const REGENERABLE_CACHE_KEYS = [
+  'somnacare_analysis_v1',
+  'somnacare_usage_days',
+  'somnacare_pet_say_llm',
+  'somnacare_pet_say_fail',
+  'somnacare_pet_mom_regen_at',
+] as const;
+
+export interface RecordsLoadFault {
+  kind: 'corrupted' | 'read-error';
+  backupSaved: boolean;
+  message: string;
+}
 
 export interface ChronotypeDesyncInfo {
   recordsChronotype: Chronotype;
@@ -40,6 +57,10 @@ export interface SleepState {
   pondCelebrateCount: number;
   /** F18：作息切换写盘后若回滚也失败，显式暴露半提交状态，防止继续按不一致口径操作并支持后续无损恢复 */
   chronotypeDesync: ChronotypeDesyncInfo | null;
+  /** 读取异常或原始记录损坏时的独立只读保护状态：非空时禁止所有常规写入与排队回放，确保原盘逐字节保留 */
+  loadFault: RecordsLoadFault | null;
+  /** 最近一次写入因本地存储空间不足失败（且清理可再生缓存后仍不足），供数据页展示显式备份/清理入口 */
+  lastWriteQuotaError: boolean;
 }
 
 export const sleepStore = createStore<SleepState>({
@@ -48,6 +69,8 @@ export const sleepStore = createStore<SleepState>({
   undoDeleted: null,
   pondCelebrateCount: 0,
   chronotypeDesync: null,
+  loadFault: null,
+  lastWriteQuotaError: false,
 });
 
 export const useSleepStore = sleepStore.useStore;
@@ -102,38 +125,93 @@ function computeBucketScore(records: SleepRecord[], date: string, nap: boolean):
 
 type PersistResult =
   | { ok: true; saved: SleepRecord[]; trimmed: boolean }
-  | { ok: false; reason?: 'frozen' | 'dropped' | 'error' };
+  | { ok: false; reason?: 'frozen' | 'readonly' | 'over-limit' | 'quota' | 'error' };
+
+function isQuotaExceededError(err: unknown): boolean {
+  if (!err) return false;
+  if (typeof DOMException !== 'undefined' && err instanceof DOMException) {
+    if (
+      err.name === 'QuotaExceededError' ||
+      err.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+      err.code === 22 ||
+      err.code === 1014
+    ) {
+      return true;
+    }
+  }
+  const name = typeof (err as { name?: unknown }).name === 'string' ? (err as { name: string }).name : '';
+  const msg = err instanceof Error ? err.message : String(err);
+  return /QuotaExceeded|NS_ERROR_DOM_QUOTA_REACHED|\bquota\b/i.test(`${name} ${msg}`);
+}
+
+function reclaimRegenerableCaches(): number {
+  let freed = 0;
+  for (const key of REGENERABLE_CACHE_KEYS) {
+    try {
+      if (localStorage.getItem(key) !== null) {
+        localStorage.removeItem(key);
+        freed++;
+      }
+    } catch {
+      /* ignore individual cache key failure */
+    }
+  }
+  return freed;
+}
+
+function guardRecordsWritable(): boolean {
+  if (sleepStore.getState().loadFault === null) return true;
+  showToast('本地记录处于只读保护模式（原数据尚未恢复），暂不可保存；请前往【偏好 → 数据备份】导出原始数据或重试', 6000);
+  return false;
+}
 
 function persistRecordsList(list: SleepRecord[], mustContainId?: string): PersistResult {
   if (isStoragePersistFrozen()) {
     return { ok: false, reason: 'frozen' };
   }
-  const sortedList = sortByDateDesc(list).slice(0, MAX_RECORDS);
-  // F08：若本次提交的旧记录因超过 2000 条保留上限已被裁出最终结果，绝不静默假成功
-  if (mustContainId && !sortedList.some((r) => r.id === mustContainId)) {
-    showToast(`该记录日期早于当前保留范围，未能保存（最多保留最近 ${MAX_RECORDS} 条记录）`, 6000);
-    return { ok: false, reason: 'dropped' };
+  if (!guardRecordsWritable()) {
+    return { ok: false, reason: 'readonly' };
   }
+  const sortedList = sortByDateDesc(list);
+  if (sortedList.length > MAX_SLEEP_RECORDS) {
+    showToast(`记录条数超过上限（${MAX_SLEEP_RECORDS} 条），未能保存，请先导出备份并手动清理较早记录`, 6000);
+    return { ok: false, reason: 'over-limit' };
+  }
+  if (mustContainId && !sortedList.some((r) => r.id === mustContainId)) {
+    return { ok: false, reason: 'error' };
+  }
+  const payload = JSON.stringify(sortedList);
   try {
-    localStorage.setItem(RECORDS_KEY, JSON.stringify(sortedList));
-    return { ok: true, saved: sortedList, trimmed: sortedList.length < list.length };
-  } catch (e) {
-    console.warn('[storage] 记录写入失败，裁剪后重试', e);
-    const trimmed = sortedList.slice(0, Math.floor(MAX_RECORDS / 2));
-    // F08：配额不足降级为最近 1000 条时，若新提交的旧记录本身不在裁剪后结果内，不破坏原盘也不报假成功
-    if (mustContainId && !trimmed.some((r) => r.id === mustContainId)) {
-      showToast('本地存储已满且该旧记录不在最近保留范围内，未能保存，建议先导出备份', 6000);
-      return { ok: false, reason: 'dropped' };
+    localStorage.setItem(RECORDS_KEY, payload);
+    if (sleepStore.getState().lastWriteQuotaError) {
+      sleepStore.setState({ lastWriteQuotaError: false });
     }
-    try {
-      localStorage.setItem(RECORDS_KEY, JSON.stringify(trimmed));
-      showToast('本地存储已满，已保留最近的记录，建议在【偏好】中导出备份', 6000);
-      return { ok: true, saved: trimmed, trimmed: true };
-    } catch (e2) {
-      console.warn('[storage] 裁剪后仍写入失败', e2);
-      showToast('本地存储写入失败，请导出备份后清理空间', 6000);
+    return { ok: true, saved: sortedList, trimmed: false };
+  } catch (e) {
+    if (!isQuotaExceededError(e)) {
+      console.warn('[storage] 记录写入失败（非配额异常，已保留原数据不裁剪）', e);
+      showToast('本地存储写入失败，原记录已保留，请稍后重试', 6000);
       return { ok: false, reason: 'error' };
     }
+    // 仅在确认为配额不足时尝试回收可再生临时缓存并重存完整列表；绝不未经用户确认自动裁剪历史记录
+    const freed = reclaimRegenerableCaches();
+    if (freed > 0) {
+      try {
+        localStorage.setItem(RECORDS_KEY, payload);
+        if (sleepStore.getState().lastWriteQuotaError) {
+          sleepStore.setState({ lastWriteQuotaError: false });
+        }
+        showToast('存储紧张：已自动清理临时缓存并完整保存睡眠记录', 4500);
+        return { ok: true, saved: sortedList, trimmed: false };
+      } catch (e2) {
+        console.warn('[storage] 清理临时缓存后仍配额不足（保留原数据不裁剪）', e2);
+      }
+    } else {
+      console.warn('[storage] 本地存储配额不足（保留原数据不裁剪）', e);
+    }
+    sleepStore.setState({ lastWriteQuotaError: true });
+    showToast('本地存储空间不足，写入失败，原记录已完整保留；请前往【数据备份】导出备份后再清理空间', 6000);
+    return { ok: false, reason: 'quota' };
   }
 }
 
@@ -144,6 +222,7 @@ function commitRecords(
   mustContainId?: string,
 ): CommitStatus {
   if (isStoragePersistFrozen()) return 'failed';
+  if (!guardRecordsWritable()) return 'failed';
   if (!sleepStore.getState().hydrated) {
     // 尚未水合时只排队等待回放落盘，不提前宣称已持久化，避免磁盘写失败造成内存/磁盘分裂与假成功
     preHydrateOps.push({ apply: deferredOp ?? (() => next), mustContainId, onPersisted });
@@ -152,21 +231,20 @@ function commitRecords(
   const prev = sleepStore.getState().records;
   if (skipNextPersist) {
     skipNextPersist = false;
-    const capped = sortByDateDesc(next).slice(0, MAX_RECORDS);
-    if (mustContainId && !capped.some((r) => r.id === mustContainId)) {
-      showToast(`该记录日期早于当前保留范围，未能保存（最多保留最近 ${MAX_RECORDS} 条记录）`, 6000);
+    const sorted = sortByDateDesc(next);
+    if (sorted.length > MAX_SLEEP_RECORDS) {
+      showToast(`记录条数超过上限（${MAX_SLEEP_RECORDS} 条），未能保存，请先导出备份并手动清理较早记录`, 6000);
       return 'failed';
     }
-    sleepStore.setState({ records: capped });
+    sleepStore.setState({ records: sorted });
     return 'persisted';
   }
   const res = persistRecordsList(next, mustContainId);
   if (!res.ok) {
-    // 写盘失败或新记录被保留策略裁掉时保持原内存态，保证页面与磁盘一致，避免假成功
+    // 写盘失败时保持原内存态，保证页面与磁盘一致，避免假成功
     sleepStore.setState({ records: prev });
     return 'failed';
   }
-  // R5：内存态严格对齐实际落盘集合（含 2000 上限与配额裁剪后的 1000 条），消除磁盘与内存不一致
   sleepStore.setState({ records: res.saved });
   return 'persisted';
 }
@@ -193,6 +271,30 @@ async function hydrateSleepStoreImpl(): Promise<void> {
     const r = await mod.loadAndMigrateRecords();
     const pending = preHydrateOps;
     preHydrateOps = [];
+    if (r.corrupted) {
+      const backupSaved = !!r.corruptedBackupSaved;
+      const baseMsg = backupSaved
+        ? '检测到本地记录格式异常，原始数据已保留并另存备份；已进入只读保护模式'
+        : '检测到本地记录格式异常（未能另存备份），已进入只读保护模式以保留原磁盘数据';
+      skipNextPersist = true;
+      sleepStore.setState({
+        records: [],
+        hydrated: true,
+        loadFault: { kind: 'corrupted', backupSaved, message: baseMsg },
+      });
+      showToast(
+        pending.length > 0
+          ? `${baseMsg}，启动期间的待保存操作已取消以防覆盖原数据`
+          : `${baseMsg}；可前往【偏好 → 数据备份】导出原始数据或重试`,
+        6500,
+      );
+      return;
+    }
+
+    // 正常读盘后先解除只读故障状态，再执行后续迁移落盘或启动期排队回放
+    if (sleepStore.getState().loadFault !== null) {
+      sleepStore.setState({ loadFault: null });
+    }
     let finalRecords = r.records;
     if (pending.length > 0) {
       for (const op of pending) {
@@ -200,12 +302,8 @@ async function hydrateSleepStoreImpl(): Promise<void> {
       }
     }
     if (r.needsPersist || pending.length > 0) skipNextPersist = false;
-    if ((r.skipFirstPersist || r.corrupted) && pending.length === 0) skipNextPersist = true;
-    if (r.corrupted) {
-      showToast('检测到本地数据异常，原始数据已备份；本次以空数据启动', 6000);
-    }
+    if (r.skipFirstPersist && pending.length === 0) skipNextPersist = true;
     const markMigrationsAfterPersist = async () => {
-      if (r.corrupted) return;
       if (r.needsDateMigrationMark) {
         // 影子档案写盘失败时不落全局日期标记；因记录已自带 dateSchema='night-v1'，下次冷启动仅安全重试影子迁移而不二次偏移记录
         const shadowOk = migrateShadowDateKeys(r.migrationChronotype ?? 'night');
@@ -216,10 +314,10 @@ async function hydrateSleepStoreImpl(): Promise<void> {
         markScoreSchemaDone();
       }
     };
-    if ((r.needsPersist && !r.corrupted) || pending.length > 0) {
+    if (r.needsPersist || pending.length > 0) {
       const res = persistRecordsList(finalRecords);
       if (res.ok) {
-        sleepStore.setState({ records: res.saved, hydrated: true });
+        sleepStore.setState({ records: res.saved, hydrated: true, loadFault: null });
         await markMigrationsAfterPersist();
         for (const op of pending) {
           if (op.mustContainId && !res.saved.some((rec) => rec.id === op.mustContainId)) {
@@ -230,19 +328,25 @@ async function hydrateSleepStoreImpl(): Promise<void> {
         }
       } else {
         // 回放落盘失败：回退到磁盘真实已读记录，不保留未落盘记录也不提前置任何迁移标记
-        sleepStore.setState({ records: r.records, hydrated: true });
+        sleepStore.setState({ records: r.records, hydrated: true, loadFault: null });
       }
     } else {
-      sleepStore.setState({ records: finalRecords, hydrated: true });
+      sleepStore.setState({ records: finalRecords, hydrated: true, loadFault: null });
       await markMigrationsAfterPersist();
     }
   } catch (e) {
     console.error('[hydrate] 补水失败：', e);
-    // 补水本身异常时绝不用空数组回放覆写原磁盘数据，保留只读空壳防止历史记录被抹空
+    // 补水本身异常时进入独立只读保护态，绝不用空数组或后续保存覆写原磁盘数据
+    const hadPending = preHydrateOps.length > 0;
     preHydrateOps = [];
     skipNextPersist = true;
-    sleepStore.setState({ hydrated: true });
-    showToast('本地数据加载失败，本次以空数据启动（不会覆盖原数据）；重启可重试', 6000);
+    const msg = '本地记录读取失败，已进入只读保护模式（不会覆盖原数据）；请稍后重试或前往【数据备份】处理';
+    sleepStore.setState({
+      records: [],
+      hydrated: true,
+      loadFault: { kind: 'read-error', backupSaved: false, message: msg },
+    });
+    showToast(hadPending ? `${msg}，启动期间的待保存操作已取消` : msg, 6500);
   }
   try {
     const travel = loadTravelState();
@@ -252,6 +356,108 @@ async function hydrateSleepStoreImpl(): Promise<void> {
   } catch {
     /* 无旅行状态 */
   }
+}
+
+/** 显式重试加载本地记录（用于只读保护模式下恢复可读状态） */
+export async function retryHydrateSleepStore(): Promise<boolean> {
+  const mod = await import('../utils/recordsHydrate');
+  mod.resetRecordsHydrateCache();
+  await hydrateSleepStore();
+  const recovered = sleepStore.getState().loadFault === null;
+  if (recovered) {
+    showToast(`已重新加载本地睡眠记录（共 ${sleepStore.getState().records.length} 条）`);
+  }
+  return recovered;
+}
+
+/** 读取未修改的原始睡眠记录字符串（优先主存储键，其次损坏副本键），供用户导出抢救 */
+export function readRawSleepRecordsForRecovery(): { sourceKey: string; raw: string } | null {
+  try {
+    const primary = localStorage.getItem(RECORDS_KEY);
+    if (primary !== null) return { sourceKey: RECORDS_KEY, raw: primary };
+  } catch {
+    /* fall through to backup key */
+  }
+  try {
+    const backup = localStorage.getItem(CORRUPTED_BACKUP_KEY);
+    if (backup !== null) return { sourceKey: CORRUPTED_BACKUP_KEY, raw: backup };
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+export interface PruneRecordsPreview {
+  totalCount: number;
+  keepCount: number;
+  removeCount: number;
+  oldestRemovedDate: string | null;
+  newestRemovedDate: string | null;
+}
+
+/** 预览保留最近 keepCount 条记录时将受影响的旧记录条数与日期范围（纯计算，不改动数据） */
+export function previewPruneOldestRecords(
+  keepCount: number,
+  records: SleepRecord[] = sleepStore.getState().records,
+): PruneRecordsPreview {
+  const sorted = sortByDateDesc(records);
+  const safeKeep = Math.max(0, Math.min(sorted.length, Math.floor(keepCount)));
+  const removed = sorted.slice(safeKeep);
+  if (removed.length === 0) {
+    return {
+      totalCount: sorted.length,
+      keepCount: sorted.length,
+      removeCount: 0,
+      oldestRemovedDate: null,
+      newestRemovedDate: null,
+    };
+  }
+  return {
+    totalCount: sorted.length,
+    keepCount: safeKeep,
+    removeCount: removed.length,
+    oldestRemovedDate: removed[removed.length - 1].date,
+    newestRemovedDate: removed[0].date,
+  };
+}
+
+/** 在明确展示受影响条数与日期范围并经用户确认后，按需清理最早记录以释放本地存储空间 */
+export async function pruneOldestRecordsWithConfirm(keepCount: number): Promise<boolean> {
+  if (!sleepStore.getState().hydrated) {
+    showToast('本地数据正在加载，请稍后再试');
+    return false;
+  }
+  if (!guardRecordsWritable() || !guardChronotypeConsistent()) return false;
+  const sorted = sortByDateDesc(sleepStore.getState().records);
+  const preview = previewPruneOldestRecords(keepCount, sorted);
+  if (preview.removeCount <= 0) {
+    showToast('当前记录数量未超出保留目标，无需清理');
+    return false;
+  }
+  const rangeText =
+    preview.oldestRemovedDate && preview.newestRemovedDate
+      ? preview.oldestRemovedDate === preview.newestRemovedDate
+        ? preview.oldestRemovedDate
+        : `${preview.oldestRemovedDate} 至 ${preview.newestRemovedDate}`
+      : '未知日期范围';
+  const confirmed = await confirmDialog({
+    title: '确认清理较早睡眠记录',
+    message:
+      `将永久移除最早 ${preview.removeCount} 条记录（${rangeText}），保留最近 ${preview.keepCount} 条记录。` +
+      '建议先导出全量 JSON 备份再继续，确定清理？',
+    confirmText: '确认清理',
+    danger: true,
+  });
+  if (!confirmed) return false;
+
+  const kept = sorted.slice(0, preview.keepCount);
+  skipNextPersist = false;
+  const status = commitRecords(kept);
+  if (status !== 'persisted') return false;
+  clearUndoState();
+  pruneShadowEntries(new Set(nightsOnly(kept).map((r) => r.date)));
+  showToast(`已清理最早 ${preview.removeCount} 条记录，当前保留最近 ${kept.length} 条`);
+  return true;
 }
 
 function applyRecordMutationDerivedEffects(
@@ -470,6 +676,7 @@ export function replaceSleepRecords(next: SleepRecord[]): boolean {
     showToast('本地数据正在加载，请稍后再试');
     return false;
   }
+  if (!guardRecordsWritable()) return false;
   const stamped = next.map(stampNightDateSchema);
   const applyEffects = (persisted: SleepRecord[]) => {
     clearUndoState();
@@ -493,6 +700,7 @@ export function replaceSleepRecords(next: SleepRecord[]): boolean {
  */
 export function switchChronotypeAtomic(nextChronotype: Chronotype): boolean {
   if (isStoragePersistFrozen()) return false;
+  if (!guardRecordsWritable()) return false;
   const prevProfileChronotype = (profileStore.getState().profile.chronotype ?? 'night') as Chronotype;
   const desync = sleepStore.getState().chronotypeDesync;
   if (!desync && nextChronotype === prevProfileChronotype) return true;
@@ -561,6 +769,7 @@ export async function importLegacyRecords(imported: SleepRecord[]): Promise<bool
     showToast('本地数据正在加载，请稍后再导入');
     return false;
   }
+  if (!guardRecordsWritable()) return false;
   const chronotype = profileStore.getState().profile.chronotype ?? 'night';
   const currentCount = sleepStore.getState().records.length;
   const migratedImport = migrateRecordDatesToNightKey(imported, chronotype).records;
@@ -626,6 +835,7 @@ export async function resetToDemoData(): Promise<boolean> {
     showToast('本地数据正在加载，请稍后再试');
     return false;
   }
+  if (!guardRecordsWritable()) return false;
   const currentCount = sleepStore.getState().records.length;
   const confirmed = await confirmDialog({
     title: '恢复示例数据',

@@ -653,25 +653,49 @@ describe('二轮复核边界故障注入回归（R1–R7 + 并发补水 + 影子
     expect(musicStore.getState().favorites.map((t) => t.rawId)).toEqual(['old']);
   });
 
-  it('R5：配额触发裁剪重试（1200 → 1000）成功后，内存与磁盘严格同步为相同的 1000 条记录', () => {
+  it('R5：存储配额不足时优先回收可再生缓存并完整落盘，无法写入时保持内存与原盘一致绝不自动裁剪历史', () => {
+    const existing = [mkRecord('keep-orig', '2026-12-01', { dateSchema: 'night-v1' })];
+    localStorage.setItem('somnacare_sleep_records', JSON.stringify(existing));
+    sleepStore.setState({ records: existing, hydrated: true });
+
     const many: SleepRecord[] = Array.from({ length: 1200 }, (_, i) => {
       const d = new Date(2026, 0, 1 + (i % 365));
       const ds = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       return mkRecord(`rec-${i}`, ds, { dateSchema: 'night-v1' });
     });
+
+    // 场景 A：无可回收缓存且写入始终触发配额异常 → 绝不自动裁成 1000 条，原盘与内存严格保持 existing
     const origSetItem = localStorage.setItem.bind(localStorage);
-    vi.spyOn(globalThis.localStorage, 'setItem').mockImplementation((k: string, v: string) => {
+    const spyA = vi.spyOn(globalThis.localStorage, 'setItem').mockImplementation((k: string, v: string) => {
       if (k === 'somnacare_sleep_records' && (JSON.parse(v) as unknown[]).length > 1000) {
-        throw new Error('QuotaExceededError');
+        const err = new Error('QuotaExceededError');
+        err.name = 'QuotaExceededError';
+        throw err;
       }
       origSetItem(k, v);
     });
+    expect(replaceSleepRecords(many)).toBe(false);
+    expect(sleepStore.getState().lastWriteQuotaError).toBe(true);
+    expect(sleepStore.getState().records.map((r) => r.id)).toEqual(['keep-orig']);
+    expect((JSON.parse(localStorage.getItem('somnacare_sleep_records') || '[]') as SleepRecord[]).map((r) => r.id)).toEqual(['keep-orig']);
+    spyA.mockRestore();
 
+    // 场景 B：存在可再生临时缓存，清理缓存后空间恢复 → 完整落盘全部 1200 条无裁剪
+    localStorage.setItem('somnacare_analysis_v1', 'x'.repeat(2000));
+    vi.spyOn(globalThis.localStorage, 'setItem').mockImplementation((k: string, v: string) => {
+      if (k === 'somnacare_sleep_records' && localStorage.getItem('somnacare_analysis_v1') !== null) {
+        const err = new Error('QuotaExceededError');
+        err.name = 'QuotaExceededError';
+        throw err;
+      }
+      origSetItem(k, v);
+    });
     expect(replaceSleepRecords(many)).toBe(true);
+    expect(localStorage.getItem('somnacare_analysis_v1')).toBeNull();
     const disk = JSON.parse(localStorage.getItem('somnacare_sleep_records') || '[]') as SleepRecord[];
-    expect(disk).toHaveLength(1000);
-    expect(sleepStore.getState().records).toHaveLength(1000);
-    expect(sleepStore.getState().records.map((r) => r.id)).toEqual(disk.map((r) => r.id));
+    expect(disk).toHaveLength(1200);
+    expect(sleepStore.getState().records).toHaveLength(1200);
+    expect(sleepStore.getState().lastWriteQuotaError).toBe(false);
   });
 
   it('R6：评分迁移写盘失败时不提前置 v2 标记，空间恢复后冷重启自动完成重打分', async () => {

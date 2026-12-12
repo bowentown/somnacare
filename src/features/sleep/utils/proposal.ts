@@ -15,7 +15,7 @@ import { SleepRecord } from '../../../shared/types/sleep';
 import { circularMedian, shortArc, clockMinutes } from '../../../shared/utils/clockMath';
 import { nightsOnly } from './recordFilter';
 import { fitSleepModel, modelWindowStart } from './sleepModel';
-import { nightKeyOfBed } from '../../../shared/utils/dateUtils';
+import { calendarDayDiff, nightKeyOfBed, toLocalDateString } from '../../../shared/utils/dateUtils';
 import { registerUsageClearListener, type UsageDay } from './usageSignal';
 
 export interface Proposal {
@@ -91,10 +91,10 @@ export function computeProposalTraced(input: ProposalInput): { proposal: Proposa
 
   // 陈旧防御（第 37 轮）：usage 缓存长期未刷新时（久不开 App/查询失败回退
   // 旧缓存），提议可能指向好几天前的那晚——"补发旧账"没有确认价值。
-  // 超过 3 天的目标夜直接不提议（模型路径的窗口本身锚定 now，无此问题）
-  const today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const target0 = new Date(targetDate + 'T00:00:00').getTime();   // 夜归属锚
-  if ((today0 - target0) / 86400000 > 3) return { proposal: null, block: `目标夜 ${targetDate} 已超过 3 天（陈旧缓存），不补发旧账` };
+  // 超过 3 个自然日的目标夜直接不提议（按自然日差计算，避免夏令时 25h 日把恰好 3 天前的夜误判为 >3 天）
+  if (calendarDayDiff(targetDate, toLocalDateString(now)) > 3) {
+    return { proposal: null, block: `目标夜 ${targetDate} 已超过 3 天（陈旧缓存），不补发旧账` };
+  }
 
   // gate 4：已有夜睡记录 → 不提议。必须只看夜睡——小睡与夜睡共存是合法状态
   // （mergeRecord 契约），下午记了午睡不该把"昨晚还没确认"的提议挡掉

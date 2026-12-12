@@ -129,12 +129,12 @@ registerBackupSlice<unknown>({
   storageKeys: ['somnacare_intervention_v1'],
   exportSlice: () => {
     const raw = localStorage.getItem('somnacare_intervention_v1');
-    if (!raw) return undefined;
-    try {
-      return JSON.parse(raw);
-    } catch {
-      return undefined;
+    if (raw === null) return undefined;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') {
+      throw new Error('corrupted-intervention-slice');
     }
+    return parsed;
   },
   importSlice: (data) => {
     if (data && typeof data === 'object') {
@@ -149,12 +149,12 @@ registerBackupSlice<unknown>({
   storageKeys: ['somnacare_pet_stimulus_guard'],
   exportSlice: () => {
     const raw = localStorage.getItem('somnacare_pet_stimulus_guard');
-    if (!raw) return undefined;
-    try {
-      return JSON.parse(raw);
-    } catch {
-      return undefined;
+    if (raw === null) return undefined;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') {
+      throw new Error('corrupted-pet-stimulus-guard-slice');
     }
+    return parsed;
   },
   importSlice: (data) => {
     if (data && typeof data === 'object') {
@@ -169,29 +169,27 @@ registerBackupSlice<{ excludedPkgs: string[] }>({
   storageKeys: ['somnacare_ad_skip_excluded'],
   exportSlice: () => {
     const raw = localStorage.getItem('somnacare_ad_skip_excluded');
-    if (!raw) return undefined;
-    try {
-      const parsed = JSON.parse(raw);
-      const list = Array.isArray(parsed)
-        ? parsed
-        : parsed &&
-            typeof parsed === 'object' &&
-            Array.isArray((parsed as { excludedPkgs?: unknown }).excludedPkgs)
-          ? (parsed as { excludedPkgs: unknown[] }).excludedPkgs
-          : null;
-      if (!list) return undefined;
-      const clean = Array.from(
-        new Set(
-          list
-            .filter((v): v is string => typeof v === 'string')
-            .map((v) => v.trim())
-            .filter(Boolean),
-        ),
-      ).sort();
-      return { excludedPkgs: clean };
-    } catch {
-      return undefined;
+    if (raw === null) return undefined;
+    const parsed: unknown = JSON.parse(raw);
+    const list = Array.isArray(parsed)
+      ? parsed
+      : parsed &&
+          typeof parsed === 'object' &&
+          Array.isArray((parsed as { excludedPkgs?: unknown }).excludedPkgs)
+        ? (parsed as { excludedPkgs: unknown[] }).excludedPkgs
+        : null;
+    if (!list) {
+      throw new Error('corrupted-ad-skip-slice');
     }
+    const clean = Array.from(
+      new Set(
+        list
+          .filter((v): v is string => typeof v === 'string')
+          .map((v) => v.trim())
+          .filter(Boolean),
+      ),
+    ).sort();
+    return { excludedPkgs: clean };
   },
   importSlice: (data) => {
     if (!data || typeof data !== 'object') return;

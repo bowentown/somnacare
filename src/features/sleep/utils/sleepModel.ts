@@ -24,9 +24,10 @@
  * 后者（数据不足跑不了模型）才允许回退。
  */
 
+import { localCalendarClockMs, nightKeyOfBed } from '../../../shared/utils/dateUtils';
+
 // ── 参数表（实施规格书 §3，照抄不改）──
 export const BINS = 96;               // 15 分钟 × 96 = 24h
-const BIN_MS = 15 * 60 * 1000;
 const A_W = 2.5;                      // λ_awake ~ Gamma(2.5, 1)（论文：mean = var = 2.5）
 const B_W = 1.0;
 const BETA_S = 20.0;                  // λ_sleep ~ Exp(20)（论文 "very large"）
@@ -141,11 +142,11 @@ export function modelWindowStart(now: number, chronotype: 'night' | 'day', habit
   return recentWindowStart(now, windowStartHour(chronotype, habitBedMin, habitWakeMin));
 }
 
-/** 最近一次「本地 ws 点整」≤ now 的时刻 */
+/** 最近一次「本地 ws 点整」≤ now 的时刻（按本地日历字段回退 1 天，避免夏令时切换日偏移 ±1h） */
 function recentWindowStart(now: number, wsHour: number): number {
   const d = new Date(now);
-  const candidate = new Date(d.getFullYear(), d.getMonth(), d.getDate(), wsHour, 0, 0, 0).getTime();
-  return candidate <= now ? candidate : candidate - 86400000;
+  const candidate = localCalendarClockMs(d, 0, wsHour, 0);
+  return candidate <= now ? candidate : localCalendarClockMs(d, -1, wsHour, 0);
 }
 
 function pad(n: number): string {
@@ -155,17 +156,10 @@ function clockStr(ms: number): string {
   const d = new Date(ms);
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
-function dateStr(ms: number): string {
-  const d = new Date(ms);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
 
-/** 夜归属日历日（第 51 轮口径统一，§dateUtils）：夜作息就寝 <12:00 归前一天，
- *  白天作息自然日分桶——与原生聚合同源 */
+/** 夜归属日历日（复用共享 nightKeyOfBed，按本地日历字段平移，夏令时安全） */
 function nightKey(bedtimeMs: number, chronotype: 'night' | 'day'): string {
-  const d = new Date(bedtimeMs);
-  const shift = chronotype === 'day' ? 0 : d.getHours() < 12 ? 1 : 0;
-  return dateStr(d.getTime() - shift * 86400000);
+  return nightKeyOfBed(bedtimeMs, chronotype);
 }
 
 function median3(a: number[]): number {
@@ -179,9 +173,20 @@ export function fitSleepModel(input: SleepModelInput): SleepModelOutcome {
   // ── 1) 分窗分桶：只数亮屏次数，时长刻意丢弃 ──
   const wsHour = windowStartHour(chronotype, input.habitBedMin, input.habitWakeMin);
   const windowStart0 = recentWindowStart(now, wsHour);
-  // 逐日锚点按精确 24h 回推，不处理 DST——中国时区无夏令时；跨 DST 地区
-  // 历史窗的本地起点会漂移 ±1h（模型分层 σ=1h 会放大为该夜被闸门排除）
-  const spanStart = windowStart0 - (FIT_DAYS - 1) * 86400000;
+  // 逐日窗口起点按本地日历回推（区隔自然日移动与固定 24h 经过时长，夏令时 23h/25h 切换夜保持预期本地钟点）
+  const ws0Date = new Date(windowStart0);
+  const windowStarts: number[] = Array.from({ length: FIT_DAYS }, (_, di) =>
+    localCalendarClockMs(ws0Date, -di, wsHour, 0),
+  );
+  const nextWindowStart0 = localCalendarClockMs(ws0Date, 1, wsHour, 0);
+  const binToEpoch = (di: number, bin: number): number =>
+    localCalendarClockMs(ws0Date, -di, wsHour, bin * 15);
+  const localWallBin = (ms: number): number => {
+    const d = new Date(ms);
+    const relMin = (((d.getHours() * 60 + d.getMinutes() - wsHour * 60) % 1440) + 1440) % 1440;
+    return Math.min(BINS - 1, Math.max(0, Math.floor(relMin / 15)));
+  };
+  const spanStart = windowStarts[FIT_DAYS - 1];
 
   const days: DayData[] = [];
   for (let i = 0; i < FIT_DAYS; i++) {
@@ -190,15 +195,25 @@ export function fitSleepModel(input: SleepModelInput): SleepModelOutcome {
   }
   for (const e of events) {
     if (!(e >= spanStart && e <= observedUntil)) continue;
-    const idx = Math.floor((e - windowStart0) / 86400000);           // 当前窗=0，往前递减（e ≥ spanStart ⇒ idx ∈ [-(FIT_DAYS-1), 0]）
-    const di = -idx;                                                  // ★ 0 = 当前窗——下游 ob0/target 都按此约定
-    if (di < 0 || di >= FIT_DAYS) continue;
-    const dayStart = windowStart0 - di * 86400000;
-    const bin = Math.min(BINS - 1, Math.max(0, Math.floor((e - dayStart) / BIN_MS)));
+    // 精确定位本地自然日窗口 di（0 = 当前窗，往前递增），避免夏令时边界串窗
+    let di = 0;
+    if (e < windowStarts[0]) {
+      di = Math.min(FIT_DAYS - 1, Math.max(1, Math.ceil((windowStarts[0] - e) / 86400000)));
+      while (di > 0 && e >= windowStarts[di - 1]) di--;
+      while (di < FIT_DAYS - 1 && e < windowStarts[di]) di++;
+    }
+    const winEnd = di === 0 ? nextWindowStart0 : windowStarts[di - 1];
+    if (e < windowStarts[di] || e >= winEnd) continue;
+    const bin = localWallBin(e);
     days[di].counts[bin] += 1;
   }
-  // 观测截止：当前窗只统计到 observedUntil 为止的桶
-  const ob0 = Math.max(0, Math.min(BINS, Math.floor((observedUntil - windowStart0) / BIN_MS) + 1));
+  // 观测截止：当前窗只统计到 observedUntil 为止的本地钟点桶
+  const ob0 =
+    observedUntil < windowStarts[0]
+      ? 0
+      : observedUntil >= nextWindowStart0
+        ? BINS
+        : Math.max(0, Math.min(BINS, localWallBin(observedUntil) + 1));
   days[0].ob = ob0;
 
   // ln(k!) 表（懒建到最大计数）
@@ -352,11 +367,11 @@ export function fitSleepModel(input: SleepModelInput): SleepModelOutcome {
   // 起床者约在 04:00 前生效）。更近的凌晨（04:00–06:30）仍可能产出"截至
   // 此刻"的提议——真早起与起夜后接着睡在屏幕数据上不可区分（信息论边界），
   // 由提议卡的"截至此刻"标注 + 用户自行判断兜底。
-  const targetOk = (a: Assign, winStartMs: number, dayIdx: number): boolean => {
+  const targetOk = (a: Assign, dayIdx: number): boolean => {
     const dur = a.ta - a.ts;
     if (dur < NIGHT_MIN_BINS || dur > NIGHT_MAX_BINS) return false;
     if (Math.abs(a.ts - medTs) > NIGHT_DEV_BINS) return false;      // 就寝侧紧（信号弱）
-    const wakeEpoch = winStartMs + a.ta * BIN_MS;
+    const wakeEpoch = binToEpoch(dayIdx, a.ta);
     // 拟合起床越过观测末端太多 = 该夜还没结束（wake 由先验编造）。
     // 容差 45min：刚醒来几分钟内打开 App（最高频场景）时，拟合 wake
     // 与观测末端的几十分钟偏差是泊松噪声的正常范围；真还在睡时
@@ -377,25 +392,9 @@ export function fitSleepModel(input: SleepModelInput): SleepModelOutcome {
     const d0 = days[0];
     const a0Idx = activeIdx.indexOf(0);
     const a1Idx = activeIdx.indexOf(1);
-    if (a0Idx >= 0 && d0.totalK >= TARGET_MIN_EVENTS && targetOk(assigns[a0Idx], windowStart0, 0)) {
+    if (a0Idx >= 0 && d0.totalK >= TARGET_MIN_EVENTS && targetOk(assigns[a0Idx], 0)) {
       targetIdx = 0;   // 早晨主场景：昨晚就落在当前窗
     } else {
-      // 当前窗无有效夜（通宵/窗口刚滚动/夜未结束）→ 用最近一个【完整】窗。
-      // 回退门 = "此刻醒着"：观测末 2h 的事件数（≥4 ≈ 清醒率下限）。
-      // 用户正拿着手机 = 醒着的硬证据；凌晨还在睡时尾部近零，不回退——
-      // 绝不把前晚当昨晚。旧条件（同一日历日且未到就寝时刻）有死区：
-      // 00:00–wsHour 之间 sameCalDay 恒 false，散布作息用户整个上午
-      // 拿不到提议（真机 10-14 12:33 实测）。起夜解锁的误放行由
-      // gate 4/6（已记录/已处理）兜底。
-      // 回退门（两条，替代旧的日历日条件——其死区让用户整个上午拿不到提议）：
-      //  a) 观测尾 2h ≥4 事件 = 此刻醒着的硬证据（凌晨还在睡时尾部近零）；
-      //  b) now 在窗内"睡眠带"（拟合就寝→起床圆周区间）外 = 白天/傍晚，
-      //     提"昨夜"语义清晰。通宵到凌晨时 now 落在睡眠带内（该睡了 /
-      //     还在熬），提"昨夜"会被读成"今晚"——拒绝。
-      //  a) 的取数必须按【绝对时间的最近 2h】跨窗拼接：ws 滚动后几分钟，
-      //  当前窗只观测了十几分钟，结构上凑不齐 4 事件——真机 10-14 16:12
-      //  实测（习惯先验 ws=16:00，16:12 打开）整个"刚过滚动点"的下午
-      //  全是死区。缺的桶从上一窗（必已完整观测）的末尾补齐。
       const ob0c = Math.min(d0.ob, BINS);
       let tailEvents = 0;
       const take0 = Math.min(8, ob0c);
@@ -404,14 +403,14 @@ export function fitSleepModel(input: SleepModelInput): SleepModelOutcome {
         const d1t = days[1];
         for (let b = BINS - (8 - take0); b < BINS; b++) tailEvents += d1t.counts[b];
       }
-      const nowBin = Math.floor(((now - windowStart0) % 86400000 + 86400000) % 86400000 / BIN_MS);
+      const nowBin = localWallBin(now);
       const inSleepBand = medTs < medTa
         ? nowBin >= medTs && nowBin < medTa
         : nowBin >= medTs || nowBin < medTa;   // 跨午夜回绕
       if (tailEvents >= 4 && !inSleepBand
           && days[1].ob === BINS && a1Idx >= 0
           && days[1].totalK >= TARGET_MIN_EVENTS
-          && targetOk(assigns[a1Idx], windowStart0 - 86400000, 1)) {
+          && targetOk(assigns[a1Idx], 1)) {
         targetIdx = 1;
       }
     }
@@ -422,8 +421,8 @@ export function fitSleepModel(input: SleepModelInput): SleepModelOutcome {
   const targetDay = days[targetIdx];
   const target = assigns[activeIdx.indexOf(targetIdx)];
 
-  const rawBedMs = windowStart0 - targetIdx * 86400000 + target.ts * BIN_MS;
-  const rawWakeMs = windowStart0 - targetIdx * 86400000 + target.ta * BIN_MS;
+  const rawBedMs = binToEpoch(targetIdx, target.ts);
+  const rawWakeMs = binToEpoch(targetIdx, target.ta);
 
   // ── 6) 分钟级边界精准对齐（v1.43.2）──
   // 贝叶斯切换点只输出 15 分钟整桶边界（:00/:15/:30/:45）。在全局锁定主睡眠段（已抗起夜）后，

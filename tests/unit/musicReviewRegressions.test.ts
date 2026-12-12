@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  __flushMusicControllerTasksForTest,
   __resetMusicControllerCacheForTest,
   cacheTrackOffline,
   changeMusicQuality,
@@ -57,10 +58,13 @@ function makeTrack(overrides: Partial<MusicTrack> & { id: string }): MusicTrack 
 
 describe('music review regressions (M03–M21 & R03/R05/R07/R09)', () => {
   beforeEach(async () => {
+    vi.useRealTimers();
+    await __flushMusicControllerTasksForTest({ cancelLyrics: true });
     vi.restoreAllMocks();
     delete (globalThis as any).window?.Capacitor;
     __resetMusicControllerCacheForTest();
     await musicBridgeClearCache();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}', { status: 200 }));
     musicStore.setState({
       sources: [],
       activeSourceId: null,
@@ -93,7 +97,10 @@ describe('music review regressions (M03–M21 & R03/R05/R07/R09)', () => {
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    vi.useRealTimers();
+    await __flushMusicControllerTasksForTest({ cancelLyrics: true });
+    __resetMusicControllerCacheForTest();
     vi.restoreAllMocks();
     if ((globalThis as any).window) {
       delete (globalThis as any).window.Capacitor;

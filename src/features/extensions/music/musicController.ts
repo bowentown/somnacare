@@ -93,6 +93,9 @@ let currentPlayedFromStreamCache = false;
 let currentStreamCacheKey = '';
 let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
 let prefetchedSeq = 0;
+/** 当前在途后台歌词拉取的取消控制器与句柄（切歌/停止/测试重置时立即中止旧曲歌词网络请求，防止跨曲跨用例泄露） */
+let lyricFetchAbort: AbortController | null = null;
+let inflightLyricTask: Promise<void> = Promise.resolve();
 /** 与原生 MusicPlaybackService 共享同步的 Fisher-Yates 真洗牌牌堆（一轮不重复 + 上一首可回退） */
 let shuffleOrder: string[] = [];
 /** 跨轮真实已听历史与前进回放栈（M19：跨轮重洗后「上一首」仍精确回到刚听完的那一首） */
@@ -450,6 +453,13 @@ export async function prewarmActiveSource(): Promise<void> {
   }
 }
 
+function cancelInflightLyricFetch(): void {
+  if (lyricFetchAbort) {
+    lyricFetchAbort.abort();
+    lyricFetchAbort = null;
+  }
+}
+
 function startTrackLyricFetch(
   source: MusicSourceConfig | undefined,
   track: MusicTrack,
@@ -457,55 +467,66 @@ function startTrackLyricFetch(
   isCached: boolean,
   cachedLyrics: LyricLine[] | undefined,
 ): void {
+  cancelInflightLyricFetch();
   const isPrivateSource = isPrivateMusicTrack(track, source);
   if (cachedLyrics) {
     pushLyricsToNative(track.id, cachedLyrics, 0);
     return;
   }
-  void (async () => {
-    if (isCached) {
-      const localPayload = await musicBridgeReadCachedLyric(track.id);
-      if (seq !== playSeq) return;
-      const { lines: localLines, mainRaw } = parseCachedLyricBundle(localPayload);
-      if (localLines.length > 0) {
-        putCachedLyric(track.id, localLines);
-        musicStore.setState({ lyrics: localLines, lyricsLoading: false });
-        pushLyricsToNative(track.id, localLines, musicStore.getState().lyricOffsetMs);
-        // 兼容旧版已缓存的无译文外语歌词：在线时后台静默补拉官方双语并回写离线歌词包
-        if (
-          !isPrivateSource &&
-          countTranslatedLines(localLines) === 0 &&
-          isForeignLyricText(mainRaw) &&
-          !bilingualCheckedTrackIds.has(track.id)
-        ) {
-          bilingualCheckedTrackIds.add(track.id);
-          const enriched = await fetchTrackLyricBundle(source, track, { isCached: false });
-          if (seq !== playSeq) return;
-          const enrichedLines = mergeBilingualLrc(enriched.main, enriched.translation);
-          if (countTranslatedLines(enrichedLines) > 0) {
-            putCachedLyric(track.id, enrichedLines);
-            musicStore.setState({ lyrics: enrichedLines });
-            pushLyricsToNative(track.id, enrichedLines, musicStore.getState().lyricOffsetMs);
-            void musicBridgeCacheLyric(track.id, JSON.stringify(enriched));
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  lyricFetchAbort = ctrl;
+  const signal = ctrl?.signal;
+  const task = (async () => {
+    try {
+      if (isCached) {
+        const localPayload = await musicBridgeReadCachedLyric(track.id);
+        if (seq !== playSeq || signal?.aborted) return;
+        const { lines: localLines, mainRaw } = parseCachedLyricBundle(localPayload);
+        if (localLines.length > 0) {
+          putCachedLyric(track.id, localLines);
+          musicStore.setState({ lyrics: localLines, lyricsLoading: false });
+          pushLyricsToNative(track.id, localLines, musicStore.getState().lyricOffsetMs);
+          // 兼容旧版已缓存的无译文外语歌词：在线时后台静默补拉官方双语并回写离线歌词包
+          if (
+            !isPrivateSource &&
+            countTranslatedLines(localLines) === 0 &&
+            isForeignLyricText(mainRaw) &&
+            !bilingualCheckedTrackIds.has(track.id)
+          ) {
+            bilingualCheckedTrackIds.add(track.id);
+            const enriched = await fetchTrackLyricBundle(source, track, { isCached: false, signal });
+            if (seq !== playSeq || signal?.aborted) return;
+            const enrichedLines = mergeBilingualLrc(enriched.main, enriched.translation);
+            if (countTranslatedLines(enrichedLines) > 0) {
+              putCachedLyric(track.id, enrichedLines);
+              musicStore.setState({ lyrics: enrichedLines });
+              pushLyricsToNative(track.id, enrichedLines, musicStore.getState().lyricOffsetMs);
+              void musicBridgeCacheLyric(track.id, JSON.stringify(enriched));
+            }
           }
+          return;
         }
-        return;
       }
-    }
-    const bundle = await fetchTrackLyricBundle(source, track, { isCached });
-    if (seq !== playSeq) return;
-    if (!isPrivateSource) bilingualCheckedTrackIds.add(track.id);
-    const lines = mergeBilingualLrc(bundle.main, bundle.translation);
-    putCachedLyric(track.id, lines);
-    musicStore.setState({
-      lyrics: lines,
-      lyricsLoading: false,
-    });
-    pushLyricsToNative(track.id, lines, musicStore.getState().lyricOffsetMs);
-    if (isCached && bundle.main) {
-      void musicBridgeCacheLyric(track.id, JSON.stringify(bundle));
+      if (seq !== playSeq || signal?.aborted) return;
+      const bundle = await fetchTrackLyricBundle(source, track, { isCached, signal });
+      if (seq !== playSeq || signal?.aborted) return;
+      if (!isPrivateSource) bilingualCheckedTrackIds.add(track.id);
+      const lines = mergeBilingualLrc(bundle.main, bundle.translation);
+      putCachedLyric(track.id, lines);
+      musicStore.setState({
+        lyrics: lines,
+        lyricsLoading: false,
+      });
+      pushLyricsToNative(track.id, lines, musicStore.getState().lyricOffsetMs);
+      if (isCached && bundle.main) {
+        void musicBridgeCacheLyric(track.id, JSON.stringify(bundle));
+      }
+    } finally {
+      if (lyricFetchAbort === ctrl) lyricFetchAbort = null;
     }
   })();
+  inflightLyricTask = task;
+  void task;
 }
 
 /** 接管原生服务在息屏/后台完成的无缝切歌，同步曲目元数据、最近播放、歌词与自动缓存角标 */
@@ -1128,6 +1149,7 @@ export async function pauseMusic(): Promise<void> {
 export async function stopAndDismissMusic(): Promise<void> {
   ensureControllerInitialized();
   clearPrefetchTimer();
+  cancelInflightLyricFetch();
   prefetchedSeq = 0;
   pendingNextRoundShuffleOrder = null;
   shuffleHistory = [];
@@ -1669,9 +1691,11 @@ export async function syncFavoritesManifestToNative(accentHex?: string): Promise
   return clean;
 }
 
-/** 仅供单测清理内存直链、歌词热缓存与洗牌牌堆 */
+/** 仅供单测清理内存直链、歌词热缓存、取消在途后台歌词拉取并重置洗牌牌堆 */
 export function __resetMusicControllerCacheForTest(): void {
   clearPrefetchTimer();
+  cancelInflightLyricFetch();
+  playSeq += 1;
   prefetchedSeq = 0;
   activeResolveSourceId = null;
   shuffleOrder = [];
@@ -1696,6 +1720,14 @@ export function __resetMusicControllerCacheForTest(): void {
   currentStreamCacheKey = '';
   batchCacheCancelled = false;
   batchCacheRunning = false;
+}
+
+/** 仅供单测确定性等待在途后台歌词与原生同步任务收敛（可替代易漂移的固定 sleep） */
+export async function __flushMusicControllerTasksForTest(opts?: { cancelLyrics?: boolean }): Promise<void> {
+  if (opts?.cancelLyrics) {
+    cancelInflightLyricFetch();
+  }
+  await Promise.allSettled([inflightLyricTask, inflightNativeSync]);
 }
 
 /** 仅供单测读取当前洗牌牌堆顺序 */

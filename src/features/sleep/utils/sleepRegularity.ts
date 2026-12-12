@@ -63,7 +63,9 @@ export function sleepIntervalsOf(
       // 此前一律 +24h，畸形备份会把"全天睡着"喂进 SRI 顶出满分
       end = start + 60000;
     } else if (end < start) {
-      end += 86400000;   // 跨午夜：醒在同日钟点之前 → 次日
+      // 跨午夜按本地日历 +1 天构造，保证夏令时切换夜（23h/25h）仍保持预期本地起床钟点
+      end = cal(r.date, r.wakeTime, dayShift + 1);
+      if (end <= start) end = start + 60000;
     }
     out.push({ start, end });
   }
@@ -95,11 +97,13 @@ export interface SleepDayVector {
 }
 
 /**
- * 逐分钟睡眠序列的唯一构造器（第 106 轮；第 107 轮起由 verify-regularity
- * 直接钉住）——computeSRI 唯一消费方，数字与序列不另立平行实现。
- * 观测语义：夜睡记录的当晚（头）与次日早上（尾）都有观测；纪元
- * （首区间起点 → 末区间终点）之外的分钟与漏记夜的分钟是【未知】，
- * 不充当"醒着"。
+ * 逐分钟睡眠序列的唯一构造器——computeSRI 唯一消费方，数字与序列不另立平行实现。
+ * 观测语义（按夜归属划定可观测区间，绝不把漏记夜的未知分钟当成"醒着"）：
+ *  - 夜间/不规律作息：每条夜睡记录 D 仅覆盖其归属的 24h 周期 [D 12:00, D+1 12:00)；
+ *    即某自然日 k 的前半日 [00:00, 12:00) 仅在记录了前一夜 (k-1) 时可观测，
+ *    后半日 [12:00, 24:00) 仅在记录了当夜 (k) 时可观测；
+ *  - 白天作息：每条主睡记录 D 覆盖其自然日 [D 00:00, D+1 00:00)；
+ *  - 纪元（首区间起点 → 末区间终点）之外的分钟与漏记夜的分钟均为【未知】（obsMask = 0）。
  */
 export function buildSleepDayVectors(
   records: SleepRecord[],
@@ -110,39 +114,91 @@ export function buildSleepDayVectors(
   const dayStartMs = (k: number): number =>
     new Date(now.getFullYear(), now.getMonth(), now.getDate() - (days - 1) + k).getTime();
   const keyOf = (k: number): string => {
-    const d = new Date(dayStartMs(k));
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (days - 1) + k);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   };
-  const nights = nightsOnly(records).filter((r) => r.date >= keyOf(0) && r.date <= keyOf(days - 1));
-  const observed = new Set<number>();
-  for (const r of nights) {
-    // 正午锚定恰为 0.5 天：round(0.5)=1 会整体错位一天（第 106 轮日向量锚点抓出）
-    const k = Math.floor((new Date(r.date + 'T12:00:00').getTime() - dayStartMs(0)) / 86400000);
-    if (k >= 0 && k <= days - 1) { observed.add(k); observed.add(k + 1); }
-  }
-  const all = sleepIntervalsOf([...nights, ...napsOnly(records)], chronotype);
+  const toDayMinute = (tMs: number, ds: number, nextDs: number, mode: 'start' | 'end'): number => {
+    if (tMs <= ds) return 0;
+    if (tMs >= nextDs) return 1440;
+    const d = new Date(tMs);
+    const baseMin = d.getHours() * 60 + d.getMinutes();
+    const hasSubMinute = d.getSeconds() > 0 || d.getMilliseconds() > 0;
+    const m = mode === 'end' && hasSubMinute ? baseMin + 1 : baseMin;
+    return Math.max(0, Math.min(1440, m));
+  };
+
+  const minKey = keyOf(-1);
+  const maxKey = keyOf(days - 1);
+  const windowNights = nightsOnly(records).filter((r) => r.date >= minKey && r.date <= maxKey);
+  const windowNaps = napsOnly(records).filter((r) => r.date >= minKey && r.date <= maxKey);
+  const recordedKeys = new Set(windowNights.map((r) => r.date));
+  const all = sleepIntervalsOf([...windowNights, ...windowNaps], chronotype);
   const eraStart = all.length ? Math.min(...all.map((x) => x.start)) : 0;
   const eraEnd = all.length ? Math.max(...all.map((x) => x.end)) : 0;
 
   const out: SleepDayVector[] = [];
   for (let k = 0; k < days; k++) {
-    const base: SleepDayVector = { dayIndex: k, dateKey: keyOf(k), observed: observed.has(k), asleep: null, obsMask: null };
-    if (!base.observed || all.length === 0) { out.push(base); continue; }
+    const dateKey = keyOf(k);
+    const hasMorning = chronotype === 'day' ? recordedKeys.has(dateKey) : recordedKeys.has(keyOf(k - 1));
+    const hasEvening = recordedKeys.has(dateKey);
+    const hasCoverage = hasMorning || hasEvening;
+    const base: SleepDayVector = { dayIndex: k, dateKey, observed: false, asleep: null, obsMask: null };
+    if (!hasCoverage || all.length === 0) {
+      out.push(base);
+      continue;
+    }
+
     const ds = dayStartMs(k);
-    const era0 = Math.max(0, Math.floor((eraStart - ds) / 60000));
-    const era1 = Math.min(1440, Math.ceil((eraEnd - ds) / 60000));
-    if (era1 <= era0) { out.push(base); continue; }
+    const nextDs = dayStartMs(k + 1);
+    if (eraEnd <= ds || eraStart >= nextDs) {
+      out.push(base);
+      continue;
+    }
+    const era0 = toDayMinute(eraStart, ds, nextDs, 'start');
+    const era1 = toDayMinute(eraEnd, ds, nextDs, 'end');
+    if (era1 <= era0) {
+      out.push(base);
+      continue;
+    }
+
     const obs = new Uint8Array(1440);
-    for (let i = era0; i < era1; i++) obs[i] = 1;
-    let asleep: Uint8Array | undefined;
+    let obsCount = 0;
+    if (chronotype === 'day') {
+      for (let i = era0; i < era1; i++) {
+        obs[i] = 1;
+        obsCount++;
+      }
+    } else {
+      if (hasMorning) {
+        const m0 = Math.max(0, era0);
+        const m1 = Math.min(720, era1);
+        for (let i = m0; i < m1; i++) {
+          obs[i] = 1;
+          obsCount++;
+        }
+      }
+      if (hasEvening) {
+        const e0 = Math.max(720, era0);
+        const e1 = Math.min(1440, era1);
+        for (let i = e0; i < e1; i++) {
+          obs[i] = 1;
+          obsCount++;
+        }
+      }
+    }
+    if (obsCount === 0) {
+      out.push(base);
+      continue;
+    }
+
+    const asleep = new Uint8Array(1440);
     for (const { start, end } of all) {
-      if (end <= ds || start >= ds + 86400000) continue;
-      const i0 = Math.max(0, Math.floor((start - ds) / 60000));
-      const i1 = Math.min(1440, Math.ceil((end - ds) / 60000));
-      if (!asleep) asleep = new Uint8Array(1440);
+      if (end <= ds || start >= nextDs) continue;
+      const i0 = toDayMinute(start, ds, nextDs, 'start');
+      const i1 = toDayMinute(end, ds, nextDs, 'end');
       for (let i = i0; i < i1; i++) asleep[i] = 1;
     }
-    out.push({ ...base, asleep: asleep ?? null, obsMask: obs });
+    out.push({ dayIndex: k, dateKey, observed: true, asleep, obsMask: obs });
   }
   return out;
 }
@@ -159,8 +215,8 @@ export function computeSRI(
   const days_ = buildSleepDayVectors(records, chronotype, now, days);
   const observedDays = days_.filter((d) => d.observed && d.asleep && d.obsMask);
 
-  // 相邻观察日对照（同钟点分钟对 = 24h 滞后），只在【两侧都观测】的分钟上
-  // 进行；时钟变更会造成 23/25 小时日——按 1440 网格对齐在案（中国无夏令时）
+  // 相邻观察日对照（同钟点分钟对 = 24h 滞后），只在【两侧都观测】的分钟上进行；
+  // 仅当相邻两日存在实际重叠观测分钟时才计为有效对照日对，排除漏记夜的未知分钟。
   let cmp = 0;
   let match = 0;
   let pairs = 0;
@@ -168,14 +224,19 @@ export function computeSRI(
     const a = observedDays[i];
     const b = observedDays[i + 1];
     if (b.dayIndex - a.dayIndex !== 1) continue;   // 只对照相邻自然日（24h 滞后）
-    pairs++;
+    let pairCmp = 0;
+    let pairMatch = 0;
     for (let m = 0; m < 1440; m++) {
       if (!a.obsMask![m] || !b.obsMask![m]) continue;
-      cmp++;
-      if (a.asleep![m] === b.asleep![m]) match++;
+      pairCmp++;
+      if (a.asleep![m] === b.asleep![m]) pairMatch++;
     }
+    if (pairCmp === 0) continue;
+    pairs++;
+    cmp += pairCmp;
+    match += pairMatch;
   }
-  if (pairs < 4) return null;   // 可对照天对不足 4 → 不显示假数字
+  if (pairs < 4 || cmp < 2880) return null;   // 可对照天对不足 4 或累计有效重叠不足 48h → 不显示假数字
   const sri = Math.max(0, Math.min(100, Math.round(200 * (match / cmp) - 100)));
   return { sri, nights: nights.length, pairs };
 }

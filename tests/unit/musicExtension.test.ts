@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   countTranslatedLines,
   findActiveLyricIndex,
@@ -8,6 +8,7 @@ import {
 } from '../../src/features/extensions/music/lrcParser';
 import { bootLxSandbox, parseLxScriptMeta } from '../../src/features/extensions/music/lxSandboxRunner';
 import {
+  __flushMusicControllerTasksForTest,
   __getShuffleOrderForTest,
   __resetMusicControllerCacheForTest,
   cacheTracksBatchOffline,
@@ -75,8 +76,12 @@ import { claimAudioFocus, onAudioFocusClaimed } from '../../src/shared/utils/aud
 
 describe('music extension core', () => {
   beforeEach(async () => {
+    vi.useRealTimers();
+    await __flushMusicControllerTasksForTest({ cancelLyrics: true });
     __resetMusicControllerCacheForTest();
     await musicBridgeClearCache();
+    // 统一离线兜底模拟全局 fetch，杜绝任何用例意外发真实网络请求或跨用例异步串味
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}', { status: 200 }));
     musicStore.setState({
       sources: [],
       activeSourceId: null,
@@ -106,6 +111,13 @@ describe('music extension core', () => {
       desktopLyricSheetOpen: false,
       miniDismissed: false,
     });
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    await __flushMusicControllerTasksForTest({ cancelLyrics: true });
+    __resetMusicControllerCacheForTest();
+    vi.restoreAllMocks();
   });
 
   it('parseLrc 与 findActiveLyricIndex 正确解析多时间戳、排序及纯文本兜底', () => {
@@ -348,6 +360,7 @@ describe('music extension core', () => {
 
   it('离线缓存曲目优先读取本地 .lrc 双语歌词且零网络请求', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    fetchSpy.mockClear();
     const track = {
       id: 'offline:wy:100',
       rawId: '100',
@@ -366,12 +379,11 @@ describe('music extension core', () => {
     musicStore.setState({ cachedMap: { [track.id]: 4096 } });
 
     await playTrack(track);
-    await new Promise((r) => setTimeout(r, 20));
+    await __flushMusicControllerTasksForTest();
 
     const st = musicStore.getState();
     expect(st.lyrics).toEqual([{ timeSec: 1, text: 'Silent night', translation: '静谧之夜' }]);
     expect(fetchSpy).not.toHaveBeenCalled();
-    fetchSpy.mockRestore();
   });
 
   it('桌宠音乐联动：handleDeepLink 直达自由音乐、脱敏同步收藏清单（防 R04 凭据泄露）与一键播收藏', async () => {
@@ -868,6 +880,7 @@ describe('music extension core', () => {
       }),
       setLyrics: vi.fn(async () => ({ ok: true })),
       readCachedLyric: vi.fn(async () => ({ payload: '' })),
+      httpRequest: vi.fn(async () => ({ statusCode: 200, body: '{}', headers: {}, finalUrl: '' })),
       addListener: vi.fn(async () => ({ remove: async () => {} })),
     };
 
@@ -925,8 +938,9 @@ describe('music extension core', () => {
 
     // 即使未配置任何在线音源，命中历史清洗键也必须直接离线播放、零网络请求
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    fetchSpy.mockClear();
     await playTrack(track);
-    await new Promise((r) => setTimeout(r, 20));
+    await __flushMusicControllerTasksForTest();
     expect(musicStore.getState().status).not.toBe('error');
     expect(musicStore.getState().lyrics).toEqual([{ timeSec: 1, text: '离线夜航' }]);
     expect(fetchSpy).not.toHaveBeenCalled();
@@ -939,7 +953,6 @@ describe('music extension core', () => {
     await removeTrackOfflineCache(track.id);
     expect(getCachedTrackBytes(musicStore.getState().cachedMap, track.id)).toBe(0);
     expect(musicStore.getState().cachedMap).toEqual({});
-    fetchSpy.mockRestore();
   });
 
   it('修复远程恢复播放后 desiredPlaying 错位：通知栏/锁屏恢复后 App 内点暂停应直接暂停而非重播', async () => {
@@ -956,6 +969,7 @@ describe('music extension core', () => {
       resume: resumeSpy,
       setLyrics: vi.fn(async () => ({ ok: true })),
       readCachedLyric: vi.fn(async () => ({ payload: '' })),
+      httpRequest: vi.fn(async () => ({ statusCode: 200, body: '{}', headers: {}, finalUrl: '' })),
       addListener: vi.fn(async () => ({ remove: async () => {} })),
     };
 
@@ -1136,6 +1150,7 @@ describe('music extension core', () => {
       listCachedTracks: vi.fn(async () => ({ items: [], totalBytes: 0 })),
       setLyrics: vi.fn(async () => ({ ok: true })),
       readCachedLyric: vi.fn(async () => ({ payload: '' })),
+      httpRequest: vi.fn(async () => ({ statusCode: 200, body: '{}', headers: {}, finalUrl: '' })),
       addListener: vi.fn(async () => ({ remove: async () => {} })),
     };
 
@@ -1189,6 +1204,7 @@ describe('music extension core', () => {
       pause: vi.fn(async () => ({ ok: true })),
       setLyrics: vi.fn(async () => ({ ok: true })),
       readCachedLyric: vi.fn(async () => ({ payload: '' })),
+      httpRequest: vi.fn(async () => ({ statusCode: 200, body: '{}', headers: {}, finalUrl: '' })),
       addListener: vi.fn(async () => ({ remove: async () => {} })),
     };
 
@@ -1360,6 +1376,7 @@ describe('music extension core', () => {
       listCachedTracks: vi.fn(async () => ({ items: [], totalBytes: 0 })),
       setLyrics: vi.fn(async () => ({ ok: true })),
       readCachedLyric: vi.fn(async () => ({ payload: '' })),
+      httpRequest: vi.fn(async () => ({ statusCode: 200, body: '{}', headers: {}, finalUrl: '' })),
       addListener: vi.fn(async () => ({ remove: async () => {} })),
     };
 

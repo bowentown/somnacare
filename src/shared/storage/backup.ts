@@ -70,68 +70,209 @@ const AI_CONFIG_FIELDS = [
   'customApiKey', 'customModelName', 'systemPersona',
 ] as const;
 
-function readJson(key: string): unknown {
+export interface BackupIssue {
+  scope: 'core' | 'secondary' | 'slice';
+  key: string;
+  label: string;
+  status: 'read-error' | 'corrupted' | 'export-error';
+  detail?: string;
+}
+
+export interface FullBackupBuildResult {
+  /** complete: 全部可读域完整导出；partial: 核心睡眠记录完整但部分次要域/扩展模块缺失；failed: 核心记录读取失败或格式损坏 */
+  status: 'complete' | 'partial' | 'failed';
+  backup: FullBackup | null;
+  issues: BackupIssue[];
+  affectedModules: string[];
+}
+
+const SLICE_LABELS: Record<string, string> = {
+  careNotifications: '关怀通知设置',
+  intervention: '睡前仪式进度',
+  petStimulusGuard: '深夜刷屏提醒',
+  adSkip: '开屏跳过白名单',
+  music_extension: '自由音乐扩展',
+};
+
+type StrictJsonRead =
+  | { status: 'missing' }
+  | { status: 'ok'; value: unknown }
+  | { status: 'read-error'; detail: string }
+  | { status: 'corrupted'; detail: string };
+
+type StrictRawRead =
+  | { status: 'missing' }
+  | { status: 'ok'; value: string }
+  | { status: 'read-error'; detail: string };
+
+function readRawStrict(key: string): StrictRawRead {
   try {
     const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
+    if (raw === null) return { status: 'missing' };
+    return { status: 'ok', value: raw };
+  } catch (err) {
+    return { status: 'read-error', detail: err instanceof Error ? err.message : String(err) };
   }
 }
 
-export function buildFullBackup(): FullBackup {
-  let profile = readJson(KEYS.profile);
-  if (profile && typeof profile === 'object' && !Array.isArray(profile)) {
-    profile = JSON.parse(JSON.stringify(profile));
-    const ai = (profile as Record<string, any>).aiConfig;
-    if (ai && typeof ai === 'object') {
-      for (const k of SENSITIVE_PROFILE_KEYS) delete ai[k];
+function readJsonStrict(key: string): StrictJsonRead {
+  const rawRes = readRawStrict(key);
+  if (rawRes.status !== 'ok') return rawRes;
+  if (!rawRes.value.trim()) {
+    return { status: 'corrupted', detail: 'empty-json' };
+  }
+  try {
+    return { status: 'ok', value: JSON.parse(rawRes.value) };
+  } catch (err) {
+    return { status: 'corrupted', detail: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
+ * 构建全量备份并返回完整性报告：
+ * - 严格区分首次使用（key 不存在）、存储读取失败与 JSON/结构损坏；
+ * - 核心睡眠记录读取失败或格式损坏时直接返回 status='failed' 且 backup=null，绝不静默产出空记录备份；
+ * - 次要业务域或扩展切片异常时如实记录到 issues / affectedModules 并标为 status='partial'。
+ */
+export function buildFullBackupWithReport(): FullBackupBuildResult {
+  const issues: BackupIssue[] = [];
+
+  // 1) 核心睡眠记录：异常必须中止，避免误把损坏/不可读库导出为空数组
+  const recordsRead = readJsonStrict(KEYS.records);
+  let records: unknown[] = [];
+  if (recordsRead.status === 'read-error' || recordsRead.status === 'corrupted') {
+    issues.push({
+      scope: 'core',
+      key: KEYS.records,
+      label: '睡眠记录',
+      status: recordsRead.status,
+      detail: recordsRead.detail,
+    });
+    return {
+      status: 'failed',
+      backup: null,
+      issues,
+      affectedModules: ['睡眠记录'],
+    };
+  }
+  if (recordsRead.status === 'ok') {
+    if (!Array.isArray(recordsRead.value)) {
+      issues.push({
+        scope: 'core',
+        key: KEYS.records,
+        label: '睡眠记录',
+        status: 'corrupted',
+        detail: 'records-not-array',
+      });
+      return {
+        status: 'failed',
+        backup: null,
+        issues,
+        affectedModules: ['睡眠记录'],
+      };
     }
-  } else {
-    profile = null;
+    records = recordsRead.value;
   }
 
-  let travel = readJson(KEYS.travel);
-  if (!travel || typeof travel !== 'object' || Array.isArray(travel)) travel = null;
+  // 2) 次要业务域：区分首次未配置 vs 读取失败/损坏
+  let profile: Record<string, unknown> | null = null;
+  const profileRead = readJsonStrict(KEYS.profile);
+  if (profileRead.status === 'ok') {
+    if (profileRead.value && typeof profileRead.value === 'object' && !Array.isArray(profileRead.value)) {
+      profile = JSON.parse(JSON.stringify(profileRead.value)) as Record<string, unknown>;
+      const ai = (profile as Record<string, any>).aiConfig;
+      if (ai && typeof ai === 'object') {
+        for (const k of SENSITIVE_PROFILE_KEYS) delete ai[k];
+      }
+    } else {
+      issues.push({ scope: 'secondary', key: KEYS.profile, label: '个人档案', status: 'corrupted', detail: 'profile-not-object' });
+    }
+  } else if (profileRead.status === 'read-error' || profileRead.status === 'corrupted') {
+    issues.push({ scope: 'secondary', key: KEYS.profile, label: '个人档案', status: profileRead.status, detail: profileRead.detail });
+  }
 
-  const moments = readJson(KEYS.moments);
-  const chat = readJson(KEYS.chat);
-  const records = readJson(KEYS.records);
+  let travel: Record<string, unknown> | null = null;
+  const travelRead = readJsonStrict(KEYS.travel);
+  if (travelRead.status === 'ok') {
+    if (travelRead.value && typeof travelRead.value === 'object' && !Array.isArray(travelRead.value)) {
+      travel = travelRead.value as Record<string, unknown>;
+    } else {
+      issues.push({ scope: 'secondary', key: KEYS.travel, label: '旅行图鉴', status: 'corrupted', detail: 'travel-not-object' });
+    }
+  } else if (travelRead.status === 'read-error' || travelRead.status === 'corrupted') {
+    issues.push({ scope: 'secondary', key: KEYS.travel, label: '旅行图鉴', status: travelRead.status, detail: travelRead.detail });
+  }
 
-  const skin = localStorage.getItem(KEYS.skin);
-  const bubbleRaw = localStorage.getItem(KEYS.bubble);
+  let moments: unknown[] = [];
+  const momentsRead = readJsonStrict(KEYS.moments);
+  if (momentsRead.status === 'ok') {
+    if (Array.isArray(momentsRead.value)) {
+      moments = momentsRead.value;
+    } else {
+      issues.push({ scope: 'secondary', key: KEYS.moments, label: '桌宠朋友圈', status: 'corrupted', detail: 'moments-not-array' });
+    }
+  } else if (momentsRead.status === 'read-error' || momentsRead.status === 'corrupted') {
+    issues.push({ scope: 'secondary', key: KEYS.moments, label: '桌宠朋友圈', status: momentsRead.status, detail: momentsRead.detail });
+  }
+
+  let chat: unknown = [];
+  const chatRead = readJsonStrict(KEYS.chat);
+  if (chatRead.status === 'ok') {
+    const val = chatRead.value;
+    const validChat =
+      val !== null &&
+      (Array.isArray(val) || (typeof val === 'object' && Array.isArray((val as { sessions?: unknown }).sessions)));
+    if (validChat) {
+      chat = val;
+    } else {
+      issues.push({ scope: 'secondary', key: KEYS.chat, label: 'AI 聊天记录', status: 'corrupted', detail: 'chat-invalid-shape' });
+    }
+  } else if (chatRead.status === 'read-error' || chatRead.status === 'corrupted') {
+    issues.push({ scope: 'secondary', key: KEYS.chat, label: 'AI 聊天记录', status: chatRead.status, detail: chatRead.detail });
+  }
+
+  const skinRead = readRawStrict(KEYS.skin);
+  const bubbleRead = readRawStrict(KEYS.bubble);
+  const petEnabledRead = readRawStrict(KEYS.petEnabled);
+  if (skinRead.status === 'read-error' || bubbleRead.status === 'read-error' || petEnabledRead.status === 'read-error') {
+    issues.push({ scope: 'secondary', key: KEYS.skin, label: '桌宠偏好', status: 'read-error' });
+  }
+  const skin = skinRead.status === 'ok' ? skinRead.value : null;
+  const bubbleRaw = bubbleRead.status === 'ok' ? bubbleRead.value : null;
   const bubbleEvery = bubbleRaw !== null ? Number(bubbleRaw) : NaN;
-  const petEnabledRaw = localStorage.getItem(KEYS.petEnabled);
+  const petEnabledRaw = petEnabledRead.status === 'ok' ? petEnabledRead.value : null;
 
+  // 3) 注册表扩展切片：异常绝不静默忽略，逐项记录受影响模块
   const slices: Record<string, unknown> = {};
   for (const slice of listBackupSlices()) {
     try {
       const val = slice.exportSlice();
       if (val !== undefined) slices[slice.id] = val;
-    } catch {
-      // 单个切片读取异常不阻塞核心睡眠备份
+    } catch (err) {
+      issues.push({
+        scope: 'slice',
+        key: slice.id,
+        label: SLICE_LABELS[slice.id] ?? slice.id,
+        status: 'export-error',
+        detail: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 
   const hasNightRecords =
-    Array.isArray(records) &&
     records.length > 0 &&
     records.every((r) => r && typeof r === 'object' && (r as { dateSchema?: unknown }).dateSchema === 'night-v1');
 
-  return {
+  const backup: FullBackup = {
     app: 'somnacare',
     schema: BACKUP_SCHEMA,
     exportedAt: new Date().toISOString(),
     dateSchema: recordDateMigrationDone() || hasNightRecords ? 'night-v1' : undefined,
-    records: Array.isArray(records) ? records : [],
-    profile: profile as Record<string, unknown> | null,
-    travel: travel as Record<string, unknown> | null,
-    moments: Array.isArray(moments) ? moments : [],
-    chat:
-      chat !== null &&
-      (Array.isArray(chat) || (typeof chat === 'object' && Array.isArray((chat as { sessions?: unknown }).sessions)))
-        ? chat
-        : [],
+    records,
+    profile,
+    travel,
+    moments,
+    chat,
     petPrefs: {
       skin: skin || undefined,
       bubbleEvery: Number.isFinite(bubbleEvery) ? bubbleEvery : undefined,
@@ -139,6 +280,22 @@ export function buildFullBackup(): FullBackup {
     },
     slices,
   };
+
+  const affectedModules = Array.from(new Set(issues.map((i) => i.label)));
+  return {
+    status: issues.length > 0 ? 'partial' : 'complete',
+    backup,
+    issues,
+    affectedModules,
+  };
+}
+
+export function buildFullBackup(): FullBackup {
+  const res = buildFullBackupWithReport();
+  if (res.status === 'failed' || !res.backup) {
+    throw new Error('backup-core-records-failed');
+  }
+  return res.backup;
 }
 
 export type ParsedBackup =
@@ -317,6 +474,9 @@ function restoreFullBackupInner(
   } else if (alreadyNight) {
     outRecords = outRecords.map(stampNightDateSchema);
   }
+  outRecords = [...outRecords].sort(
+    (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
+  );
   localStorage.setItem(KEYS.records, JSON.stringify(outRecords));
   if (alreadyNight) {
     markRecordDateMigrationDone();

@@ -6,7 +6,10 @@ import type { SleepRecord } from '../../shared/types/sleep';
 import { getCurrentTheme, useProfileStore } from '../../shared/store/profileStore';
 import {
   importLegacyRecords,
+  pruneOldestRecordsWithConfirm,
+  readRawSleepRecordsForRecovery,
   resetToDemoData,
+  retryHydrateSleepStore,
   useSleepStore,
 } from '../../features/sleep/store/sleepStore';
 import { isNativePlatform } from '../../features/sleep/utils/nativeAlarmScheduler';
@@ -14,7 +17,7 @@ import { nativePlugin } from '../../shared/native/nativeBridge';
 import { toLocalDateString } from '../../shared/utils/dateUtils';
 import { sanitizeRecord } from '../../features/sleep/utils/recordSanitize';
 import {
-  buildFullBackup,
+  buildFullBackupWithReport,
   IMPORT_MAX_BYTES,
   parseBackup,
   restoreFullBackup,
@@ -45,6 +48,8 @@ interface DataSubpageProps {
 export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
   const userProfile = useProfileStore((s) => s.profile);
   const records = useSleepStore((s) => s.records);
+  const loadFault = useSleepStore((s) => s.loadFault);
+  const lastWriteQuotaError = useSleepStore((s) => s.lastWriteQuotaError);
   const theme = getCurrentTheme(userProfile);
 
   // 模型诊断面板
@@ -216,6 +221,9 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
       return 0;
     }
   });
+  const [exportStatusNote, setExportStatusNote] = useState<string | null>(null);
+  const [retryingLoad, setRetryingLoad] = useState(false);
+
   const markBackedUp = () => {
     const now = Date.now();
     try {
@@ -226,10 +234,104 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
     setLastBackupAt(now);
   };
 
+  const handleRetryHydrate = async () => {
+    setRetryingLoad(true);
+    try {
+      await retryHydrateSleepStore();
+    } finally {
+      setRetryingLoad(false);
+    }
+  };
+
+  const handleExportRawRecovery = async () => {
+    const rawInfo = readRawSleepRecordsForRecovery();
+    if (!rawInfo) {
+      await alertDialog({
+        title: '无法读取原始数据',
+        message: '未能从本地存储读取到原始记录内容，请尝试重启应用后重试。',
+      });
+      return;
+    }
+    const name = `somnacare-raw-records-recovery-${toLocalDateString()}.txt`;
+    try {
+      const fs = nativePlugin('Filesystem');
+      if (fs) {
+        const res = await fs.writeFile({
+          path: name,
+          data: rawInfo.raw,
+          directory: 'DOCUMENTS',
+          encoding: 'UTF8',
+          recursive: true,
+        });
+        if (!res?.uri) throw new Error('writeFile 未返回文件地址');
+        await alertDialog({
+          title: '原始数据已导出到本地',
+          message: `已将未修改的原始数据保存到文档目录：${name}\n即将打开分享面板，建议转发至电脑或网盘保存。`,
+          confirmText: '打开分享',
+        });
+        try {
+          await nativePlugin('Share')?.share({
+            title: '睡眠原始数据抢救导出',
+            url: res.uri,
+            dialogTitle: '分享原始数据',
+          });
+        } catch {
+          await alertDialog({
+            title: '本地文件已保存（未分享）',
+            message: `原始数据已保存在本机文档目录（${name}），但外部分享已取消。`,
+          });
+        }
+        return;
+      }
+    } catch (e) {
+      console.warn('[recovery] 原生原始数据导出失败', e);
+      await alertDialog({ title: '导出失败', message: '原始数据导出失败，请重试' });
+      return;
+    }
+    try {
+      const blob = new Blob([rawInfo.raw], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.setAttribute('href', url);
+      a.setAttribute('download', name);
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+    } catch (e) {
+      console.warn('[recovery] 原始数据导出失败', e);
+      await alertDialog({ title: '导出失败', message: '原始数据导出失败，请重试' });
+    }
+  };
+
   const handleExportJSON = async () => {
     await syncAdSkipExcludedToLocal();
-    const data = JSON.stringify(buildFullBackup(), null, 2);
+    const built = buildFullBackupWithReport();
+    if (built.status === 'failed' || !built.backup) {
+      setExportStatusNote('核心睡眠记录异常，已中止全量导出');
+      await alertDialog({
+        title: '无法生成全量备份',
+        message:
+          '检测到核心睡眠记录读取失败或格式损坏，已中止导出以避免生成空备份。' +
+          '请先使用「重试加载」或「导出原始数据」抢救原记录。',
+      });
+      return;
+    }
+    const isPartial = built.status === 'partial';
+    if (isPartial) {
+      const proceed = await confirmDialog({
+        title: '部分模块读取异常',
+        message:
+          `核心睡眠记录完整（共 ${built.backup.records.length} 条），但以下模块读取异常，本次备份将不包含它们：\n` +
+          `${built.affectedModules.join('、')}\n\n是否继续导出这份部分备份？`,
+        confirmText: '继续导出部分备份',
+      });
+      if (!proceed) return;
+    }
+
+    const data = JSON.stringify(built.backup, null, 2);
     const name = `somnacare-full-backup-${toLocalDateString()}.json`;
+    const partialHint = isPartial ? `\n注意：缺少 ${built.affectedModules.join('、')}。` : '';
     try {
       const fs = nativePlugin('Filesystem');
       if (fs) {
@@ -241,26 +343,50 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
           recursive: true,
         });
         if (!res?.uri) throw new Error('writeFile 未返回文件地址');
-        markBackedUp();
+        setExportStatusNote(`本地文件已生成（${name}），待外部分享`);
         await alertDialog({
-          title: '备份已生成',
-          message: `备份已生成：${name}\n即将打开分享面板，请选择"保存到文件"或网盘完成导出。`,
+          title: isPartial ? '本地部分备份已生成' : '本地备份文件已生成',
+          message:
+            `已保存到本机文档目录：${name}${partialHint}\n` +
+            '接下来将打开系统分享面板，请选择"保存到文件"或网盘完成异地备份。',
           confirmText: '打开分享',
         });
+        const sharePlugin = nativePlugin('Share');
+        if (!sharePlugin) {
+          setExportStatusNote(`已保存到文档目录（${name}），本环境不支持外部分享`);
+          await alertDialog({
+            title: '仅完成本地保存',
+            message: `备份已保存在本机文档目录（${name}），但未调起外部分享，请手动拷贝文件异地留存。`,
+          });
+          return;
+        }
         try {
-          await nativePlugin('Share')?.share({
+          await sharePlugin.share({
             title: '睡眠数据备份',
             url: res.uri,
             dialogTitle: '分享睡眠备份',
           });
+          markBackedUp();
+          setExportStatusNote(
+            isPartial
+              ? `部分备份已保存并调起分享（缺少：${built.affectedModules.join('、')}）`
+              : '本地备份已保存并已完成外部分享',
+          );
         } catch {
-          /* 用户取消分享不算失败 */
+          // 区分本地文件已生成 vs 外部分享被取消：不误标为已完成异地备份
+          setExportStatusNote(`已保存到文档目录（${name}），但外部分享已取消`);
+          await alertDialog({
+            title: '本地文件已生成（未完成分享）',
+            message:
+              `备份文件已保存在本机文档目录：${name}，但你取消了外部分享或分享未能完成。\n` +
+              '本次未更新"已备份"时间，建议重新导出并转发到网盘或其他设备。',
+          });
         }
         return;
       }
     } catch (e) {
       console.warn('[export] 原生备份失败', e);
-      void alertDialog({ title: '导出失败', message: '备份导出失败，请重试' });
+      void alertDialog({ title: '导出失败', message: '本地备份文件写入失败，请重试' });
       return;
     }
     try {
@@ -273,6 +399,11 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
       downloadAnchor.click();
       downloadAnchor.remove();
       markBackedUp();
+      setExportStatusNote(
+        isPartial
+          ? `已触发浏览器下载部分备份（缺少：${built.affectedModules.join('、')}）`
+          : `已触发浏览器下载（${name}）`,
+      );
       window.setTimeout(() => URL.revokeObjectURL(url), 4000);
     } catch (e) {
       console.warn('[export] 备份导出失败', e);
@@ -437,6 +568,34 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
           </div>
         </div>
 
+        {loadFault && (
+          <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 p-3 space-y-2.5">
+            <p className="text-xs font-semibold text-amber-200">
+              只读保护模式（原睡眠记录未被覆盖）
+            </p>
+            <p className="text-[11px] leading-relaxed text-amber-100/90">
+              {loadFault.message}
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => void handleRetryHydrate()}
+                disabled={retryingLoad}
+                className="py-2 px-3 rounded-lg bg-amber-400/20 border border-amber-300/40 text-amber-100 text-xs font-semibold cursor-pointer disabled:opacity-60"
+              >
+                {retryingLoad ? '重试中…' : '重试加载'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleExportRawRecovery()}
+                className="py-2 px-3 rounded-lg bg-slate-900/60 border border-amber-300/40 text-amber-100 text-xs font-semibold cursor-pointer"
+              >
+                导出原始数据
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="grid grid-cols-2 gap-2.5">
           <button
             type="button"
@@ -455,6 +614,20 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
             <input type="file" accept=".json" onChange={handleImportFile} className="sr-only" />
           </label>
         </div>
+
+        {exportStatusNote && (
+          <p className="text-[11px] text-slate-300 leading-relaxed">{exportStatusNote}</p>
+        )}
+
+        {lastWriteQuotaError && !loadFault && records.length > 200 && (
+          <button
+            type="button"
+            onClick={() => void pruneOldestRecordsWithConfirm(Math.max(100, Math.floor(records.length * 0.75)))}
+            className="w-full py-2.5 rounded-xl bg-amber-500/15 border border-amber-400/35 text-amber-200 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <span>存储空间紧张：预览并清理较早记录</span>
+          </button>
+        )}
 
         <button
           type="button"
