@@ -96,8 +96,9 @@ export const WindDownSubpage: React.FC = () => {
     }
     const ctrl = await import('../extensions/music/musicController');
     const started = await ctrl.playFavoritePlaylist();
-    const curTimer = musicStore.getState().sleepTimerEndAt;
-    if (started && (!curTimer || curTimer <= Date.now())) {
+    const curSt = musicStore.getState();
+    const curTimer = curSt.sleepTimerEndAt;
+    if (started && !curSt.sleepTimerStopAfterTrack && (!curTimer || curTimer <= Date.now())) {
       await ctrl.setMusicSleepTimer(30);
     }
   };

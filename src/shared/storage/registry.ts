@@ -71,14 +71,19 @@ export const STORAGE_CATALOG: readonly StorageKeyMeta[] = [
   { key: 'somnacare_usage_prompted', domain: 'sleep', policy: 'ephemeral' },
 ];
 
+export interface BackupSliceImportOptions {
+  /** 用户显式确认在目标模块处于只读故障态时允许以空列表覆盖并解除保护 */
+  allowClearFaulted?: boolean;
+}
+
 export interface BackupSlice<T = unknown> {
   /** 备份对象 slices[id] 中的唯一键 */
   id: string;
   /** 该切片读写的 localStorage 键（用于导入前原子快照与失败回滚） */
   storageKeys: string[];
   exportSlice: () => T | undefined;
-  /** 必须先写盘成功再更新内存，写盘失败时必须抛错以便外层触发原子回滚 */
-  importSlice: (data: T) => void;
+  /** 必须先写盘成功再更新内存，写盘失败时必须抛错以便外层触发原子回滚；返回 false 表示校验未通过已安全中止该模块恢复 */
+  importSlice: (data: T, opts?: BackupSliceImportOptions) => void | boolean;
   /** 可选：导入该切片前捕获内存快照，仅在该切片已提交但后续失败时回滚对应内存（不碰未触及切片与临时队列） */
   snapshotMemory?: () => () => void;
 }

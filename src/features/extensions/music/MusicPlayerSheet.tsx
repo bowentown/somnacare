@@ -55,7 +55,7 @@ import {
 import { getSupportedQualities } from './sourceAdapters';
 import { MusicLyricsStage } from './MusicLyricsStage';
 import { MusicVinylDisc } from './MusicVinylDisc';
-import type { LoopMode } from './types';
+import type { LoopMode, MusicSleepTimerTarget } from './types';
 
 const LOOP_META: Record<LoopMode, { label: string; icon: React.ElementType }> = {
   list: { label: '列表循环', icon: Repeat },
@@ -63,12 +63,13 @@ const LOOP_META: Record<LoopMode, { label: string; icon: React.ElementType }> = 
   shuffle: { label: '随机播放', icon: Shuffle },
 };
 
-const TIMER_PRESETS: Array<{ label: string; minutes: number | null }> = [
-  { label: '关闭', minutes: null },
-  { label: '15分', minutes: 15 },
-  { label: '30分', minutes: 30 },
-  { label: '45分', minutes: 45 },
-  { label: '60分', minutes: 60 },
+const TIMER_PRESETS: Array<{ label: string; target: MusicSleepTimerTarget }> = [
+  { label: '关闭', target: null },
+  { label: '播完本曲', target: 'after_track' },
+  { label: '15分', target: 15 },
+  { label: '30分', target: 30 },
+  { label: '45分', target: 45 },
+  { label: '60分', target: 60 },
 ];
 
 /** 与 ThemeConfig.surfaceElevated 对齐的精确十六进制底色，供影院歌词顶/底无痕羽化遮罩使用 */
@@ -100,6 +101,7 @@ export const MusicPlayerSheet: React.FC<MusicPlayerSheetProps> = ({ theme }) => 
   const loopMode = useMusicStore((s) => s.loopMode);
   const sleepTimerEndAt = useMusicStore((s) => s.sleepTimerEndAt);
   const sleepTimerMinutes = useMusicStore((s) => s.sleepTimerMinutes);
+  const sleepTimerStopAfterTrack = useMusicStore((s) => Boolean(s.sleepTimerStopAfterTrack));
   const lyrics = useMusicStore((s) => s.lyrics);
   const lyricsLoading = useMusicStore((s) => s.lyricsLoading);
   const lyricOffsetMs = useMusicStore((s) => s.lyricOffsetMs);
@@ -408,6 +410,11 @@ export const MusicPlayerSheet: React.FC<MusicPlayerSheetProps> = ({ theme }) => 
                       剩余 {formatTimeMs(remainTimerSec * 1000)}
                     </span>
                   )}
+                  {remainTimerSec === null && sleepTimerStopAfterTrack && (
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium bg-white/[0.07] ${theme.accentText}`}>
+                      播完本曲停止
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
@@ -476,23 +483,33 @@ export const MusicPlayerSheet: React.FC<MusicPlayerSheetProps> = ({ theme }) => 
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className={`text-[11.5px] font-medium ${theme.textSecondary}`}>助眠定时淡出</span>
-                  <span className={`text-[10.5px] tabular-nums ${remainTimerSec ? theme.accentText : theme.textMuted}`}>
-                    {remainTimerSec ? `剩余 ${formatTimeMs(remainTimerSec * 1000)} · 尾声 8s 柔淡` : '未开启'}
+                  <span
+                    className={`text-[10.5px] tabular-nums ${
+                      remainTimerSec || sleepTimerStopAfterTrack ? theme.accentText : theme.textMuted
+                    }`}
+                  >
+                    {remainTimerSec
+                      ? `剩余 ${formatTimeMs(remainTimerSec * 1000)} · 尾声 8s 柔淡`
+                      : sleepTimerStopAfterTrack
+                        ? '播完当前歌曲后自动停止'
+                        : '未开启'}
                   </span>
                 </div>
-                <div className="grid grid-cols-5 gap-1.5">
+                <div className="grid grid-cols-3 gap-1.5">
                   {TIMER_PRESETS.map((p) => {
                     const selected =
-                      p.minutes === null
-                        ? !sleepTimerEndAt
-                        : sleepTimerMinutes === p.minutes && Boolean(sleepTimerEndAt);
+                      p.target === null
+                        ? !sleepTimerEndAt && !sleepTimerStopAfterTrack
+                        : p.target === 'after_track'
+                          ? sleepTimerStopAfterTrack
+                          : sleepTimerMinutes === p.target && Boolean(sleepTimerEndAt);
                     return (
                       <button
                         key={p.label}
                         type="button"
                         onClick={() => {
                           tapTick();
-                          void setMusicSleepTimer(p.minutes);
+                          void setMusicSleepTimer(p.target);
                         }}
                         className={`py-1.5 rounded-xl text-[11px] font-medium border transition-colors cursor-pointer ${
                           selected
@@ -566,14 +583,18 @@ export const MusicPlayerSheet: React.FC<MusicPlayerSheetProps> = ({ theme }) => 
                 aria-expanded={activePopover === 'timer'}
                 onClick={() => togglePopover('timer')}
                 className={`flex flex-col items-center justify-center gap-1 py-2 rounded-2xl transition-colors active:scale-95 cursor-pointer ${
-                  activePopover === 'timer' || remainTimerSec !== null
+                  activePopover === 'timer' || remainTimerSec !== null || sleepTimerStopAfterTrack
                     ? `${theme.accentText} bg-white/[0.08]`
                     : `${theme.textMuted} hover:bg-white/[0.05]`
                 }`}
               >
                 <Timer className="w-[18px] h-[18px]" />
                 <span className="text-[10px] font-medium tabular-nums">
-                  {remainTimerSec !== null ? `${Math.ceil(remainTimerSec / 60)}分` : '定时'}
+                  {remainTimerSec !== null
+                    ? `${Math.ceil(remainTimerSec / 60)}分`
+                    : sleepTimerStopAfterTrack
+                      ? '播完停'
+                      : '定时'}
                 </span>
               </button>
 

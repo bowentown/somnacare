@@ -27,6 +27,14 @@ export interface NativePlayOpts {
   headers?: Record<string, string>;
   /** 单调递增播放代次，供原生服务丢弃乱序/过期的异步起播 Intent */
   playSeq?: number;
+  /** 可选起始播放进度（毫秒），用于在线切换音质时无缝续接当前位置 */
+  startPositionMs?: number;
+}
+
+export interface SleepTimerBridgeResult {
+  ok: boolean;
+  sleepTimerEndAt?: number;
+  stopAfterCurrentTrack?: boolean;
 }
 
 export interface MusicStateEvent {
@@ -35,6 +43,8 @@ export interface MusicStateEvent {
   positionMs: number;
   durationMs: number;
   sleepTimerEndAt: number;
+  /** 是否开启「播完当前歌曲后自动停止」 */
+  stopAfterCurrentTrack?: boolean;
   error?: string;
   engineDiagnostic?: string;
   /** 随机模式下原生服务当前持有的 Fisher-Yates 洗牌顺序，供前后台对齐历史 */
@@ -89,7 +99,10 @@ interface NativeMusicPluginApi {
   stop(): Promise<{ ok: boolean }>;
   seek(opts: { positionMs: number }): Promise<{ ok: boolean }>;
   setVolume(opts: { volume: number }): Promise<{ ok: boolean }>;
-  setSleepTimer(opts: { durationSec: number }): Promise<{ ok: boolean }>;
+  setSleepTimer(opts: {
+    durationSec: number;
+    stopAfterCurrentTrack?: boolean;
+  }): Promise<SleepTimerBridgeResult>;
   setLyrics(opts: { trackId: string; lyricsJson: string; offsetMs: number }): Promise<{ ok: boolean }>;
   setLyricOffset(opts: { offsetMs: number }): Promise<{ ok: boolean }>;
   setDesktopLyricConfig(
@@ -211,6 +224,7 @@ let webStatus: PlaybackStatus = 'idle';
 let webPlayGen = 0;
 let webBaseVolume = 0.85;
 let webSleepEndAt = 0;
+let webStopAfterTrack = false;
 let webTimerHandle: number | null = null;
 const webCacheBlobs = new Map<string, { url: string; sizeBytes: number }>();
 const webLyricCache = new Map<string, string>();
@@ -255,6 +269,7 @@ function emitWebState(error?: string): void {
     positionMs: posMs,
     durationMs: durMs,
     sleepTimerEndAt: webSleepEndAt,
+    stopAfterCurrentTrack: webStopAfterTrack,
     error,
   };
   for (const fn of stateListeners) fn(ev);
@@ -288,6 +303,12 @@ function ensureWebAudio(): HTMLAudioElement | null {
   });
   audio.addEventListener('ended', () => {
     webStatus = 'paused';
+    if (webStopAfterTrack) {
+      webStopAfterTrack = false;
+      emitWebState();
+      emitWebAction('sleepTimerEnded');
+      return;
+    }
     emitWebState();
     emitWebAction('ended');
   });
@@ -422,15 +443,37 @@ export async function musicBridgePlay(opts: NativePlayOpts): Promise<{ ok: boole
   const cached = webCacheBlobs.get(opts.trackId);
   const src = cached ? cached.url : opts.url;
   const gen = ++webPlayGen;
+  const startPosSec =
+    typeof opts.startPositionMs === 'number' && Number.isFinite(opts.startPositionMs) && opts.startPositionMs > 0
+      ? opts.startPositionMs / 1000
+      : 0;
   webTrackId = opts.trackId;
   webStatus = 'loading';
   emitWebState();
   audio.volume = webBaseVolume;
   audio.src = src;
+  const applyStartSeek = () => {
+    if (gen !== webPlayGen || startPosSec <= 0) return;
+    try {
+      const targetSec =
+        Number.isFinite(audio.duration) && audio.duration > 1
+          ? Math.min(startPosSec, Math.max(0, audio.duration - 0.5))
+          : startPosSec;
+      audio.currentTime = targetSec;
+    } catch {
+      /* 元数据就绪前忽略跳转失败 */
+    }
+  };
+  if (startPosSec > 0) {
+    audio.addEventListener('loadedmetadata', applyStartSeek, { once: true });
+  }
   try {
     await audio.play();
     // R08：旧 play Promise 晚到时绝不覆盖已经切换/暂停的新播放会话状态
     if (gen !== webPlayGen) return { ok: true, fromCache: Boolean(cached) };
+    if (startPosSec > 0 && audio.readyState >= 1 && Math.abs((audio.currentTime || 0) - startPosSec) > 1) {
+      applyStartSeek();
+    }
     webStatus = 'playing';
     emitWebState();
   } catch {
@@ -484,6 +527,7 @@ export async function musicBridgeStop(): Promise<void> {
   }
   webPlayGen += 1;
   webSleepEndAt = 0;
+  webStopAfterTrack = false;
   startWebSleepWatcher();
   if (webAudio) {
     webAudio.pause();
@@ -507,21 +551,47 @@ export async function musicBridgeSeek(positionMs: number): Promise<void> {
   }
 }
 
-export async function musicBridgeSetSleepTimer(durationSec: number): Promise<boolean> {
+export async function musicBridgeSetSleepTimer(
+  durationSec: number,
+  opts?: { stopAfterCurrentTrack?: boolean },
+): Promise<SleepTimerBridgeResult> {
+  const safeSec = Math.max(0, Math.round(durationSec));
+  const stopAfter = Boolean(opts?.stopAfterCurrentTrack);
   const plugin = getNativeMusic();
   if (plugin) {
     try {
-      const res = await plugin.setSleepTimer({ durationSec: Math.max(0, Math.round(durationSec)) });
-      return res?.ok !== false;
+      const payload = stopAfter
+        ? { durationSec: 0, stopAfterCurrentTrack: true }
+        : { durationSec: safeSec, stopAfterCurrentTrack: false };
+      const res = await plugin.setSleepTimer(payload);
+      // M06：要求原生侧显式确认 ok === true，杜绝服务未运行或指令发送失败时的假成功
+      if (res?.ok !== true) {
+        return { ok: false };
+      }
+      return {
+        ok: true,
+        sleepTimerEndAt: typeof res.sleepTimerEndAt === 'number' ? res.sleepTimerEndAt : undefined,
+        stopAfterCurrentTrack:
+          typeof res.stopAfterCurrentTrack === 'boolean' ? res.stopAfterCurrentTrack : stopAfter,
+      };
     } catch {
-      return false;
+      return { ok: false };
     }
   }
-  webSleepEndAt = durationSec > 0 ? Date.now() + durationSec * 1000 : 0;
+  if (stopAfter) {
+    webSleepEndAt = 0;
+    webStopAfterTrack = true;
+    if (webAudio) webAudio.volume = webBaseVolume;
+    startWebSleepWatcher();
+    emitWebState();
+    return { ok: true, sleepTimerEndAt: 0, stopAfterCurrentTrack: true };
+  }
+  webStopAfterTrack = false;
+  webSleepEndAt = safeSec > 0 ? Date.now() + safeSec * 1000 : 0;
   if (webAudio) webAudio.volume = webBaseVolume;
   startWebSleepWatcher();
   emitWebState();
-  return true;
+  return { ok: true, sleepTimerEndAt: webSleepEndAt, stopAfterCurrentTrack: false };
 }
 
 export async function musicBridgeCacheTrack(opts: {
@@ -548,11 +618,15 @@ export async function musicBridgeCacheTrack(opts: {
   return { trackId: opts.trackId, sizeBytes: blob.size };
 }
 
-export async function musicBridgeRemoveCache(trackId: string): Promise<void> {
+export async function musicBridgeRemoveCache(trackId: string): Promise<boolean> {
   const plugin = getNativeMusic();
   if (plugin) {
-    await plugin.removeCachedTrack({ trackId });
-    return;
+    try {
+      const res = await plugin.removeCachedTrack({ trackId });
+      return res?.removed === true;
+    } catch {
+      return false;
+    }
   }
   const prev = webCacheBlobs.get(trackId);
   if (prev) {
@@ -560,6 +634,7 @@ export async function musicBridgeRemoveCache(trackId: string): Promise<void> {
     webCacheBlobs.delete(trackId);
   }
   webLyricCache.delete(trackId);
+  return true;
 }
 
 export async function musicBridgeListCache(): Promise<{ items: CachedTrackInfo[]; totalBytes: number }> {
@@ -576,15 +651,20 @@ export async function musicBridgeListCache(): Promise<{ items: CachedTrackInfo[]
   return { items, totalBytes };
 }
 
-export async function musicBridgeClearCache(): Promise<void> {
+export async function musicBridgeClearCache(): Promise<boolean> {
   const plugin = getNativeMusic();
   if (plugin) {
-    await plugin.clearCache();
-    return;
+    try {
+      const res = await plugin.clearCache();
+      return res?.ok !== false;
+    } catch {
+      return false;
+    }
   }
   webCacheBlobs.forEach((v) => URL.revokeObjectURL(v.url));
   webCacheBlobs.clear();
   webLyricCache.clear();
+  return true;
 }
 
 export async function musicBridgeSetLyrics(opts: {
@@ -725,6 +805,7 @@ export async function musicBridgeGetStatus(): Promise<MusicStateEvent | null> {
         ? Math.round(webAudio.duration * 1000)
         : 0,
     sleepTimerEndAt: webSleepEndAt,
+    stopAfterCurrentTrack: webStopAfterTrack,
   };
 }
 

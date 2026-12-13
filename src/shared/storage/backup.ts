@@ -14,9 +14,9 @@ import {
   stampNightDateSchema,
   MIGRATION_KEY,
 } from '../../features/sleep/utils/recordDateMigration';
-import { sanitizeRecord } from '../../features/sleep/utils/recordSanitize';
+import { inspectSleepRecordsList } from '../../features/sleep/utils/recordSanitize';
 import type { SleepRecord } from '../types/sleep';
-import { listBackupSlices } from './registry';
+import { listBackupSlices, type BackupSliceImportOptions } from './registry';
 import { markPostRestoreNativeSync } from './persistGuard';
 
 export const BACKUP_SCHEMA = 3;
@@ -33,11 +33,19 @@ export interface FullBackup {
   records: unknown[];
   profile: Record<string, unknown> | null;
   travel: Record<string, unknown> | null;
-  moments: unknown[];
-  chat: unknown;
+  moments?: unknown[];
+  chat?: unknown;
   petPrefs: { skin?: string; bubbleEvery?: number; enabled?: boolean };
   /** schema 3 起：可扩展注册表切片（如 careNotifications、未来的 CBT-I 进度、自定义标签等） */
   slices?: Record<string, unknown>;
+  /** D2：部分备份中因读取或导出异常而被省略的模块标识，恢复时严格跳过以保护目标设备已有数据 */
+  omittedModules?: string[];
+  /** R09：导出时若跳过格式异常的睡眠记录行，随文件记录过滤汇总供恢复侧如实提示 */
+  recordsExportSummary?: {
+    rawCount: number;
+    validCount: number;
+    skippedInvalidCount: number;
+  };
 }
 
 const KEYS = {
@@ -79,11 +87,19 @@ export interface BackupIssue {
 }
 
 export interface FullBackupBuildResult {
-  /** complete: 全部可读域完整导出；partial: 核心睡眠记录完整但部分次要域/扩展模块缺失；failed: 核心记录读取失败或格式损坏 */
+  /** complete: 全部可读域完整导出；partial: 核心睡眠记录完整（或已跳过异常行）但存在异常项；failed: 核心记录读取失败或全部无效 */
   status: 'complete' | 'partial' | 'failed';
   backup: FullBackup | null;
   issues: BackupIssue[];
   affectedModules: string[];
+  /** R09：核心睡眠记录原始条数、有效导出条数与跳过异常条数 */
+  recordsSummary: {
+    rawCount: number;
+    validCount: number;
+    skippedInvalidCount: number;
+  };
+  /** D2 + R09：因读取/导出失败而被整体省略的模块中文名（不含仅过滤异常行的睡眠记录） */
+  omittedModuleLabels: string[];
 }
 
 const SLICE_LABELS: Record<string, string> = {
@@ -93,6 +109,30 @@ const SLICE_LABELS: Record<string, string> = {
   adSkip: '开屏跳过白名单',
   music_extension: '自由音乐扩展',
 };
+
+const CORE_MODULE_LABELS: Record<string, string> = {
+  profile: '个人档案',
+  travel: '旅行图鉴',
+  moments: '桌宠朋友圈',
+  chat: 'AI 聊天记录',
+  petPrefs: '桌宠偏好',
+};
+
+/** 将部分备份 omittedModules 标识列表转为可读中文模块名 */
+export function formatOmittedModuleLabels(omittedModules?: readonly string[]): string[] {
+  if (!Array.isArray(omittedModules) || omittedModules.length === 0) return [];
+  const labels: string[] = [];
+  for (const id of omittedModules) {
+    if (typeof id !== 'string' || !id) continue;
+    if (id.startsWith('slice:')) {
+      const sid = id.slice(6);
+      labels.push(SLICE_LABELS[sid] ?? sid);
+    } else {
+      labels.push(CORE_MODULE_LABELS[id] ?? id);
+    }
+  }
+  return Array.from(new Set(labels));
+}
 
 type StrictJsonRead =
   | { status: 'missing' }
@@ -136,10 +176,12 @@ function readJsonStrict(key: string): StrictJsonRead {
  */
 export function buildFullBackupWithReport(): FullBackupBuildResult {
   const issues: BackupIssue[] = [];
+  const omittedModules: string[] = [];
 
-  // 1) 核心睡眠记录：异常必须中止，避免误把损坏/不可读库导出为空数组
+  // 1) 核心睡眠记录：与加载/恢复共享同一清洗校验口径（D1），异常或全无效必须中止导出
   const recordsRead = readJsonStrict(KEYS.records);
   let records: unknown[] = [];
+  let recordsSummary = { rawCount: 0, validCount: 0, skippedInvalidCount: 0 };
   if (recordsRead.status === 'read-error' || recordsRead.status === 'corrupted') {
     issues.push({
       scope: 'core',
@@ -153,6 +195,8 @@ export function buildFullBackupWithReport(): FullBackupBuildResult {
       backup: null,
       issues,
       affectedModules: ['睡眠记录'],
+      recordsSummary,
+      omittedModuleLabels: [],
     };
   }
   if (recordsRead.status === 'ok') {
@@ -169,12 +213,48 @@ export function buildFullBackupWithReport(): FullBackupBuildResult {
         backup: null,
         issues,
         affectedModules: ['睡眠记录'],
+        recordsSummary,
+        omittedModuleLabels: [],
       };
     }
-    records = recordsRead.value;
+    const inspected = inspectSleepRecordsList(recordsRead.value);
+    recordsSummary = {
+      rawCount: inspected.rawCount,
+      validCount: inspected.validCount,
+      skippedInvalidCount: inspected.invalidCount,
+    };
+    if (inspected.allInvalid) {
+      issues.push({
+        scope: 'core',
+        key: KEYS.records,
+        label: '睡眠记录',
+        status: 'corrupted',
+        detail: 'all-records-invalid',
+      });
+      return {
+        status: 'failed',
+        backup: null,
+        issues,
+        affectedModules: ['睡眠记录'],
+        recordsSummary,
+        omittedModuleLabels: [],
+      };
+    }
+    if (inspected.partialInvalid) {
+      issues.push({
+        scope: 'core',
+        key: KEYS.records,
+        label: '睡眠记录（含异常条目）',
+        status: 'corrupted',
+        detail: `partial-invalid:${inspected.invalidCount}`,
+      });
+      records = inspected.validRecords;
+    } else {
+      records = recordsRead.value;
+    }
   }
 
-  // 2) 次要业务域：区分首次未配置 vs 读取失败/损坏
+  // 2) 次要业务域：区分首次未配置 / 合法空数组 vs 读取失败/损坏（D2：读取失败绝不编码成空数组覆盖目标端）
   let profile: Record<string, unknown> | null = null;
   const profileRead = readJsonStrict(KEYS.profile);
   if (profileRead.status === 'ok') {
@@ -185,9 +265,11 @@ export function buildFullBackupWithReport(): FullBackupBuildResult {
         for (const k of SENSITIVE_PROFILE_KEYS) delete ai[k];
       }
     } else {
+      omittedModules.push('profile');
       issues.push({ scope: 'secondary', key: KEYS.profile, label: '个人档案', status: 'corrupted', detail: 'profile-not-object' });
     }
   } else if (profileRead.status === 'read-error' || profileRead.status === 'corrupted') {
+    omittedModules.push('profile');
     issues.push({ scope: 'secondary', key: KEYS.profile, label: '个人档案', status: profileRead.status, detail: profileRead.detail });
   }
 
@@ -197,21 +279,27 @@ export function buildFullBackupWithReport(): FullBackupBuildResult {
     if (travelRead.value && typeof travelRead.value === 'object' && !Array.isArray(travelRead.value)) {
       travel = travelRead.value as Record<string, unknown>;
     } else {
+      omittedModules.push('travel');
       issues.push({ scope: 'secondary', key: KEYS.travel, label: '旅行图鉴', status: 'corrupted', detail: 'travel-not-object' });
     }
   } else if (travelRead.status === 'read-error' || travelRead.status === 'corrupted') {
+    omittedModules.push('travel');
     issues.push({ scope: 'secondary', key: KEYS.travel, label: '旅行图鉴', status: travelRead.status, detail: travelRead.detail });
   }
 
-  let moments: unknown[] = [];
+  let moments: unknown[] | undefined = [];
   const momentsRead = readJsonStrict(KEYS.moments);
   if (momentsRead.status === 'ok') {
     if (Array.isArray(momentsRead.value)) {
       moments = momentsRead.value;
     } else {
+      moments = undefined;
+      omittedModules.push('moments');
       issues.push({ scope: 'secondary', key: KEYS.moments, label: '桌宠朋友圈', status: 'corrupted', detail: 'moments-not-array' });
     }
   } else if (momentsRead.status === 'read-error' || momentsRead.status === 'corrupted') {
+    moments = undefined;
+    omittedModules.push('moments');
     issues.push({ scope: 'secondary', key: KEYS.moments, label: '桌宠朋友圈', status: momentsRead.status, detail: momentsRead.detail });
   }
 
@@ -225,9 +313,13 @@ export function buildFullBackupWithReport(): FullBackupBuildResult {
     if (validChat) {
       chat = val;
     } else {
+      chat = undefined;
+      omittedModules.push('chat');
       issues.push({ scope: 'secondary', key: KEYS.chat, label: 'AI 聊天记录', status: 'corrupted', detail: 'chat-invalid-shape' });
     }
   } else if (chatRead.status === 'read-error' || chatRead.status === 'corrupted') {
+    chat = undefined;
+    omittedModules.push('chat');
     issues.push({ scope: 'secondary', key: KEYS.chat, label: 'AI 聊天记录', status: chatRead.status, detail: chatRead.detail });
   }
 
@@ -235,6 +327,7 @@ export function buildFullBackupWithReport(): FullBackupBuildResult {
   const bubbleRead = readRawStrict(KEYS.bubble);
   const petEnabledRead = readRawStrict(KEYS.petEnabled);
   if (skinRead.status === 'read-error' || bubbleRead.status === 'read-error' || petEnabledRead.status === 'read-error') {
+    omittedModules.push('petPrefs');
     issues.push({ scope: 'secondary', key: KEYS.skin, label: '桌宠偏好', status: 'read-error' });
   }
   const skin = skinRead.status === 'ok' ? skinRead.value : null;
@@ -242,13 +335,14 @@ export function buildFullBackupWithReport(): FullBackupBuildResult {
   const bubbleEvery = bubbleRaw !== null ? Number(bubbleRaw) : NaN;
   const petEnabledRaw = petEnabledRead.status === 'ok' ? petEnabledRead.value : null;
 
-  // 3) 注册表扩展切片：异常绝不静默忽略，逐项记录受影响模块
+  // 3) 注册表扩展切片：异常绝不静默忽略，逐项记录受影响模块与 omittedModules
   const slices: Record<string, unknown> = {};
   for (const slice of listBackupSlices()) {
     try {
       const val = slice.exportSlice();
       if (val !== undefined) slices[slice.id] = val;
     } catch (err) {
+      omittedModules.push(`slice:${slice.id}`);
       issues.push({
         scope: 'slice',
         key: slice.id,
@@ -271,14 +365,16 @@ export function buildFullBackupWithReport(): FullBackupBuildResult {
     records,
     profile,
     travel,
-    moments,
-    chat,
+    ...(moments !== undefined ? { moments } : {}),
+    ...(chat !== undefined ? { chat } : {}),
     petPrefs: {
       skin: skin || undefined,
       bubbleEvery: Number.isFinite(bubbleEvery) ? bubbleEvery : undefined,
       enabled: petEnabledRaw === '1' ? true : petEnabledRaw === '0' ? false : undefined,
     },
     slices,
+    ...(omittedModules.length > 0 ? { omittedModules } : {}),
+    ...(recordsSummary.skippedInvalidCount > 0 ? { recordsExportSummary: { ...recordsSummary } } : {}),
   };
 
   const affectedModules = Array.from(new Set(issues.map((i) => i.label)));
@@ -287,6 +383,8 @@ export function buildFullBackupWithReport(): FullBackupBuildResult {
     backup,
     issues,
     affectedModules,
+    recordsSummary,
+    omittedModuleLabels: formatOmittedModuleLabels(omittedModules),
   };
 }
 
@@ -359,27 +457,35 @@ export interface SanitizedBackupRecords {
   invalidCount: number;
 }
 
-/** 全量备份记录统一前置清洗与统计（UI 预览确认与真正落盘共用同一口径） */
+/** 全量备份记录统一前置清洗与统计（UI 预览确认、加载、导出与恢复共用同一口径） */
 export function sanitizeFullBackupRecords(data: FullBackup): SanitizedBackupRecords {
   const incoming = Array.isArray(data.records) ? data.records : [];
-  const validRecords = incoming
-    .map((r) => sanitizeRecord(r))
-    .filter((r): r is SleepRecord => r !== null);
+  const inspected = inspectSleepRecordsList(incoming);
   return {
-    validRecords,
-    rawCount: incoming.length,
-    invalidCount: incoming.length - validRecords.length,
+    validRecords: inspected.validRecords,
+    rawCount: inspected.rawCount,
+    invalidCount: inspected.invalidCount,
   };
 }
 
+export interface RestoreFullBackupOptions {
+  /** R01：在同一个原子快照与回滚事务内向指定扩展切片透传用户显式确认选项（如允许空列表覆盖只读故障态） */
+  sliceOptions?: Record<string, BackupSliceImportOptions>;
+}
+
 /** 落盘全量恢复（前置统一校验 + 异常先释放新增占用再按优先级回滚快照）。 */
-export function restoreFullBackup(data: FullBackup): {
+export function restoreFullBackup(
+  data: FullBackup,
+  opts?: RestoreFullBackupOptions,
+): {
   records: number;
   moments: number;
   chat: number;
   travel: boolean;
   profile: boolean;
   slices: string[];
+  skippedSlices: string[];
+  preservedModules: string[];
   invalidRecordsSkipped: number;
 } {
   // 写入任何键前先统一校验：非空数组却全部无效时直接拒绝，防止无效备份清空原库
@@ -407,7 +513,7 @@ export function restoreFullBackup(data: FullBackup): {
   const snapshot = snapshotKeys.map((k) => [k, localStorage.getItem(k)] as const);
   const memoryRollbacks: Array<() => void> = [];
   try {
-    return restoreFullBackupInner(data, sanitized, memoryRollbacks);
+    return restoreFullBackupInner(data, sanitized, memoryRollbacks, opts);
   } catch (err) {
     // R4：只识别本次恢复中真正被修改/新增的键，绝不删除原本完好未动的旧键（避免持续写盘失败时误删完好原数据）
     const dirtyEntries = snapshot.filter(([k, orig]) => {
@@ -455,6 +561,7 @@ function restoreFullBackupInner(
   data: FullBackup,
   sanitized: SanitizedBackupRecords,
   memoryRollbacks: Array<() => void>,
+  opts?: RestoreFullBackupOptions,
 ): {
   records: number;
   moments: number;
@@ -462,8 +569,12 @@ function restoreFullBackupInner(
   travel: boolean;
   profile: boolean;
   slices: string[];
+  skippedSlices: string[];
+  preservedModules: string[];
   invalidRecordsSkipped: number;
 } {
+  const omittedSet = new Set(Array.isArray(data.omittedModules) ? data.omittedModules : []);
+  const preservedModules = formatOmittedModuleLabels(Array.from(omittedSet));
   const alreadyNight = data.dateSchema === 'night-v1' || recordDateMigrationDone();
   let outRecords: SleepRecord[] = sanitized.validRecords;
   if (data.dateSchema !== 'night-v1' && recordDateMigrationDone()) {
@@ -492,7 +603,7 @@ function restoreFullBackupInner(
     }
   }
 
-  if (data.profile && typeof data.profile === 'object' && !Array.isArray(data.profile)) {
+  if (!omittedSet.has('profile') && data.profile && typeof data.profile === 'object' && !Array.isArray(data.profile)) {
     let existing: Record<string, any> = {};
     try {
       const cur = localStorage.getItem(KEYS.profile);
@@ -533,41 +644,55 @@ function restoreFullBackupInner(
     localStorage.setItem(KEYS.profile, JSON.stringify(merged));
   }
 
-  if (data.travel && typeof data.travel === 'object' && !Array.isArray(data.travel)) {
+  if (!omittedSet.has('travel') && data.travel && typeof data.travel === 'object' && !Array.isArray(data.travel)) {
     localStorage.setItem(KEYS.travel, JSON.stringify(data.travel));
   }
-  if (Array.isArray(data.moments)) {
+  if (!omittedSet.has('moments') && Array.isArray(data.moments)) {
     localStorage.setItem(KEYS.moments, JSON.stringify(data.moments));
   }
-  {
+  if (!omittedSet.has('chat')) {
     const c = data.chat as unknown;
     const ok =
       Array.isArray(c) ||
       (c !== null && typeof c === 'object' && Array.isArray((c as { sessions?: unknown }).sessions));
     if (ok) localStorage.setItem(KEYS.chat, JSON.stringify(c));
   }
-  if (data.petPrefs?.skin) localStorage.setItem(KEYS.skin, data.petPrefs.skin);
-  if (typeof data.petPrefs?.bubbleEvery === 'number') {
-    localStorage.setItem(KEYS.bubble, String(data.petPrefs.bubbleEvery));
-  }
-  if (typeof data.petPrefs?.enabled === 'boolean') {
-    localStorage.setItem(KEYS.petEnabled, data.petPrefs.enabled ? '1' : '0');
+  if (!omittedSet.has('petPrefs')) {
+    if (data.petPrefs?.skin) localStorage.setItem(KEYS.skin, data.petPrefs.skin);
+    if (typeof data.petPrefs?.bubbleEvery === 'number') {
+      localStorage.setItem(KEYS.bubble, String(data.petPrefs.bubbleEvery));
+    }
+    if (typeof data.petPrefs?.enabled === 'boolean') {
+      localStorage.setItem(KEYS.petEnabled, data.petPrefs.enabled ? '1' : '0');
+    }
   }
 
-  // 恢复已注册的可扩展切片（只接受在注册表中登记的切片，未知字段静默忽略）
+  // 恢复已注册的可扩展切片（只接受在注册表中登记的切片，未知字段静默忽略；切片在 omittedModules 中或预检返回 false 时保留本机现有数据）
   const restoredSlices: string[] = [];
+  const skippedSlices: string[] = [];
   if (data.slices && typeof data.slices === 'object' && !Array.isArray(data.slices)) {
     for (const slice of listBackupSlices()) {
+      if (omittedSet.has(`slice:${slice.id}`)) {
+        skippedSlices.push(slice.id);
+        continue;
+      }
       if (Object.prototype.hasOwnProperty.call(data.slices, slice.id)) {
         const rollbackMem = slice.snapshotMemory?.();
-        slice.importSlice((data.slices as Record<string, unknown>)[slice.id]);
-        if (rollbackMem) memoryRollbacks.push(rollbackMem);
-        restoredSlices.push(slice.id);
+        const applied = slice.importSlice(
+          (data.slices as Record<string, unknown>)[slice.id],
+          opts?.sliceOptions?.[slice.id],
+        );
+        if (applied === false) {
+          skippedSlices.push(slice.id);
+        } else {
+          if (rollbackMem) memoryRollbacks.push(rollbackMem);
+          restoredSlices.push(slice.id);
+        }
       }
     }
   }
 
-  const chatRaw = data.chat as unknown;
+  const chatRaw = omittedSet.has('chat') ? undefined : (data.chat as unknown);
   const chatCount = Array.isArray(chatRaw)
     ? chatRaw.length
     : chatRaw !== null &&
@@ -577,12 +702,13 @@ function restoreFullBackupInner(
       : 0;
 
   const restoredEyeCare = !!(
+    !omittedSet.has('profile') &&
     data.profile &&
     typeof data.profile === 'object' &&
     !Array.isArray(data.profile) &&
     (data.profile as Record<string, unknown>).eyeCare !== undefined
   );
-  const restoredPetEnabled = typeof data.petPrefs?.enabled === 'boolean';
+  const restoredPetEnabled = !omittedSet.has('petPrefs') && typeof data.petPrefs?.enabled === 'boolean';
   if (restoredEyeCare || restoredPetEnabled) {
     // F25：显式全量恢复写入的设备开关标记为「恢复配置优先」，下次原生对齐时正向应用而非被旧原生状态反盖
     markPostRestoreNativeSync({
@@ -593,11 +719,13 @@ function restoreFullBackupInner(
 
   return {
     records: outRecords.length,
-    moments: Array.isArray(data.moments) ? data.moments.length : 0,
+    moments: !omittedSet.has('moments') && Array.isArray(data.moments) ? data.moments.length : 0,
     chat: chatCount,
-    travel: !!(data.travel && typeof data.travel === 'object' && !Array.isArray(data.travel)),
-    profile: !!(data.profile && typeof data.profile === 'object' && !Array.isArray(data.profile)),
+    travel: !!(!omittedSet.has('travel') && data.travel && typeof data.travel === 'object' && !Array.isArray(data.travel)),
+    profile: !!(!omittedSet.has('profile') && data.profile && typeof data.profile === 'object' && !Array.isArray(data.profile)),
     slices: restoredSlices,
+    skippedSlices,
+    preservedModules,
     invalidRecordsSkipped: sanitized.invalidCount,
   };
 }

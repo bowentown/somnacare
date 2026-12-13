@@ -5,6 +5,7 @@ import { alertDialog, confirmDialog } from '../../shared/ui/ConfirmDialogHost';
 import type { SleepRecord } from '../../shared/types/sleep';
 import { getCurrentTheme, useProfileStore } from '../../shared/store/profileStore';
 import {
+  confirmCleanInvalidSleepRecords,
   importLegacyRecords,
   pruneOldestRecordsWithConfirm,
   readRawSleepRecordsForRecovery,
@@ -18,6 +19,7 @@ import { toLocalDateString } from '../../shared/utils/dateUtils';
 import { sanitizeRecord } from '../../features/sleep/utils/recordSanitize';
 import {
   buildFullBackupWithReport,
+  formatOmittedModuleLabels,
   IMPORT_MAX_BYTES,
   parseBackup,
   restoreFullBackup,
@@ -40,6 +42,11 @@ import {
   pushRestoredAdSkipExcludedToNative,
   syncAdSkipExcludedToLocal,
 } from '../../features/extensions/ad-skip/adSkip';
+import {
+  musicStore,
+  previewMusicBackupImport,
+  retryLoadMusicStore,
+} from '../../features/extensions/music/musicStore';
 
 interface DataSubpageProps {
   autoCheck?: number;
@@ -318,20 +325,41 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
       return;
     }
     const isPartial = built.status === 'partial';
+    const recSum = built.recordsSummary;
+    const hasSkippedRecords = recSum.skippedInvalidCount > 0;
+    const omittedList = built.omittedModuleLabels;
+    const partialDetailParts: string[] = [];
+    if (hasSkippedRecords) {
+      partialDetailParts.push(
+        `睡眠记录共 ${recSum.rawCount} 条，导出 ${recSum.validCount} 条有效记录、跳过 ${recSum.skippedInvalidCount} 条异常记录`,
+      );
+    }
+    if (omittedList.length > 0) {
+      partialDetailParts.push(`不含 ${omittedList.join('、')}`);
+    }
+    const partialDetailText = partialDetailParts.join('；');
     if (isPartial) {
+      const recordsLine = hasSkippedRecords
+        ? `睡眠记录：共 ${recSum.rawCount} 条，将导出 ${recSum.validCount} 条有效记录，跳过 ${recSum.skippedInvalidCount} 条异常记录（如需抢救原文，请先取消并点上方「导出原始数据」）。`
+        : `核心睡眠记录完整（共 ${built.backup.records.length} 条）。`;
+      const omittedLine =
+        omittedList.length > 0
+          ? `\n以下模块读取异常，本次备份将不包含它们（恢复时保留目标端现有数据）：\n${omittedList.join('、')}`
+          : '';
       const proceed = await confirmDialog({
-        title: '部分模块读取异常',
-        message:
-          `核心睡眠记录完整（共 ${built.backup.records.length} 条），但以下模块读取异常，本次备份将不包含它们：\n` +
-          `${built.affectedModules.join('、')}\n\n是否继续导出这份部分备份？`,
+        title: hasSkippedRecords && omittedList.length === 0 ? '睡眠记录含异常条目（部分备份）' : '部分模块读取异常',
+        message: `${recordsLine}${omittedLine}\n\n是否继续导出这份部分备份？`,
         confirmText: '继续导出部分备份',
       });
       if (!proceed) return;
     }
 
     const data = JSON.stringify(built.backup, null, 2);
-    const name = `somnacare-full-backup-${toLocalDateString()}.json`;
-    const partialHint = isPartial ? `\n注意：缺少 ${built.affectedModules.join('、')}。` : '';
+    // D2：同日部分备份与完整备份采用不同文件名，避免部分备份覆盖同日完整备份
+    const name = isPartial
+      ? `somnacare-partial-backup-${toLocalDateString()}.json`
+      : `somnacare-full-backup-${toLocalDateString()}.json`;
+    const partialHint = isPartial && partialDetailText ? `\n注意：${partialDetailText}。` : '';
     try {
       const fs = nativePlugin('Filesystem');
       if (fs) {
@@ -369,7 +397,7 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
           markBackedUp();
           setExportStatusNote(
             isPartial
-              ? `部分备份已保存并调起分享（缺少：${built.affectedModules.join('、')}）`
+              ? `部分备份已保存并调起分享（${partialDetailText}）`
               : '本地备份已保存并已完成外部分享',
           );
         } catch {
@@ -401,7 +429,7 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
       markBackedUp();
       setExportStatusNote(
         isPartial
-          ? `已触发浏览器下载部分备份（缺少：${built.affectedModules.join('、')}）`
+          ? `已触发浏览器下载部分备份（${partialDetailText}）`
           : `已触发浏览器下载（${name}）`,
       );
       window.setTimeout(() => URL.revokeObjectURL(url), 4000);
@@ -470,24 +498,70 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
         }
         const skippedNote =
           sanitizedFull.invalidCount > 0 ? `（另有 ${sanitizedFull.invalidCount} 条格式无效将跳过）` : '';
+        const exportSummary = parsed.data.recordsExportSummary;
+        const exportFilterNotice =
+          exportSummary &&
+          typeof exportSummary.skippedInvalidCount === 'number' &&
+          exportSummary.skippedInvalidCount > 0
+            ? `\n导出过滤说明：该备份导出时原库共 ${exportSummary.rawCount} 条睡眠记录，导出了 ${exportSummary.validCount} 条有效记录，跳过了 ${exportSummary.skippedInvalidCount} 条异常记录。`
+            : '';
         const momentsCount = Array.isArray(parsed.data.moments) ? parsed.data.moments.length : 0;
+        const omittedLabels = formatOmittedModuleLabels(parsed.data.omittedModules);
+        const omittedNotice =
+          omittedLabels.length > 0
+            ? `\n部分备份说明：该文件导出时跳过 ${omittedLabels.join('、')}，本次恢复将自动跳过这些模块并保留本机现有数据。`
+            : '';
+        const momentsSkipped = Array.isArray(parsed.data.omittedModules) && parsed.data.omittedModules.includes('moments');
+        const chatSkipped = Array.isArray(parsed.data.omittedModules) && parsed.data.omittedModules.includes('chat');
+        const momentsDesc = momentsSkipped ? '保留本机现有' : `${momentsCount} 条`;
+        const chatDesc = chatSkipped ? '保留本机现有' : chatCountText;
+        // R03：若音乐库因瞬时读取失败处于 read-error，先静默尝试重载恢复真实数量，避免误报 0 首
+        if (musicStore.getState().loadFault?.kind === 'read-error') {
+          retryLoadMusicStore();
+        }
+        const musicPreview = previewMusicBackupImport(parsed.data.slices?.music_extension);
+        const musicPreviewLine = musicPreview.present
+          ? musicPreview.abortedReason
+            ? `\n自由音乐预检：当前收藏 ${musicPreview.currentFavorites} 首 · 备份收藏 ${musicPreview.backupFavorites} 首（有效 ${musicPreview.validFavorites} 首 / 无效 ${musicPreview.invalidFavorites} 首）→ 将跳过音乐模块恢复并保留本机原有状态。`
+            : `\n自由音乐预检：当前收藏 ${musicPreview.currentFavorites} 首 · 备份收藏 ${musicPreview.backupFavorites} 首（有效 ${musicPreview.validFavorites} 首 / 无效 ${musicPreview.invalidFavorites} 首）→ 最终预计保留 ${musicPreview.expectedFavorites} 首。`
+          : '';
         const ok = await confirmDialog({
           title: '导入全量备份',
           message:
             `全量备份导入将覆盖当前的睡眠记录、朋友圈与聊天历史（图鉴与档案按文件内容恢复）。\n` +
-            `包含：记录 ${sanitizedFull.validRecords.length} 条${skippedNote} · 朋友圈 ${momentsCount} 条 · 聊天 ${chatCountText}。\n` +
+            `包含：记录 ${sanitizedFull.validRecords.length} 条${skippedNote} · 朋友圈 ${momentsDesc} · 聊天 ${chatDesc}。` +
+            `${exportFilterNotice}${omittedNotice}${musicPreviewLine}\n` +
             `API 密钥与私服密码不包含在备份中：覆盖安装会保留本机已填的值；卸载/换机迁移后需重新填写。\n` +
             `手机使用信号数据也不参与备份，换机后需重新积累。继续？`,
           confirmText: '覆盖导入',
           danger: true,
         });
         if (!ok) return;
-        // F24：全局冻结所有旧内存 Store 写盘与闹钟轮询写回，防止等待 reload 期间旧档案/旧聊天覆写刚恢复的磁盘数据
+        let allowClearFaultedMusic = false;
+        if (musicPreview.abortedReason === 'empty-backup-under-fault') {
+          const emptyNames = musicPreview.emptyFaultedFields
+            .map((f) => (f === 'favorites' ? '音乐收藏' : '音源配置'))
+            .join('与');
+          allowClearFaultedMusic = await confirmDialog({
+            title: '本机音乐库处于只读保护模式',
+            message:
+              `这份备份中的${emptyNames || '音乐数据'}为空数组，继续覆盖会清空本机原有的异常音乐数据并解除只读保护；若点「跳过音乐」，将仅恢复其他数据并继续保护原音乐库。`,
+            confirmText: '确认清空并解除保护',
+            cancelText: '跳过音乐',
+            danger: true,
+          });
+        }
+        // F24 + R01：全局冻结所有旧内存 Store 写盘，并将用户对故障音乐库的确认选项传入同一个原子恢复事务，任一写入失败整批回滚
         suspendChatPersist(true);
         setStoragePersistFrozen(true);
         let r: ReturnType<typeof restoreFullBackup>;
         try {
-          r = restoreFullBackup(parsed.data);
+          r = restoreFullBackup(
+            parsed.data,
+            allowClearFaultedMusic
+              ? { sliceOptions: { music_extension: { allowClearFaulted: true } } }
+              : undefined,
+          );
         } catch (restoreErr) {
           setStoragePersistFrozen(false);
           suspendChatPersist(false);
@@ -500,9 +574,14 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
             /* ignore */
           }
         }
+        const preservedNote =
+          r.preservedModules.length > 0 ? `；已保留本机现有：${r.preservedModules.join('、')}` : '';
+        const musicSkippedNote = r.skippedSlices.includes('music_extension')
+          ? '；自由音乐切片未通过预检已跳过恢复，本机原有歌单保持不变'
+          : '';
         await alertDialog({
           title: '全量备份已恢复',
-          message: `已恢复全量备份：记录 ${r.records} 条 · 朋友圈 ${r.moments} 条 · 聊天 ${r.chat} 条${r.travel ? ' · 图鉴进度' : ''}${r.profile ? ' · 档案' : ''}。页面即将刷新。`,
+          message: `已恢复全量备份：记录 ${r.records} 条 · 朋友圈 ${r.moments} 条 · 聊天 ${r.chat} 条${r.travel ? ' · 图鉴进度' : ''}${r.profile ? ' · 档案' : ''}${preservedNote}${musicSkippedNote}。页面即将刷新。`,
           confirmText: '立即刷新',
         });
         window.location.reload();
@@ -593,6 +672,31 @@ export const DataSubpage: React.FC<DataSubpageProps> = ({ autoCheck }) => {
                 导出原始数据
               </button>
             </div>
+            {loadFault.kind === 'partial-invalid' && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await confirmDialog({
+                    title: '确认清理异常记录行',
+                    message: `将清理 ${loadFault.invalidCount ?? 1} 条格式异常条目并保留 ${records.length} 条有效记录，建议先点击上方「导出原始数据」留底。确认清理？`,
+                    confirmText: '确认清理并解除只读',
+                    danger: true,
+                  });
+                  if (ok) {
+                    const cleaned = await confirmCleanInvalidSleepRecords();
+                    if (!cleaned) {
+                      await alertDialog({
+                        title: '清理失败',
+                        message: '保存清理后的睡眠记录失败，原数据仍保持只读保护状态，请检查存储空间后重试。',
+                      });
+                    }
+                  }
+                }}
+                className="w-full py-2 px-3 rounded-lg bg-amber-500/20 border border-amber-300/40 text-amber-100 text-xs font-semibold cursor-pointer"
+              >
+                确认清理异常条目（保留有效 {records.length} 条）
+              </button>
+            )}
           </div>
         )}
 

@@ -6,6 +6,8 @@ export type MusicSourceKind = 'lx_script' | 'subsonic' | 'custom_http';
 
 export type LoopMode = 'list' | 'single' | 'shuffle';
 
+export type MusicSleepTimerTarget = number | 'after_track' | null;
+
 export type PlaybackStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'error';
 
 export type DesktopLyricStyle = 'stroke' | 'capsule';
@@ -99,6 +101,8 @@ export interface BatchCacheProgress {
 export interface MusicLoadFault {
   kind: 'corrupted' | 'read-error';
   message: string;
+  /** 受故障影响的具体域（缺省视同整库 'all'，决定备份导入时哪些字段必须显式提供有效替代） */
+  faultedFields?: Array<'favorites' | 'sources' | 'all'>;
 }
 
 export interface MusicStoreState {
@@ -116,6 +120,8 @@ export interface MusicStoreState {
   autoCacheEnabled: boolean;
   sleepTimerEndAt: number | null;
   sleepTimerMinutes: number | null;
+  /** 播完当前歌曲后自动停止（与固定分钟倒计时互斥） */
+  sleepTimerStopAfterTrack?: boolean;
   lyrics: LyricLine[];
   lyricsLoading: boolean;
   lyricOffsetMs: number;
@@ -132,4 +138,7 @@ export interface MusicStoreState {
   miniDismissed: boolean;
   /** 本地音乐存储读取失败或损坏时的独立只读保护态：非空时禁止覆写磁盘与原生偏好，保住原歌单与音源 */
   loadFault?: MusicLoadFault | null;
+  /** 混合数据加载时被跳过但仍在磁盘中原文保留的异常收藏与音源条目数（修改偏好时不会丢弃这些原文） */
+  skippedInvalidFavoritesCount?: number;
+  skippedInvalidSourcesCount?: number;
 }

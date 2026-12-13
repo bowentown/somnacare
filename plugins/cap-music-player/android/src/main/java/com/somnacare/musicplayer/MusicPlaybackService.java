@@ -102,7 +102,7 @@ public final class MusicPlaybackService extends Service {
 
     private static final String CHANNEL_ID = "somnacare_music_playback";
     private static final int NOTIF_ID = 41088;
-    private static final int MAX_SYNCED_QUEUE_SIZE = 500;
+    static final int MAX_SYNCED_QUEUE_SIZE = 2000;
     private static final int MAX_COVER_BYTES = 1024 * 1024;
     private static final long TRANSITION_WAKELOCK_MS = 45_000L;
     private static final long PREFETCH_WAKELOCK_MS = 60_000L;
@@ -113,10 +113,14 @@ public final class MusicPlaybackService extends Service {
     private static final String[] CROSS_PLATFORM_PRIORITY = new String[]{"kw", "wy", "tx", "kg"};
 
     public interface Callback {
-        void onStateChanged(String status, String trackId, int posMs, int durMs, long timerEndAt, String error);
+        void onStateChanged(String status, String trackId, int posMs, int durMs, long timerEndAt, boolean stopAfterCurrentTrack, String error);
         void onRemoteAction(String action);
         void onTrackChanged(String trackId);
         void onDesktopLyricChanged(boolean enabled, boolean locked, boolean twoLines, String style, int fontSp, boolean showTrans);
+    }
+
+    public interface SleepTimerAck {
+        void onResult(boolean ok, long sleepTimerEndAt, boolean stopAfterCurrentTrack);
     }
 
     private static final class QueueTrackItem {
@@ -197,6 +201,33 @@ public final class MusicPlaybackService extends Service {
     private static final java.util.concurrent.atomic.AtomicBoolean sServiceStarting =
             new java.util.concurrent.atomic.AtomicBoolean(false);
     private static volatile boolean sHostAppVisible = false;
+    private static volatile Handler sMainHandler;
+    private static final Object STARTUP_TIMER_LOCK = new Object();
+    private static final long STARTUP_TIMER_ACK_TIMEOUT_MS = 4_000L;
+    private static PendingStartupTimer sPendingStartupTimer = null;
+
+    private static Handler getMainHandler() {
+        Handler h = sMainHandler;
+        if (h == null) {
+            h = new Handler(Looper.getMainLooper());
+            sMainHandler = h;
+        }
+        return h;
+    }
+
+    private static final class PendingStartupTimer {
+        final int durationSec;
+        final boolean stopAfterTrack;
+        final SleepTimerAck ack;
+        Runnable timeoutRunnable;
+        boolean completed = false;
+
+        PendingStartupTimer(int durationSec, boolean stopAfterTrack, SleepTimerAck ack) {
+            this.durationSec = durationSec;
+            this.stopAfterTrack = stopAfterTrack;
+            this.ack = ack;
+        }
+    }
 
     public static void setCallback(Callback cb) {
         sCallback = cb;
@@ -217,6 +248,107 @@ public final class MusicPlaybackService extends Service {
 
     public static void clearServiceStarting() {
         sServiceStarting.set(false);
+        failPendingStartupTimer();
+    }
+
+    private static void failPendingStartupTimer() {
+        PendingStartupTimer pending;
+        synchronized (STARTUP_TIMER_LOCK) {
+            pending = sPendingStartupTimer;
+            sPendingStartupTimer = null;
+            if (pending != null) {
+                if (pending.completed) return;
+                pending.completed = true;
+            }
+        }
+        if (pending != null) {
+            if (pending.timeoutRunnable != null) {
+                getMainHandler().removeCallbacks(pending.timeoutRunnable);
+            }
+            if (pending.ack != null) {
+                pending.ack.onResult(false, 0L, false);
+            }
+        }
+    }
+
+    /**
+     * M5：服务处于启动过渡期（isServiceActiveOrStarting() && sInstance == null）时挂起定时请求，
+     * 直到服务真实完成 onCreate() 并落地定时任务后才回执成功；超时、启动失败或被新请求取代均诚实返回失败。
+     */
+    public static void enqueueSleepTimerWhileStarting(int durationSec, boolean stopAfterTrack, SleepTimerAck ack) {
+        final int safeSec = Math.max(0, durationSec);
+        final boolean clearing = safeSec <= 0 && !stopAfterTrack;
+        MusicPlaybackService existing = sInstance;
+        if (existing != null) {
+            existing.setSleepTimerWithAck(safeSec, stopAfterTrack, ack);
+            return;
+        }
+        if (clearing) {
+            failPendingStartupTimer();
+            if (ack != null) ack.onResult(true, 0L, false);
+            return;
+        }
+        PendingStartupTimer superseded = null;
+        PendingStartupTimer nextPending = new PendingStartupTimer(safeSec, stopAfterTrack, ack);
+        synchronized (STARTUP_TIMER_LOCK) {
+            MusicPlaybackService raced = sInstance;
+            if (raced != null) {
+                raced.setSleepTimerWithAck(safeSec, stopAfterTrack, ack);
+                return;
+            }
+            if (!sServiceStarting.get()) {
+                if (ack != null) ack.onResult(false, 0L, false);
+                return;
+            }
+            if (sPendingStartupTimer != null && !sPendingStartupTimer.completed) {
+                superseded = sPendingStartupTimer;
+                superseded.completed = true;
+            }
+            nextPending.timeoutRunnable = () -> {
+                boolean shouldFail = false;
+                synchronized (STARTUP_TIMER_LOCK) {
+                    if (sPendingStartupTimer == nextPending && !nextPending.completed) {
+                        nextPending.completed = true;
+                        sPendingStartupTimer = null;
+                        shouldFail = true;
+                    }
+                }
+                if (shouldFail && nextPending.ack != null) {
+                    nextPending.ack.onResult(false, 0L, false);
+                }
+            };
+            sPendingStartupTimer = nextPending;
+        }
+        if (superseded != null) {
+            if (superseded.timeoutRunnable != null) {
+                getMainHandler().removeCallbacks(superseded.timeoutRunnable);
+            }
+            if (superseded.ack != null) {
+                superseded.ack.onResult(false, 0L, false);
+            }
+        }
+        getMainHandler().postDelayed(nextPending.timeoutRunnable, STARTUP_TIMER_ACK_TIMEOUT_MS);
+    }
+
+    private void consumePendingStartupTimerOnCreate() {
+        PendingStartupTimer pending;
+        synchronized (STARTUP_TIMER_LOCK) {
+            pending = sPendingStartupTimer;
+            sPendingStartupTimer = null;
+            if (pending != null) {
+                if (pending.completed) return;
+                pending.completed = true;
+            }
+        }
+        if (pending != null) {
+            if (pending.timeoutRunnable != null) {
+                getMainHandler().removeCallbacks(pending.timeoutRunnable);
+            }
+            applySleepTimerOnMain(pending.durationSec, pending.stopAfterTrack);
+            if (pending.ack != null) {
+                pending.ack.onResult(true, sleepTimerEndAt, stopAfterCurrentTrack);
+            }
+        }
     }
 
     public static boolean isServiceActiveOrStarting() {
@@ -290,6 +422,8 @@ public final class MusicPlaybackService extends Service {
     private float baseVolume = 0.85f;
     private volatile long sleepTimerEndAt = 0L;
     private volatile long sleepTimerEndElapsedMs = 0L;
+    private volatile boolean stopAfterCurrentTrack = false;
+    private volatile boolean serviceDestroyed = false;
     private boolean isForeground = false;
     private long lastJsPlaySeq = 0L;
     private long nativePlaybackGen = 0L;
@@ -432,6 +566,15 @@ public final class MusicPlaybackService extends Service {
                 if (stopIfSleepTimerExpired(false)) {
                     return;
                 }
+                if (stopAfterCurrentTrack) {
+                    stopAfterCurrentTrack = false;
+                    releaseTransitionWakeLock();
+                    nativePlaybackGen++;
+                    clearQueuedNextItems();
+                    pauseInternal();
+                    emitAction("sleepTimerEnded");
+                    return;
+                }
                 status = "loading";
                 pendingPetBubbleUntilMs = 0L;
                 if (desktopLyric != null) desktopLyric.setPlayingState(false, currentTitle, currentArtist);
@@ -488,6 +631,14 @@ public final class MusicPlaybackService extends Service {
                     && reason != Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) {
                 return;
             }
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && stopAfterCurrentTrack) {
+                stopAfterCurrentTrack = false;
+                nativePlaybackGen++;
+                clearQueuedNextItems();
+                pauseInternal();
+                emitAction("sleepTimerEnded");
+                return;
+            }
             ActiveMediaMeta meta = extractMeta(mediaItem);
             if (meta == null || meta.track == null || meta.track.id.isEmpty()) return;
             onSeamlessExoTrackTransition(meta);
@@ -538,6 +689,7 @@ public final class MusicPlaybackService extends Service {
         desktopLyric.setAppInForeground(appVisible);
         ensureChannel();
         initMediaSession();
+        consumePendingStartupTimerOnCreate();
     }
 
     private void initExoPlayer() {
@@ -555,12 +707,14 @@ public final class MusicPlaybackService extends Service {
 
     @Override
     public void onDestroy() {
+        serviceDestroyed = true;
         handler.removeCallbacks(ticker);
         handler.removeCallbacks(prefetchNextRunnable);
         handler.removeCallbacks(autoCacheCurrentRunnable);
         handler.removeCallbacks(sleepTimerDeadlineRunnable);
         sleepTimerEndElapsedMs = 0L;
         sleepTimerEndAt = 0L;
+        stopAfterCurrentTrack = false;
         releaseTransitionWakeLock();
         releasePrefetchWakeLock();
         artPool.shutdownNow();
@@ -625,9 +779,10 @@ public final class MusicPlaybackService extends Service {
                 String url = intent.getStringExtra("url");
                 String coverUrl = intent.getStringExtra("coverUrl");
                 String cachedPath = intent.getStringExtra("cachedPath");
+                int startPositionMs = Math.max(0, intent.getIntExtra("startPositionMs", 0));
                 @SuppressWarnings("unchecked")
                 HashMap<String, String> headers = (HashMap<String, String>) intent.getSerializableExtra("headers");
-                startPlayback(trackId, title, artist, url, coverUrl, cachedPath, headers);
+                startPlayback(trackId, title, artist, url, coverUrl, cachedPath, headers, false, startPositionMs);
                 break;
             }
             case ACTION_TOGGLE:
@@ -649,18 +804,8 @@ public final class MusicPlaybackService extends Service {
                 break;
             case ACTION_SET_TIMER: {
                 int sec = intent.getIntExtra("durationSec", 0);
-                handler.removeCallbacks(sleepTimerDeadlineRunnable);
-                if (sec > 0) {
-                    long durMs = sec * 1000L;
-                    sleepTimerEndAt = System.currentTimeMillis() + durMs;
-                    sleepTimerEndElapsedMs = android.os.SystemClock.elapsedRealtime() + durMs;
-                    handler.postDelayed(sleepTimerDeadlineRunnable, durMs);
-                } else {
-                    sleepTimerEndAt = 0L;
-                    sleepTimerEndElapsedMs = 0L;
-                }
-                applyPlayerVolume(baseVolume);
-                emitState(null);
+                boolean stopAfter = intent.getBooleanExtra("stopAfterCurrentTrack", false);
+                applySleepTimerOnMain(sec, stopAfter);
                 break;
             }
             case ACTION_SET_LYRICS: {
@@ -861,6 +1006,58 @@ public final class MusicPlaybackService extends Service {
         }
         return sleepTimerEndAt;
     }
+    public boolean isStopAfterCurrentTrack() { return stopAfterCurrentTrack; }
+
+    private void applySleepTimerOnMain(int sec, boolean stopAfter) {
+        handler.removeCallbacks(sleepTimerDeadlineRunnable);
+        if (stopAfter) {
+            sleepTimerEndAt = 0L;
+            sleepTimerEndElapsedMs = 0L;
+            stopAfterCurrentTrack = true;
+            clearQueuedNextItems();
+        } else if (sec > 0) {
+            stopAfterCurrentTrack = false;
+            long durMs = sec * 1000L;
+            sleepTimerEndAt = System.currentTimeMillis() + durMs;
+            sleepTimerEndElapsedMs = android.os.SystemClock.elapsedRealtime() + durMs;
+            handler.postDelayed(sleepTimerDeadlineRunnable, durMs);
+        } else {
+            stopAfterCurrentTrack = false;
+            sleepTimerEndAt = 0L;
+            sleepTimerEndElapsedMs = 0L;
+        }
+        applyPlayerVolume(baseVolume);
+        emitState(null);
+        if (!stopAfterCurrentTrack
+                && desiredPlaying
+                && ("playing".equals(status) || "loading".equals(status))
+                && queuedNextTrack == null) {
+            scheduleNativePrefetchNext();
+        }
+    }
+
+    /** M06：在主线程真实落地助眠定时任务后再回执结果，服务销毁或空闲无曲目时拒绝假成功 */
+    public void setSleepTimerWithAck(int durationSec, boolean stopAfterTrack, SleepTimerAck ack) {
+        final int safeSec = Math.max(0, durationSec);
+        final boolean clearing = safeSec <= 0 && !stopAfterTrack;
+        boolean posted = handler.post(() -> {
+            if (serviceDestroyed) {
+                if (ack != null) ack.onResult(false, 0L, false);
+                return;
+            }
+            if (!clearing && (currentTrackId == null || currentTrackId.isEmpty() || "idle".equals(status))) {
+                if (ack != null) ack.onResult(false, 0L, false);
+                return;
+            }
+            applySleepTimerOnMain(safeSec, stopAfterTrack);
+            if (ack != null) {
+                ack.onResult(true, sleepTimerEndAt, stopAfterCurrentTrack);
+            }
+        });
+        if (!posted && ack != null) {
+            ack.onResult(false, 0L, false);
+        }
+    }
     public DesktopLyricOverlay getDesktopLyric() { return desktopLyric; }
     public List<String> getShuffleOrderSnapshot() {
         synchronized (nativeQueue) {
@@ -886,7 +1083,7 @@ public final class MusicPlaybackService extends Service {
             String cachedPath,
             Map<String, String> rawHeaders
     ) {
-        startPlayback(trackId, title, artist, rawUrl, coverUrl, cachedPath, rawHeaders, false);
+        startPlayback(trackId, title, artist, rawUrl, coverUrl, cachedPath, rawHeaders, false, 0);
     }
 
     private void startPlayback(
@@ -898,6 +1095,20 @@ public final class MusicPlaybackService extends Service {
             String cachedPath,
             Map<String, String> rawHeaders,
             boolean autoAdvance
+    ) {
+        startPlayback(trackId, title, artist, rawUrl, coverUrl, cachedPath, rawHeaders, autoAdvance, 0);
+    }
+
+    private void startPlayback(
+            String trackId,
+            String title,
+            String artist,
+            String rawUrl,
+            String coverUrl,
+            String cachedPath,
+            Map<String, String> rawHeaders,
+            boolean autoAdvance,
+            int startPositionMs
     ) {
         if (stopIfSleepTimerExpired(!autoAdvance)) {
             releaseTransitionWakeLock();
@@ -939,7 +1150,7 @@ public final class MusicPlaybackService extends Service {
         currentStreamExt = "mp3";
         currentPlayedFromLocal = false;
         durationMs = 0;
-        lastKnownPositionMs = 0;
+        lastKnownPositionMs = Math.max(0, startPositionMs);
         desiredPlaying = true;
         lastErrorMessage = "";
         status = "loading";
@@ -995,6 +1206,9 @@ public final class MusicPlaybackService extends Service {
             }
 
             exoPlayer.setMediaSource(source);
+            if (startPositionMs > 0) {
+                exoPlayer.seekTo(startPositionMs);
+            }
             exoPlayer.setVolume(baseVolume);
             exoPlayer.prepare();
             exoPlayer.setPlayWhenReady(true);
@@ -1505,6 +1719,7 @@ public final class MusicPlaybackService extends Service {
         handler.removeCallbacks(sleepTimerDeadlineRunnable);
         sleepTimerEndElapsedMs = 0L;
         sleepTimerEndAt = 0L;
+        stopAfterCurrentTrack = false;
         releaseTransitionWakeLock();
         releasePrefetchWakeLock();
         queuedNextTrack = null;
@@ -1936,7 +2151,7 @@ public final class MusicPlaybackService extends Service {
     private void emitState(String error) {
         Callback cb = sCallback;
         if (cb != null) {
-            cb.onStateChanged(status, currentTrackId, getCurrentPositionMs(), durationMs, sleepTimerEndAt, error);
+            cb.onStateChanged(status, currentTrackId, getCurrentPositionMs(), durationMs, sleepTimerEndAt, stopAfterCurrentTrack, error);
         }
     }
 
@@ -2238,7 +2453,7 @@ public final class MusicPlaybackService extends Service {
 
     private void scheduleNativePrefetchNext(long delayMs) {
         handler.removeCallbacks(prefetchNextRunnable);
-        if (!desiredPlaying) return;
+        if (!desiredPlaying || stopAfterCurrentTrack) return;
         if (!"playing".equals(status) && !"loading".equals(status)) return;
         handler.postDelayed(prefetchNextRunnable, Math.max(0L, delayMs));
     }
@@ -2355,7 +2570,7 @@ public final class MusicPlaybackService extends Service {
      *   落盘后原地无感把 ExoPlayer 第 2 项从远程 URL 升级为本地文件，免疫国产 ROM 熄屏 3–5 分钟后掐断后台网络。
      */
     private void prefetchNextTrackInBackground() {
-        if (!desiredPlaying || exoPlayer == null) return;
+        if (!desiredPlaying || stopAfterCurrentTrack || exoPlayer == null) return;
         if (!MusicPlayerLogic.shouldKeepPrefetchForPlayback(desiredPlaying, exoPlayer.getPlaybackState())) return;
         final long gen = nativePlaybackGen;
         final long pGen = prefetchGen;
@@ -2504,7 +2719,7 @@ public final class MusicPlaybackService extends Service {
     }
 
     private void appendNextMediaSourceToExo(QueueTrackItem target, ResolvedNativeSource src, long forGen, long forPGen) {
-        if (exoPlayer == null) return;
+        if (exoPlayer == null || stopAfterCurrentTrack) return;
         try {
             clearQueuedNextItems(false);
             MediaSource nextSource = buildMediaSource(target, src.localPath, src.url, src.headers, src.ext);

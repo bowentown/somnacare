@@ -39,8 +39,9 @@ const REGENERABLE_CACHE_KEYS = [
 ] as const;
 
 export interface RecordsLoadFault {
-  kind: 'corrupted' | 'read-error';
+  kind: 'corrupted' | 'partial-invalid' | 'read-error';
   backupSaved: boolean;
+  invalidCount?: number;
   message: string;
 }
 
@@ -165,11 +166,17 @@ function guardRecordsWritable(): boolean {
   return false;
 }
 
-function persistRecordsList(list: SleepRecord[], mustContainId?: string): PersistResult {
+function persistRecordsList(
+  list: SleepRecord[],
+  mustContainId?: string,
+  opts?: { bypassPartialInvalidGuard?: boolean },
+): PersistResult {
   if (isStoragePersistFrozen()) {
     return { ok: false, reason: 'frozen' };
   }
-  if (!guardRecordsWritable()) {
+  const allowPartialClean =
+    opts?.bypassPartialInvalidGuard === true && sleepStore.getState().loadFault?.kind === 'partial-invalid';
+  if (!allowPartialClean && !guardRecordsWritable()) {
     return { ok: false, reason: 'readonly' };
   }
   const sortedList = sortByDateDesc(list);
@@ -280,12 +287,33 @@ async function hydrateSleepStoreImpl(): Promise<void> {
       sleepStore.setState({
         records: [],
         hydrated: true,
-        loadFault: { kind: 'corrupted', backupSaved, message: baseMsg },
+        loadFault: { kind: 'corrupted', backupSaved, invalidCount: r.invalidCount, message: baseMsg },
       });
       showToast(
         pending.length > 0
           ? `${baseMsg}，启动期间的待保存操作已取消以防覆盖原数据`
           : `${baseMsg}；可前往【偏好 → 数据备份】导出原始数据或重试`,
+        6500,
+      );
+      return;
+    }
+
+    if (r.partialInvalid) {
+      const backupSaved = !!r.corruptedBackupSaved;
+      const invalidCount = r.invalidCount ?? 1;
+      const baseMsg = backupSaved
+        ? `检测到 ${invalidCount} 条睡眠记录格式异常，原始数据已保留并另存备份；确认清理前已暂停覆写原盘`
+        : `检测到 ${invalidCount} 条睡眠记录格式异常（未能另存备份），确认清理前已暂停覆写原盘`;
+      skipNextPersist = true;
+      sleepStore.setState({
+        records: r.records,
+        hydrated: true,
+        loadFault: { kind: 'partial-invalid', backupSaved, invalidCount, message: baseMsg },
+      });
+      showToast(
+        pending.length > 0
+          ? `${baseMsg}，启动期间的待保存操作已取消以防丢失原始异常行`
+          : `${baseMsg}；可前往【偏好 → 数据备份】导出原始数据或确认清理`,
         6500,
       );
       return;
@@ -368,6 +396,34 @@ export async function retryHydrateSleepStore(): Promise<boolean> {
     showToast(`已重新加载本地睡眠记录（共 ${sleepStore.getState().records.length} 条）`);
   }
   return recovered;
+}
+
+/** D1 + R02：用户显式确认清理混合数据中的异常行（先复用正常启动的日期迁移与 v2 重打分管线，落盘成功后再落标、迁影子档案、解除只读并移除临时副本） */
+export async function confirmCleanInvalidSleepRecords(): Promise<boolean> {
+  const st = sleepStore.getState();
+  if (st.loadFault?.kind !== 'partial-invalid') return false;
+  const hydrateMod = await import('../utils/recordsHydrate');
+  const prepared = await hydrateMod.prepareRecordsForCommit(st.records);
+  const res = persistRecordsList(prepared.records, undefined, { bypassPartialInvalidGuard: true });
+  if (!res.ok) return false;
+  skipNextPersist = false;
+  if (prepared.needsDateMigrationMark) {
+    const shadowOk = migrateShadowDateKeys(prepared.migrationChronotype);
+    if (shadowOk) markRecordDateMigrationDone();
+  }
+  if (prepared.needsScoreMigrationMark) {
+    const { markScoreSchemaDone } = await import('../utils/scoreMigration');
+    markScoreSchemaDone();
+  }
+  try {
+    localStorage.removeItem(CORRUPTED_BACKUP_KEY);
+  } catch {
+    /* 清理临时副本失败不回滚已成功提交的有效记录 */
+  }
+  hydrateMod.resetRecordsHydrateCache();
+  sleepStore.setState({ records: res.saved, loadFault: null });
+  showToast(`已清理异常行并保留 ${res.saved.length} 条有效睡眠记录`);
+  return true;
 }
 
 /** 读取未修改的原始睡眠记录字符串（优先主存储键，其次损坏副本键），供用户导出抢救 */

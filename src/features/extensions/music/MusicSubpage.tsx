@@ -2,7 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Captions, Lock } from 'lucide-react';
 import { getCurrentTheme, useProfileStore } from '../../../shared/store/profileStore';
 import { showToast, useUIStore } from '../../../shared/store/uiStore';
+import { alertDialog, confirmDialog } from '../../../shared/ui/ConfirmDialogHost';
 import { SubpageShell } from '../../../shared/ui/SubpageShell';
+import { nativePlugin } from '../../../shared/native/nativeBridge';
+import { toLocalDateString } from '../../../shared/utils/dateUtils';
 import { tapTick } from '../../../shared/utils/haptics';
 import {
   playFavoritePlaylist,
@@ -13,6 +16,9 @@ import { MusicFavoritesPanel } from './MusicFavoritesPanel';
 import { MusicSearchPanel } from './MusicSearchPanel';
 import { MusicSourcesPanel } from './MusicSourcesPanel';
 import {
+  confirmCleanInvalidMusicItems,
+  confirmResetFaultedMusicStore,
+  readRawMusicStateForRecovery,
   retryLoadMusicStore,
   setDesktopLyricSheetOpen,
   setPlayerSheetOpen,
@@ -39,6 +45,9 @@ export const MusicSubpage: React.FC = () => {
   const cachingIds = useMusicStore((s) => s.cachingIds);
   const desktopLyric = useMusicStore((s) => s.desktopLyric);
   const loadFault = useMusicStore((s) => s.loadFault);
+  const skippedInvalidCount = useMusicStore(
+    (s) => (s.skippedInvalidFavoritesCount ?? 0) + (s.skippedInvalidSourcesCount ?? 0),
+  );
   const subpageStack = useUIStore((s) => s.subpageStack);
   const lastAutoplayEntryRef = useRef<unknown>(null);
 
@@ -74,6 +83,63 @@ export const MusicSubpage: React.FC = () => {
   );
 
   const favIdSet = useMemo(() => new Set(favorites.map((f) => f.id)), [favorites]);
+
+  const handleExportRawMusicRecovery = async () => {
+    const raw = readRawMusicStateForRecovery();
+    if (!raw) {
+      await alertDialog({
+        title: '无法读取原始数据',
+        message: '未能从本地存储读取到原始音乐库文本，请先尝试重启应用或点击「重试加载」。',
+      });
+      return;
+    }
+    const name = `somnacare-raw-music-recovery-${toLocalDateString()}.txt`;
+    try {
+      const fs = nativePlugin('Filesystem');
+      if (fs) {
+        const res = await fs.writeFile({
+          path: name,
+          data: raw,
+          directory: 'DOCUMENTS',
+          encoding: 'UTF8',
+          recursive: true,
+        });
+        if (!res?.uri) throw new Error('writeFile 未返回文件地址');
+        await alertDialog({
+          title: '原始音乐数据已导出到本地',
+          message: `已将未修改的原始音乐数据保存到文档目录：${name}\n建议转发留存后再决定是否清理。`,
+          confirmText: '打开分享',
+        });
+        try {
+          await nativePlugin('Share')?.share({
+            title: '自由音乐原始数据抢救导出',
+            url: res.uri,
+            dialogTitle: '分享原始音乐数据',
+          });
+        } catch {
+          showToast(`已保存到本机文档目录（${name}）`);
+        }
+        return;
+      }
+    } catch {
+      await alertDialog({ title: '导出失败', message: '原始音乐数据导出失败，请重试' });
+      return;
+    }
+    try {
+      const blob = new Blob([raw], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.setAttribute('href', url);
+      a.setAttribute('download', name);
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+      showToast(`已触发下载原始音乐数据（${name}）`);
+    } catch {
+      await alertDialog({ title: '导出失败', message: '原始音乐数据导出失败，请重试' });
+    }
+  };
 
   return (
     <SubpageShell
@@ -122,23 +188,89 @@ export const MusicSubpage: React.FC = () => {
       {loadFault && (
         <div
           role="alert"
-          className="rounded-2xl border border-amber-400/35 bg-amber-500/10 p-3.5 space-y-2"
+          className="rounded-2xl border border-amber-400/35 bg-amber-500/10 p-3.5 space-y-2.5"
         >
           <p className="text-[12.5px] font-semibold text-amber-200">
             音乐库处于只读保护模式（原歌单与音源未被覆写）
           </p>
           <p className="text-[11px] leading-relaxed text-amber-100/90">{loadFault.message}</p>
-          <button
-            type="button"
-            onClick={() => {
-              tapTick();
-              const ok = retryLoadMusicStore();
-              showToast(ok ? '已重新加载音乐库' : '重试加载失败，原本地数据仍保持保护状态');
-            }}
-            className="px-3.5 py-1.5 rounded-xl bg-amber-400/20 border border-amber-300/40 text-amber-100 text-[11.5px] font-semibold cursor-pointer"
-          >
-            重试加载
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                tapTick();
+                const ok = retryLoadMusicStore();
+                showToast(ok ? '已重新加载音乐库' : '重试加载失败，原本地数据仍保持保护状态');
+              }}
+              className="px-3.5 py-1.5 rounded-xl bg-amber-400/20 border border-amber-300/40 text-amber-100 text-[11.5px] font-semibold cursor-pointer"
+            >
+              重试加载
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                tapTick();
+                void handleExportRawMusicRecovery();
+              }}
+              className="px-3 py-1.5 rounded-xl bg-slate-900/50 border border-amber-300/35 text-amber-100 text-[11.5px] font-medium cursor-pointer"
+            >
+              导出原文
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                tapTick();
+                const ok = await confirmDialog({
+                  title: '确认清空异常音乐数据并解除保护',
+                  message:
+                    '此操作会清空当前异常的本地音乐歌单与音源配置并解除只读保护，建议先点「导出原文」备份。确认继续？',
+                  confirmText: '确认清空并解除保护',
+                  danger: true,
+                });
+                if (!ok) return;
+                const resetOk = confirmResetFaultedMusicStore();
+                showToast(resetOk ? '已清空异常音乐数据并解除只读保护' : '写入失败，原数据仍保持保护状态');
+              }}
+              className="px-3 py-1.5 rounded-xl bg-rose-500/15 border border-rose-400/35 text-rose-200 text-[11.5px] font-medium cursor-pointer"
+            >
+              清空并解除保护
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 混合数据中跳过但原文保留的异常条目提示 */}
+      {!loadFault && skippedInvalidCount > 0 && (
+        <div
+          role="status"
+          className="rounded-2xl border border-amber-400/25 bg-amber-500/10 px-3.5 py-2.5 flex items-center justify-between gap-2.5"
+        >
+          <p className="text-[11px] leading-relaxed text-amber-100/90">
+            检测到 {skippedInvalidCount} 条待修复异常音乐条目，已与可播放列表分开保留在本地与备份中（不影响正常使用）。
+          </p>
+          <div className="shrink-0 flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                tapTick();
+                void handleExportRawMusicRecovery();
+              }}
+              className="px-2.5 py-1 rounded-xl bg-slate-900/50 border border-amber-300/30 text-amber-100 text-[11px] font-medium cursor-pointer"
+            >
+              导出原文
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                tapTick();
+                const ok = confirmCleanInvalidMusicItems();
+                showToast(ok ? '已清理异常音乐条目' : '清理失败，请重试');
+              }}
+              className="px-2.5 py-1 rounded-xl bg-amber-400/20 border border-amber-300/35 text-amber-100 text-[11px] font-medium cursor-pointer"
+            >
+              确认清理
+            </button>
+          </div>
         </div>
       )}
 

@@ -21,6 +21,7 @@ import {
   requestAlarmPermissions,
   syncAlarmsToNative,
   type ExactAlarmStatus,
+  type NativeAlarmSyncResult,
 } from '../utils/nativeAlarmScheduler';
 import { nativePlugin } from '../../../shared/native/nativeBridge';
 import { subscribeAppResume } from '../../../shared/utils/appResume';
@@ -57,35 +58,84 @@ export const AlarmManager: React.FC<AlarmManagerProps> = ({ alarms, onUpdateAlar
     scheduledCount: 0,
   });
   const [permissionHint, setPermissionHint] = useState<string | null>(null);
+  const [canRetrySync, setCanRetrySync] = useState(false);
+  const [retryingSync, setRetryingSync] = useState(false);
 
   const innerBg = theme?.cardInnerBg || 'bg-[#0f172a]';
   const innerBorder = theme?.cardInnerBorder || 'border-slate-800';
   const accentBg = theme?.accentBg || 'bg-indigo-600 hover:bg-indigo-500';
   const accentFg = theme?.accentFg || 'text-white';
 
+  const applySyncFeedback = (res: NativeAlarmSyncResult, hasEnabledAlarms: boolean) => {
+    // R04 / R10：优先区分主响铃服务与辅助静默通知的状态，避免将部分成功或取消失败混淆成同一条文案
+    if (res.ringStatus === 'failed') {
+      setPermissionHint(
+        hasEnabledAlarms
+          ? '原生响铃排程失败，新闹钟尚未送达响铃服务，请检查权限后点「重新同步」。'
+          : '原生响铃取消失败，旧闹钟可能仍处于待触发状态，请点「重新同步」重试。',
+      );
+      setCanRetrySync(true);
+    } else if (res.ringStatus === 'unconfirmed') {
+      setPermissionHint(
+        hasEnabledAlarms
+          ? '原生响铃排程状态未确认，请点「重新同步」核对。'
+          : '原生响铃取消状态未确认，请点「重新同步」核对。',
+      );
+      setCanRetrySync(true);
+    } else if (res.bannerStatus === 'failed') {
+      setPermissionHint(
+        hasEnabledAlarms
+          ? '原生响铃时间已更新，但辅助静默提醒同步失败（不影响主响铃），可点「重新同步」。'
+          : '原生响铃已清空，但辅助静默提醒清理失败，可点「重新同步」。',
+      );
+      setCanRetrySync(true);
+    } else if (res.bannerStatus === 'unconfirmed') {
+      setPermissionHint('原生响铃已更新，但辅助静默提醒状态未确认，可点「重新同步」。');
+      setCanRetrySync(true);
+    } else if (res.invalidCount > 0) {
+      setPermissionHint('部分闹钟时间格式无效已跳过，其余有效闹钟已完成同步，请检查闹钟列表。');
+      setCanRetrySync(false);
+    } else {
+      setPermissionHint(null);
+      setCanRetrySync(false);
+    }
+  };
+
   // 1. 同步闹钟到原生后台系统 (当在 APK 下运行时)，并在系统精确闹钟授权返回前台时自动刷新权限徽章（F19）
   useEffect(() => {
     let alive = true;
     const isNat = isNativePlatform();
     if (isNat) {
+      const hasEnabled = alarms.some((a) => a.enabled);
       syncAlarmsToNative(alarms).then(async (res) => {
         const exact = await getExactAlarmStatus();
         if (!alive) return;
-        const failed = !res.success || res.invalidCount > 0;
         setNativeStatus({ isNative: true, scheduledCount: res.nativeScheduledCount, exact });
-        if (failed) {
-          setPermissionHint('系统闹钟同步失败：存在无效时间的闹钟或权限缺失，请检查闹钟列表后重试。');
-        } else {
-          setPermissionHint(null);
-        }
+        applySyncFeedback(res, hasEnabled);
       });
     } else {
       setNativeStatus({ isNative: false, scheduledCount: 0 });
+      setCanRetrySync(false);
     }
     return () => {
       alive = false;
     };
   }, [alarms]);
+
+  const handleRetryNativeSync = async () => {
+    if (!isNativePlatform() || retryingSync) return;
+    tapTick();
+    setRetryingSync(true);
+    try {
+      const hasEnabled = alarms.some((a) => a.enabled);
+      const res = await syncAlarmsToNative(alarms);
+      const exact = await getExactAlarmStatus();
+      setNativeStatus({ isNative: true, scheduledCount: res.nativeScheduledCount, exact });
+      applySyncFeedback(res, hasEnabled);
+    } finally {
+      setRetryingSync(false);
+    }
+  };
 
   // F19：从系统「闹钟和提醒」授权页返回前台时自动重新查询精确闹钟授权状态，无需改动闹钟列表即可刷新徽章
   useEffect(() => {
@@ -326,7 +376,19 @@ export const AlarmManager: React.FC<AlarmManagerProps> = ({ alarms, onUpdateAlar
           </div>
         )}
         {permissionHint && (
-          <p className="text-[11px] text-rose-300 font-bold">⚠️ {permissionHint}</p>
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <p className="text-[11px] text-rose-300 font-bold">⚠️ {permissionHint}</p>
+            {canRetrySync && nativeStatus.isNative && (
+              <button
+                type="button"
+                disabled={retryingSync}
+                onClick={() => void handleRetryNativeSync()}
+                className="px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[10px] font-bold cursor-pointer disabled:opacity-60"
+              >
+                {retryingSync ? '同步中…' : '重新同步'}
+              </button>
+            )}
+          </div>
         )}
       </div>
 

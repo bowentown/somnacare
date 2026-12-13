@@ -45,13 +45,14 @@ public class MusicPlayerPlugin extends Plugin {
         MusicPlaybackService.setHostAppVisible(true);
         MusicPlaybackService.setCallback(new MusicPlaybackService.Callback() {
             @Override
-            public void onStateChanged(String status, String trackId, int posMs, int durMs, long timerEndAt, String error) {
+            public void onStateChanged(String status, String trackId, int posMs, int durMs, long timerEndAt, boolean stopAfterCurrentTrack, String error) {
                 JSObject payload = new JSObject();
                 payload.put("status", status);
                 payload.put("trackId", trackId);
                 payload.put("positionMs", posMs);
                 payload.put("durationMs", durMs);
                 payload.put("sleepTimerEndAt", timerEndAt);
+                payload.put("stopAfterCurrentTrack", stopAfterCurrentTrack);
                 if (error != null) payload.put("error", error);
                 notifyListeners("musicState", payload);
             }
@@ -188,6 +189,7 @@ public class MusicPlayerPlugin extends Plugin {
         String url = call.getString("url", "");
         String coverUrl = call.getString("coverUrl", "");
         Long playSeq = call.getLong("playSeq", 0L);
+        Integer startPositionMs = call.getInt("startPositionMs", 0);
         HashMap<String, String> headers = extractHeaders(call.getObject("headers"));
 
         File cached = cacheStore != null ? cacheStore.findCachedFile(trackId) : null;
@@ -202,6 +204,9 @@ public class MusicPlayerPlugin extends Plugin {
         }
         if (playSeq != null && playSeq > 0L) {
             intent.putExtra("playSeq", playSeq.longValue());
+        }
+        if (startPositionMs != null && startPositionMs > 0) {
+            intent.putExtra("startPositionMs", startPositionMs.intValue());
         }
         if (cached != null) {
             intent.putExtra("cachedPath", cached.getAbsolutePath());
@@ -275,14 +280,42 @@ public class MusicPlayerPlugin extends Plugin {
 
     @PluginMethod
     public void setSleepTimer(PluginCall call) {
-        if (MusicPlaybackService.isServiceActiveOrStarting()) {
-            int durationSec = call.getInt("durationSec", 0);
-            Intent intent = new Intent(getContext(), MusicPlaybackService.class);
-            intent.setAction(MusicPlaybackService.ACTION_SET_TIMER);
-            intent.putExtra("durationSec", Math.max(0, durationSec));
-            sendServiceIntent(intent, false);
+        Integer rawDur = call.getInt("durationSec", 0);
+        int durationSec = Math.max(0, rawDur != null ? rawDur.intValue() : 0);
+        boolean stopAfter = Boolean.TRUE.equals(call.getBoolean("stopAfterCurrentTrack", false));
+        boolean clearing = durationSec <= 0 && !stopAfter;
+
+        MusicPlaybackService svc = MusicPlaybackService.getInstance();
+        if (svc != null) {
+            // M06：由运行中的原生服务在主线程真实落地定时任务后再回执结果，杜绝假成功
+            svc.setSleepTimerWithAck(durationSec, stopAfter, (ok, endAt, after) -> {
+                JSObject ret = new JSObject();
+                ret.put("ok", ok);
+                ret.put("sleepTimerEndAt", endAt);
+                ret.put("stopAfterCurrentTrack", after);
+                call.resolve(ret);
+            });
+            return;
         }
-        call.resolve(new JSObject().put("ok", true));
+
+        if (MusicPlaybackService.isServiceActiveOrStarting()) {
+            // M5：服务启动中绝不凭 Intent 发送结果提前假报成功，挂载等待直到服务真正就绪并落地定时后才回执
+            MusicPlaybackService.enqueueSleepTimerWhileStarting(durationSec, stopAfter, (ok, endAt, after) -> {
+                JSObject ret = new JSObject();
+                ret.put("ok", ok);
+                ret.put("sleepTimerEndAt", endAt);
+                ret.put("stopAfterCurrentTrack", after);
+                call.resolve(ret);
+            });
+            return;
+        }
+
+        // 服务未运行：取消定时视为幂等成功，设置新定时则明确返回 ok=false
+        JSObject ret = new JSObject();
+        ret.put("ok", clearing);
+        ret.put("sleepTimerEndAt", 0L);
+        ret.put("stopAfterCurrentTrack", false);
+        call.resolve(ret);
     }
 
     @PluginMethod
@@ -400,12 +433,14 @@ public class MusicPlayerPlugin extends Plugin {
             ret.put("positionMs", 0);
             ret.put("durationMs", 0);
             ret.put("sleepTimerEndAt", 0);
+            ret.put("stopAfterCurrentTrack", false);
         } else {
             ret.put("status", svc.getStatus());
             ret.put("trackId", svc.getCurrentTrackId());
             ret.put("positionMs", svc.getCurrentPositionMs());
             ret.put("durationMs", svc.getDurationMs());
             ret.put("sleepTimerEndAt", svc.getSleepTimerEndAt());
+            ret.put("stopAfterCurrentTrack", svc.isStopAfterCurrentTrack());
             ret.put("engineDiagnostic", svc.getEngineDiagnostic());
             String lastErr = svc.getLastErrorMessage();
             if ("error".equals(svc.getStatus()) && lastErr != null && !lastErr.isEmpty()) {
@@ -496,8 +531,8 @@ public class MusicPlayerPlugin extends Plugin {
 
     @PluginMethod
     public void clearCache(PluginCall call) {
-        if (cacheStore != null) cacheStore.clearAll();
-        call.resolve(new JSObject().put("ok", true));
+        boolean ok = cacheStore == null || cacheStore.clearAll();
+        call.resolve(new JSObject().put("ok", ok));
     }
 
     /** 同步脱敏收藏摘要与主题强调色至共享偏好，供悬浮桌宠后台播控与离线兜底直读 */
@@ -554,7 +589,7 @@ public class MusicPlayerPlugin extends Plugin {
 
             JSONArray clean = new JSONArray();
             if (raw != null) {
-                int cap = Math.min(raw.length(), 500);
+                int cap = Math.min(raw.length(), MusicPlaybackService.MAX_SYNCED_QUEUE_SIZE);
                 for (int i = 0; i < cap; i++) {
                     JSONObject src = raw.optJSONObject(i);
                     if (src == null) continue;
@@ -600,7 +635,7 @@ public class MusicPlayerPlugin extends Plugin {
             String queueJson = clean.toString();
             JSONArray cleanShuffle = new JSONArray();
             if (rawShuffle != null) {
-                int shufCap = Math.min(rawShuffle.length(), 500);
+                int shufCap = Math.min(rawShuffle.length(), MusicPlaybackService.MAX_SYNCED_QUEUE_SIZE);
                 for (int i = 0; i < shufCap; i++) {
                     String sid = rawShuffle.optString(i, "").trim();
                     if (!sid.isEmpty()) cleanShuffle.put(sid);

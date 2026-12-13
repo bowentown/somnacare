@@ -5,8 +5,11 @@ import { getOrBootLxSandbox } from './lxSandboxRunner';
 import { getCachedTrackBytes, PLATFORM_LABELS, toMusicCacheKey } from './musicFormatters';
 import {
   buildShuffleOrder,
+  mergeNativeShuffleWindow,
   moveTrackAfterCurrentInShuffle,
+  NATIVE_QUEUE_WINDOW_SIZE,
   reconcileShuffleOrder,
+  selectNativeQueueWindow,
   stepShuffleNext,
   stepShufflePrevWithHistory,
 } from './shuffleDeck';
@@ -65,6 +68,7 @@ import type {
   FetchedLyricBundle,
   LyricLine,
   MusicQuality,
+  MusicSleepTimerTarget,
   MusicSourceConfig,
   MusicTrack,
 } from './types';
@@ -83,6 +87,8 @@ const lyricCache = new Map<string, LyricLine[]>();
 
 let initialized = false;
 let playSeq = 0;
+/** R07：仅在用户主动切歌/停止/取消在途解析时递增，用于区分用户新操作与原生 trackChanged 先行到达 */
+let userActionSeq = 0;
 let desiredPlaying = false;
 /** 记录已真正移交给底层播放器（原生 MediaPlayer / HTML5 Audio）的代次，防止加载中暂停后 resume 误播旧歌 */
 let handedOffSeq = 0;
@@ -104,6 +110,12 @@ let shuffleHistory: string[] = [];
 let shuffleRedo: string[] = [];
 /** 轮末预取下一轮时暂存的新牌堆（避免过早覆盖当前牌堆导致轮末点「上一首」丢失历史） */
 let pendingNextRoundShuffleOrder: string[] | null = null;
+/** R07：原生 trackChanged 先于 getStatus 到达时保存起止曲目与切歌前历史快照，供状态查询以原生洗牌序权威补齐中间曲目 */
+let pendingNativeHistoryReconcile: {
+  fromId: string;
+  toId: string;
+  baseHistory: string[];
+} | null = null;
 /** 已完成跨平台官方双语词库检索的曲目 ID，避免重复请求并给「译」键提供即时提示 */
 const bilingualCheckedTrackIds = new Set<string>();
 const inflightPrefetch = new Set<string>();
@@ -119,6 +131,14 @@ let lastSyncedQueueSig = '';
 let lastSyncedLxSig = '';
 let queueSyncSeq = 0;
 let lxSyncSeq = 0;
+/** M03：超大歌单（>2000首）最近一次确认同步至原生的窗口曲目 ID 序列、队列/牌堆引用与循环模式，供滑动窗口自动推进与重排即时失效 */
+let lastSyncedNativeWindowIds: string[] = [];
+let lastSyncedWindowLoopMode: string = '';
+let lastSyncedQueueRef: readonly MusicTrack[] | null = null;
+let lastSyncedFullShuffleRef: readonly string[] | null = null;
+const SLIDING_WINDOW_REFILL_HEADROOM = 200;
+/** 暂停态切换音质时暂存的续播进度，下次点播放按新音质拉流后自动跳回原进度 */
+let pendingQualityResumePos: { trackId: string; positionMs: number } | null = null;
 let inflightNativeSync: Promise<void> = Promise.resolve();
 
 function makeStreamCacheKey(sourceId: string, track: MusicTrack, quality: MusicQuality): string {
@@ -220,7 +240,8 @@ function clearPrefetchTimer(): void {
 }
 
 function ensureShuffleDeckForQueue(queue: readonly MusicTrack[], anchorTrackId?: string | null): string[] {
-  const qIds = queue.slice(0, 500).map((t) => t.id);
+  // M03：基于完整歌单生成 Fisher-Yates 洗牌牌堆，不再截断至前 500 首
+  const qIds = queue.map((t) => t.id);
   const reconciled = reconcileShuffleOrder(shuffleOrder, qIds, anchorTrackId);
   if (
     reconciled.length !== shuffleOrder.length ||
@@ -306,7 +327,41 @@ export function syncNativePlaybackEngine(force = false): Promise<void> {
   // 只读故障态下绝不用空队列/空脚本覆写原生 SharedPreferences 中保留的播放上下文
   if (st.loadFault) return inflightNativeSync;
   const tasks: Array<Promise<void>> = [];
-  const cleanQueue: NativeQueueTrackItem[] = st.queue.slice(0, 500).map((t) => {
+  const fullShuffle =
+    st.loopMode === 'shuffle' && st.queue.length > 0
+      ? ensureShuffleDeckForQueue(st.queue, st.currentTrack?.id)
+      : [];
+
+  // M03 + M3：≤2000 首全量同步零截断；>2000 首仅当底层队列与牌堆引用均未变动、循环模式一致且余量充足时才复用旧窗口，
+  // 任何插队/重排/删曲/切模式立即重锚同步，确保前后台下一首严格一致
+  let windowTracks: MusicTrack[];
+  let syncedShuffle: string[];
+  const isLargeQueue = st.queue.length > NATIVE_QUEUE_WINDOW_SIZE;
+  const curId = st.currentTrack?.id ?? '';
+  const sameOrderRef =
+    st.queue === lastSyncedQueueRef &&
+    lastSyncedWindowLoopMode === st.loopMode &&
+    (st.loopMode !== 'shuffle' || fullShuffle === lastSyncedFullShuffleRef);
+  if (!force && isLargeQueue && sameOrderRef && lastSyncedNativeWindowIds.length > 0) {
+    const queueById = new Map(st.queue.map((t) => [t.id, t]));
+    const curPosInWindow = curId ? lastSyncedNativeWindowIds.indexOf(curId) : 0;
+    const headroom = curPosInWindow >= 0 ? lastSyncedNativeWindowIds.length - 1 - curPosInWindow : -1;
+    const allStillInQueue = lastSyncedNativeWindowIds.every((id) => queueById.has(id));
+    if (curPosInWindow >= 0 && headroom >= SLIDING_WINDOW_REFILL_HEADROOM && allStillInQueue) {
+      windowTracks = lastSyncedNativeWindowIds.map((id) => queueById.get(id)!);
+      syncedShuffle = st.loopMode === 'shuffle' ? [...lastSyncedNativeWindowIds] : [];
+    } else {
+      const win = selectNativeQueueWindow(st.queue, st.loopMode, fullShuffle, st.currentTrack?.id, NATIVE_QUEUE_WINDOW_SIZE);
+      windowTracks = win.tracks;
+      syncedShuffle = win.shuffleOrder;
+    }
+  } else {
+    const win = selectNativeQueueWindow(st.queue, st.loopMode, fullShuffle, st.currentTrack?.id, NATIVE_QUEUE_WINDOW_SIZE);
+    windowTracks = win.tracks;
+    syncedShuffle = win.shuffleOrder;
+  }
+
+  const cleanQueue: NativeQueueTrackItem[] = windowTracks.map((t) => {
     const safe = sanitizeTrackForBackup(t);
     return {
       id: safe.id,
@@ -320,13 +375,13 @@ export function syncNativePlaybackEngine(force = false): Promise<void> {
       ...(safe.extra ? { extra: safe.extra } : {}),
     };
   });
-  const syncedShuffle =
-    st.loopMode === 'shuffle' && cleanQueue.length > 0
-      ? ensureShuffleDeckForQueue(st.queue, st.currentTrack?.id)
-      : [];
   const queueSig = buildQueueSyncSig(st, cleanQueue, syncedShuffle);
   if (force || queueSig !== lastSyncedQueueSig) {
     const myQueueSeq = ++queueSyncSeq;
+    const syncedWindowIds = cleanQueue.map((t) => t.id);
+    const syncedMode = st.loopMode;
+    const syncedQueueRef = st.queue;
+    const syncedShuffleRef = st.loopMode === 'shuffle' ? fullShuffle : null;
     tasks.push(
       musicBridgeSyncQueue({
         queue: cleanQueue,
@@ -338,6 +393,10 @@ export function syncNativePlaybackEngine(force = false): Promise<void> {
         // M08：仅原生桥确认成功后才提交去重签名，失败时不锁死签名以便下次自动重试
         if (ok && myQueueSeq === queueSyncSeq) {
           lastSyncedQueueSig = queueSig;
+          lastSyncedNativeWindowIds = isLargeQueue ? syncedWindowIds : [];
+          lastSyncedWindowLoopMode = isLargeQueue ? syncedMode : '';
+          lastSyncedQueueRef = isLargeQueue ? syncedQueueRef : null;
+          lastSyncedFullShuffleRef = isLargeQueue ? syncedShuffleRef : null;
         }
       }),
     );
@@ -389,7 +448,7 @@ function schedulePrefetchNextTrack(expectedSeq: number): void {
     prefetchTimer = null;
     if (expectedSeq !== playSeq || !desiredPlaying) return;
     const st = musicStore.getState();
-    if (st.status !== 'playing') return;
+    if (st.status !== 'playing' || st.sleepTimerStopAfterTrack) return;
     prefetchedSeq = expectedSeq;
     const next = pickNextTrackInQueue(st);
     if (!next || getCachedTrackBytes(st.cachedMap, next.id) > 0) return;
@@ -531,6 +590,25 @@ function startTrackLyricFetch(
   void task;
 }
 
+/** R07：按给定洗牌序计算后台从 fromId 前进到 toId 真实跨过的已听曲目列表（同轮严格截区间，跨轮保留起曲+新轮已播前缀） */
+function computeBackgroundPlayedTrackIds(
+  order: readonly string[],
+  fromId: string,
+  toId: string,
+): string[] {
+  if (!toId || fromId === toId) return [];
+  const prevIdx = fromId ? order.indexOf(fromId) : -1;
+  const newIdx = order.indexOf(toId);
+  if (prevIdx >= 0 && newIdx > prevIdx) {
+    return order.slice(prevIdx, newIdx);
+  }
+  if (newIdx > 0) {
+    const newPrefix = order.slice(0, newIdx);
+    return fromId && !newPrefix.includes(fromId) ? [fromId, ...newPrefix] : newPrefix;
+  }
+  return fromId ? [fromId] : [];
+}
+
 /** 接管原生服务在息屏/后台完成的无缝切歌，同步曲目元数据、最近播放、歌词与自动缓存角标 */
 function adoptNativeTrackSwitch(
   trackId: string,
@@ -567,6 +645,10 @@ function adoptNativeTrackSwitch(
         positionMs: stateSnap.positionMs,
         durationMs: stateSnap.durationMs > 0 ? stateSnap.durationMs : prev.durationMs,
         sleepTimerEndAt: stateSnap.sleepTimerEndAt > 0 ? stateSnap.sleepTimerEndAt : null,
+        sleepTimerStopAfterTrack:
+          typeof stateSnap.stopAfterCurrentTrack === 'boolean'
+            ? stateSnap.stopAfterCurrentTrack
+            : prev.sleepTimerStopAfterTrack,
         errorMessage: stateSnap.error ?? (stateSnap.status === 'playing' ? null : prev.errorMessage),
         engineDiagnostic: stateSnap.engineDiagnostic ?? prev.engineDiagnostic,
       }));
@@ -578,7 +660,26 @@ function adoptNativeTrackSwitch(
   clearPrefetchTimer();
   prefetchedSeq = 0;
   if (!opts?.skipHistoryRecord && st.currentTrack && st.currentTrack.id !== found.id) {
-    recordShuffleHistory(st.currentTrack.id, st.loopMode);
+    if (st.loopMode === 'shuffle') {
+      const prevId = st.currentTrack.id;
+      const anchorFromId = pendingNativeHistoryReconcile ? pendingNativeHistoryReconcile.fromId : prevId;
+      const anchorBaseHistory = pendingNativeHistoryReconcile
+        ? pendingNativeHistoryReconcile.baseHistory
+        : [...shuffleHistory];
+      // R07：即使 trackChanged 先于 getStatus 到达，也先按本地已知洗牌序补齐中间曲目，并保留锚点待 getStatus 以原生顺序权威校准
+      const localPlayed = computeBackgroundPlayedTrackIds(shuffleOrder, prevId, found.id);
+      for (const tid of localPlayed) {
+        recordShuffleHistory(tid, 'shuffle');
+      }
+      pendingNativeHistoryReconcile = {
+        fromId: anchorFromId,
+        toId: found.id,
+        baseHistory: anchorBaseHistory,
+      };
+    } else {
+      pendingNativeHistoryReconcile = null;
+      recordShuffleHistory(st.currentTrack.id, st.loopMode);
+    }
     shuffleRedo = [];
   }
   promotePendingShuffleRoundIfMatched(found.id);
@@ -606,6 +707,10 @@ function adoptNativeTrackSwitch(
         ? stateSnap.sleepTimerEndAt
         : null
       : st.sleepTimerEndAt,
+    sleepTimerStopAfterTrack:
+      stateSnap && typeof stateSnap.stopAfterCurrentTrack === 'boolean'
+        ? stateSnap.stopAfterCurrentTrack
+        : st.sleepTimerStopAfterTrack,
     errorMessage: stateSnap?.error ?? (nextStatus === 'error' ? st.errorMessage : null),
     engineDiagnostic: stateSnap?.engineDiagnostic ?? st.engineDiagnostic,
     lyrics: cachedLyrics ?? [],
@@ -616,16 +721,26 @@ function adoptNativeTrackSwitch(
 
   recordRecentTrack(found);
   startTrackLyricFetch(source, found, seq, isCached, cachedLyrics);
+  if (st.queue.length > NATIVE_QUEUE_WINDOW_SIZE) {
+    void syncNativePlaybackEngine(false);
+  }
   void refreshOfflineCacheIndex();
 }
 
 /** 返回前台时主动对齐原生服务当前曲目、进度、后台洗牌历史与自动缓存清单 */
 export async function syncPlaybackStateFromNative(): Promise<void> {
   ensureControllerInitialized();
-  // M06：记录查询发起时的 playSeq，若查询挂起期间用户点了新歌/停止，丢弃过时快照
+  // M06 + R07：若查询挂起期间用户发起了新操作则丢弃过时快照；若仅收到同目标曲目的原生 trackChanged 则继续以原生洗牌序权威校准历史
   const querySeq = playSeq;
+  const queryUserSeq = userActionSeq;
   const nativeSt = await musicBridgeGetStatus();
-  if (!nativeSt || querySeq !== playSeq) return;
+  if (!nativeSt || queryUserSeq !== userActionSeq) return;
+  const matchedPendingNativeSwitch = Boolean(
+    pendingNativeHistoryReconcile &&
+      nativeSt.trackId &&
+      pendingNativeHistoryReconcile.toId === nativeSt.trackId,
+  );
+  if (querySeq !== playSeq && !matchedPendingNativeSwitch) return;
   const st = musicStore.getState();
   let syncedShuffleFromNative = false;
   if (
@@ -634,19 +749,53 @@ export async function syncPlaybackStateFromNative(): Promise<void> {
     nativeSt.shuffleOrder.length > 0 &&
     st.queue.length > 0
   ) {
-    const qIds = st.queue.slice(0, 500).map((t) => t.id);
-    const activeId = nativeSt.trackId || st.currentTrack?.id;
-    shuffleOrder = reconcileShuffleOrder(nativeSt.shuffleOrder, qIds, activeId);
-    // 后台切过多首歌后回前台：以原生洗牌牌堆当前曲之前的真实已听前缀对齐本地历史，避免上一首误跳回熄屏前旧曲
-    const activeIdx = activeId ? shuffleOrder.indexOf(activeId) : -1;
-    if (activeIdx > 0) {
-      shuffleHistory = shuffleOrder.slice(0, activeIdx).slice(-MAX_SHUFFLE_HISTORY);
-      shuffleRedo = [];
-      syncedShuffleFromNative = true;
+    // M03 + M4 + R07：合并原生窗口洗牌顺序回完整歌单牌堆，绝不丢弃窗口外曲目；
+    // 统一处理「查询先到」与「切歌事件先到」两种时序，严格按「后台前曲 → 当前原生曲」真实跨过的曲目权威补齐播放历史，
+    // 未切歌时绝不把窗口预留前缀误当已听历史
+    const qIds = st.queue.map((t) => t.id);
+    const prevTrackId = st.currentTrack?.id ?? '';
+    const activeId = nativeSt.trackId || prevTrackId;
+    const prevDeck = shuffleOrder;
+    shuffleOrder = mergeNativeShuffleWindow(shuffleOrder, nativeSt.shuffleOrder, qIds, activeId);
+    const trackActuallyChanged = Boolean(nativeSt.trackId && nativeSt.trackId !== prevTrackId);
+    const pendingReconcile =
+      pendingNativeHistoryReconcile && nativeSt.trackId === pendingNativeHistoryReconcile.toId
+        ? pendingNativeHistoryReconcile
+        : null;
+    if (trackActuallyChanged || pendingReconcile) {
+      const fromId = pendingReconcile ? pendingReconcile.fromId : prevTrackId;
+      const playedInBg = computeBackgroundPlayedTrackIds(nativeSt.shuffleOrder, fromId, nativeSt.trackId);
+      if (pendingReconcile) {
+        // 以切歌前的历史基线和原生真实洗牌序重放，避免重复记录或漏记跨轮中间曲目
+        shuffleHistory = [...pendingReconcile.baseHistory];
+        pendingNativeHistoryReconcile = null;
+      }
+      if (playedInBg.length > 0) {
+        for (const tid of playedInBg) {
+          recordShuffleHistory(tid, 'shuffle');
+        }
+        shuffleRedo = [];
+        syncedShuffleFromNative = true;
+      }
     }
-    pendingNextRoundShuffleOrder = null;
-    const cleanQueueIds = qIds.map((id) => ({ id }) as NativeQueueTrackItem);
-    lastSyncedQueueSig = buildQueueSyncSig(st, cleanQueueIds, shuffleOrder);
+    if (shuffleOrder !== prevDeck) {
+      pendingNextRoundShuffleOrder = null;
+    }
+    if (st.queue.length <= NATIVE_QUEUE_WINDOW_SIZE) {
+      const cleanQueueIds = qIds.map((id) => ({ id }) as NativeQueueTrackItem);
+      lastSyncedQueueSig = buildQueueSyncSig(st, cleanQueueIds, shuffleOrder);
+    } else {
+      lastSyncedNativeWindowIds = [...nativeSt.shuffleOrder];
+      lastSyncedWindowLoopMode = st.loopMode;
+      lastSyncedQueueRef = st.queue;
+      lastSyncedFullShuffleRef = shuffleOrder;
+      void syncNativePlaybackEngine(false);
+    }
+  } else if (
+    pendingNativeHistoryReconcile &&
+    (!nativeSt.trackId || nativeSt.trackId === pendingNativeHistoryReconcile.toId)
+  ) {
+    pendingNativeHistoryReconcile = null;
   }
   if (!nativeSt.trackId) {
     if (
@@ -654,6 +803,7 @@ export async function syncPlaybackStateFromNative(): Promise<void> {
       handedOffSeq === playSeq &&
       (st.status === 'playing' || st.status === 'paused' || st.status === 'loading')
     ) {
+      sleepTimerSeq += 1;
       desiredPlaying = false;
       clearPrefetchTimer();
       musicStore.setState((prev) => ({
@@ -662,6 +812,7 @@ export async function syncPlaybackStateFromNative(): Promise<void> {
         positionMs: 0,
         sleepTimerEndAt: null,
         sleepTimerMinutes: null,
+        sleepTimerStopAfterTrack: false,
       }));
       void refreshOfflineCacheIndex();
     }
@@ -695,6 +846,10 @@ export async function syncPlaybackStateFromNative(): Promise<void> {
     positionMs: nativeSt.positionMs,
     durationMs: nativeSt.durationMs > 0 ? nativeSt.durationMs : prev.durationMs,
     sleepTimerEndAt: nativeSt.sleepTimerEndAt > 0 ? nativeSt.sleepTimerEndAt : null,
+    sleepTimerStopAfterTrack:
+      typeof nativeSt.stopAfterCurrentTrack === 'boolean'
+        ? nativeSt.stopAfterCurrentTrack
+        : prev.sleepTimerStopAfterTrack,
     errorMessage: nativeSt.error ?? (nativeSt.status === 'playing' ? null : prev.errorMessage),
     engineDiagnostic: nativeSt.engineDiagnostic ?? prev.engineDiagnostic,
   }));
@@ -716,12 +871,16 @@ function ensureControllerInitialized(): void {
       autoCacheEnabled: s.autoCacheEnabled,
       sources: s.sources,
       activeSourceId: s.activeSourceId,
+      currentTrackId: s.currentTrack?.id ?? null,
       currentTrackSourceId: s.currentTrack?.sourceId ?? null,
     };
   })();
   musicStore.subscribe(() => {
     const s = musicStore.getState();
+    const curTrackId = s.currentTrack?.id ?? null;
     const curTrackSourceId = s.currentTrack?.sourceId ?? null;
+    const largeTrackMoved =
+      s.queue.length > NATIVE_QUEUE_WINDOW_SIZE && curTrackId !== prevSyncSlice.currentTrackId;
     if (
       s.queue !== prevSyncSlice.queue ||
       s.loopMode !== prevSyncSlice.loopMode ||
@@ -729,9 +888,11 @@ function ensureControllerInitialized(): void {
       s.autoCacheEnabled !== prevSyncSlice.autoCacheEnabled ||
       s.sources !== prevSyncSlice.sources ||
       s.activeSourceId !== prevSyncSlice.activeSourceId ||
-      curTrackSourceId !== prevSyncSlice.currentTrackSourceId
+      curTrackSourceId !== prevSyncSlice.currentTrackSourceId ||
+      largeTrackMoved
     ) {
       const enteredShuffle = s.loopMode === 'shuffle' && prevSyncSlice.loopMode !== 'shuffle';
+      const loopModeChanged = s.loopMode !== prevSyncSlice.loopMode;
       const prevSources = prevSyncSlice.sources;
       prevSyncSlice = {
         queue: s.queue,
@@ -740,8 +901,12 @@ function ensureControllerInitialized(): void {
         autoCacheEnabled: s.autoCacheEnabled,
         sources: s.sources,
         activeSourceId: s.activeSourceId,
+        currentTrackId: curTrackId,
         currentTrackSourceId: curTrackSourceId,
       };
+      if (loopModeChanged) {
+        pendingNativeHistoryReconcile = null;
+      }
       // F14：删除音源时立即清理该源热缓存并作废其尚未移交的在途解析，阻止迟到响应携旧凭据起播
       if (s.sources !== prevSources) {
         const curIds = new Set(s.sources.map((src) => src.id));
@@ -755,6 +920,7 @@ function ensureControllerInitialized(): void {
           handedOffSeq !== playSeq
         ) {
           playSeq += 1;
+          userActionSeq += 1;
           activeResolveSourceId = null;
           desiredPlaying = false;
           clearPrefetchTimer();
@@ -769,7 +935,7 @@ function ensureControllerInitialized(): void {
       }
       if (enteredShuffle && s.queue.length > 0) {
         shuffleOrder = buildShuffleOrder(
-          s.queue.slice(0, 500).map((t) => t.id),
+          s.queue.map((t) => t.id),
           s.currentTrack?.id,
         );
         pendingNextRoundShuffleOrder = null;
@@ -854,6 +1020,10 @@ function ensureControllerInitialized(): void {
         positionMs: ev.positionMs,
         durationMs: ev.durationMs > 0 ? ev.durationMs : prev.durationMs,
         sleepTimerEndAt: ev.sleepTimerEndAt > 0 ? ev.sleepTimerEndAt : null,
+        sleepTimerStopAfterTrack:
+          typeof ev.stopAfterCurrentTrack === 'boolean'
+            ? ev.stopAfterCurrentTrack
+            : prev.sleepTimerStopAfterTrack,
         errorMessage: ev.error ?? (ev.status === 'playing' ? null : prev.errorMessage),
         engineDiagnostic: ev.engineDiagnostic ?? prev.engineDiagnostic,
       }));
@@ -868,21 +1038,41 @@ function ensureControllerInitialized(): void {
       } else if (act.action === 'prev') {
         void playPrevTrack();
       } else if (act.action === 'ended') {
-        const mode = musicStore.getState().loopMode;
+        const curSt = musicStore.getState();
+        if (curSt.sleepTimerStopAfterTrack) {
+          sleepTimerSeq += 1;
+          clearPrefetchTimer();
+          prefetchedSeq = 0;
+          desiredPlaying = false;
+          musicStore.setState((prev) => ({
+            ...prev,
+            status: 'paused',
+            lyricsLoading: false,
+            sleepTimerEndAt: null,
+            sleepTimerMinutes: null,
+            sleepTimerStopAfterTrack: false,
+          }));
+          showToast('本曲播完已自动停止');
+          return;
+        }
+        const mode = curSt.loopMode;
         if (mode === 'single') {
-          const cur = musicStore.getState().currentTrack;
+          const cur = curSt.currentTrack;
           if (cur) void playTrack(cur);
         } else {
           void playNextTrack();
         }
       } else if (act.action === 'sleepTimerEnded') {
-        // M14：切歌解析中到期时同步推进 playSeq 取消在途解析并收敛 loading/lyricsLoading 状态，绝不遗留无限转圈
+        // M14 + M05：切歌解析中到期时同步推进 playSeq 与 sleepTimerSeq，作废在途解析和迟到定时回执
+        sleepTimerSeq += 1;
         clearPrefetchTimer();
         prefetchedSeq = 0;
         desiredPlaying = false;
         const curSt = musicStore.getState();
+        const wasAfterTrack = Boolean(curSt.sleepTimerStopAfterTrack);
         if (curSt.status === 'loading' && handedOffSeq !== playSeq) {
           playSeq += 1;
+          userActionSeq += 1;
           activeResolveSourceId = null;
         }
         musicStore.setState((prev) => ({
@@ -891,8 +1081,9 @@ function ensureControllerInitialized(): void {
           lyricsLoading: false,
           sleepTimerEndAt: null,
           sleepTimerMinutes: null,
+          sleepTimerStopAfterTrack: false,
         }));
-        showToast('助眠音乐已按定时淡出停止');
+        showToast(wasAfterTrack ? '本曲播完已自动停止' : '助眠音乐已按定时淡出停止');
       } else if (act.action === 'playFavorites') {
         void playFavoritePlaylist();
       } else if (act.action === 'trackChanged' && act.trackId) {
@@ -949,15 +1140,24 @@ export async function playTrack(
     fromShufflePrev?: boolean;
     fromShuffleRedo?: boolean;
     skipLocalCacheCheck?: boolean;
+    /** 可选起始播放进度（毫秒），用于在线切换音质时无缝保留播放进度 */
+    startPositionMs?: number;
   },
 ): Promise<void> {
   ensureControllerInitialized();
   clearPrefetchTimer();
   prefetchedSeq = 0;
+  pendingQualityResumePos = null;
+  pendingNativeHistoryReconcile = null;
   const seq = ++playSeq;
+  userActionSeq += 1;
   desiredPlaying = true;
   currentPlayedFromStreamCache = false;
   currentStreamCacheKey = '';
+  const startPosMs =
+    typeof opts?.startPositionMs === 'number' && Number.isFinite(opts.startPositionMs) && opts.startPositionMs > 0
+      ? Math.round(opts.startPositionMs)
+      : 0;
 
   // 先抢占音频焦点：自动停止正在播放的白噪音
   claimAudioFocus('music');
@@ -973,7 +1173,7 @@ export async function playTrack(
     }
   }
   if (st.loopMode === 'shuffle' && nextQueue.length > 1) {
-    const qIds = nextQueue.slice(0, 500).map((t) => t.id);
+    const qIds = nextQueue.map((t) => t.id);
     if (opts?.freshShuffleDeck) {
       shuffleOrder = buildShuffleOrder(qIds, track.id);
       shuffleHistory = [];
@@ -1005,8 +1205,11 @@ export async function playTrack(
     currentTrack: track,
     queue: nextQueue,
     status: 'loading',
-    positionMs: 0,
-    durationMs: (track.durationSec ?? 0) * 1000,
+    positionMs: startPosMs,
+    durationMs:
+      prevTrack?.id === track.id && st.durationMs > 0
+        ? st.durationMs
+        : (track.durationSec ?? 0) * 1000,
     errorMessage: null,
     lyrics: cachedLyrics ?? [],
     lyricsLoading: !cachedLyrics,
@@ -1079,6 +1282,7 @@ export async function playTrack(
       coverUrl: track.coverUrl,
       headers,
       playSeq: seq,
+      ...(startPosMs > 0 ? { startPositionMs: startPosMs } : {}),
     });
     startTrackLyricFetch(source, track, seq, isCached, cachedLyrics);
     const playRes = await playPromise;
@@ -1127,7 +1331,15 @@ export async function togglePlayPause(): Promise<void> {
     claimAudioFocus('music');
     await musicBridgeResume();
   } else {
-    await playTrack(st.currentTrack, st.queue);
+    const resumePos =
+      pendingQualityResumePos && pendingQualityResumePos.trackId === st.currentTrack.id
+        ? pendingQualityResumePos.positionMs
+        : 0;
+    await playTrack(
+      st.currentTrack,
+      st.queue,
+      resumePos > 0 ? { startPositionMs: resumePos, preserveShufflePosition: true } : undefined,
+    );
   }
 }
 
@@ -1140,6 +1352,7 @@ export async function pauseMusic(): Promise<void> {
   if (st.status === 'loading' && handedOffSeq !== playSeq) {
     // 正在解析尚未移交底层时暂停：立即递增代次作废在途解析，确保不会稍后突然响起（保留已移交缓冲态的 handedOffSeq）
     playSeq += 1;
+    userActionSeq += 1;
     activeResolveSourceId = null;
   }
   if (st.status === 'playing' || st.status === 'loading') {
@@ -1154,12 +1367,16 @@ export async function stopAndDismissMusic(): Promise<void> {
   cancelInflightLyricFetch();
   prefetchedSeq = 0;
   pendingNextRoundShuffleOrder = null;
+  pendingNativeHistoryReconcile = null;
+  pendingQualityResumePos = null;
   shuffleHistory = [];
   shuffleRedo = [];
   desiredPlaying = false;
   activeResolveSourceId = null;
-  // M05：捕获本次停止代次；若在等待原生 stop 回执期间用户又启动了新歌曲播放，绝不覆盖新会话
+  // M05：捕获本次停止代次并同步作废全部在途定时设置，杜绝旧 stop 或延迟返回的 setMusicSleepTimer 污染关闭态
   const stopSeq = ++playSeq;
+  userActionSeq += 1;
+  sleepTimerSeq += 1;
   handedOffSeq = 0;
   await musicBridgeStop();
   if (stopSeq !== playSeq) return;
@@ -1170,6 +1387,7 @@ export async function stopAndDismissMusic(): Promise<void> {
     durationMs: 0,
     sleepTimerEndAt: null,
     sleepTimerMinutes: null,
+    sleepTimerStopAfterTrack: false,
     lyrics: [],
     lyricsLoading: false,
     lyricOffsetMs: 0,
@@ -1184,6 +1402,10 @@ export async function stopAndDismissMusic(): Promise<void> {
 
 export async function seekMusic(positionMs: number): Promise<void> {
   ensureControllerInitialized();
+  const curId = musicStore.getState().currentTrack?.id;
+  if (pendingQualityResumePos && curId === pendingQualityResumePos.trackId) {
+    pendingQualityResumePos = { trackId: curId, positionMs: Math.max(0, Math.round(positionMs)) };
+  }
   musicStore.setState({ positionMs });
   await musicBridgeSeek(positionMs);
 }
@@ -1270,39 +1492,83 @@ export async function changeMusicQuality(quality: MusicQuality): Promise<void> {
   if (!st.currentTrack) return;
   // 离线缓存音频不受在线音质切换影响，避免无效从头重播
   if (getCachedTrackBytes(st.cachedMap, st.currentTrack.id) > 0) return;
-  // M13：加载解析中切换音质同样作废旧解析并按新音质重新拉流
+  const resumePosMs = st.positionMs > 0 ? Math.round(st.positionMs) : 0;
+  // M13 + 进度无缝衔接：播放中/加载中切换音质保留当前播放进度并按新音质拉流
   if ((st.status === 'playing' || st.status === 'loading') && desiredPlaying) {
-    await playTrack(st.currentTrack, st.queue);
+    await playTrack(st.currentTrack, st.queue, {
+      ...(resumePosMs > 0 ? { startPositionMs: resumePosMs } : {}),
+      preserveShufflePosition: true,
+    });
   } else if (st.status === 'paused') {
-    // F13：暂停态切换音质绝不自动出声，仅失效当前移交标记使下次主动续播时按新音质拉流
+    // F13：暂停态切换音质绝不自动出声，失效移交标记并记录原进度，下次主动续播时按新音质从原位置续播
     handedOffSeq = 0;
+    pendingQualityResumePos =
+      resumePosMs > 0 ? { trackId: st.currentTrack.id, positionMs: resumePosMs } : null;
   }
 }
 
-export async function setMusicSleepTimer(minutes: number | null): Promise<void> {
+export async function setMusicSleepTimer(target: MusicSleepTimerTarget): Promise<boolean> {
   ensureControllerInitialized();
-  // M14：按调用序号收敛，防止慢返回的前一次设置覆盖后一次取消/重设
+  // M14 + M05：按调用序号收敛，防止慢返回的前一次设置覆盖后一次取消/重设/关闭播放器
   const mySeq = ++sleepTimerSeq;
-  if (!minutes || minutes <= 0) {
-    const ok = await musicBridgeSetSleepTimer(0);
-    if (mySeq !== sleepTimerSeq) return;
-    if (!ok) {
-      showToast('取消定时失败，请重试');
-      return;
+  if (target === 'after_track') {
+    const res = await musicBridgeSetSleepTimer(0, { stopAfterCurrentTrack: true });
+    if (mySeq !== sleepTimerSeq) {
+      if (res.ok && !musicStore.getState().currentTrack) {
+        void musicBridgeSetSleepTimer(0, { stopAfterCurrentTrack: false });
+      }
+      return false;
     }
-    musicStore.setState({ sleepTimerMinutes: null, sleepTimerEndAt: null });
-    return;
+    if (!res.ok) {
+      showToast('定时设置失败，请先开始播放后再试');
+      return false;
+    }
+    clearPrefetchTimer();
+    musicStore.setState({
+      sleepTimerMinutes: null,
+      sleepTimerEndAt: null,
+      sleepTimerStopAfterTrack: true,
+    });
+    return true;
   }
-  const ok = await musicBridgeSetSleepTimer(minutes * 60);
-  if (mySeq !== sleepTimerSeq) return;
-  if (!ok) {
-    showToast('定时设置失败，请重试');
-    return;
+  if (!target || target <= 0) {
+    const res = await musicBridgeSetSleepTimer(0, { stopAfterCurrentTrack: false });
+    if (mySeq !== sleepTimerSeq) return false;
+    if (!res.ok) {
+      showToast('取消定时失败，请重试');
+      return false;
+    }
+    musicStore.setState({
+      sleepTimerMinutes: null,
+      sleepTimerEndAt: null,
+      sleepTimerStopAfterTrack: false,
+    });
+    if (musicStore.getState().status === 'playing' && desiredPlaying) {
+      schedulePrefetchNextTrack(playSeq);
+    }
+    return true;
   }
+  const res = await musicBridgeSetSleepTimer(target * 60, { stopAfterCurrentTrack: false });
+  if (mySeq !== sleepTimerSeq) {
+    if (res.ok && !musicStore.getState().currentTrack) {
+      void musicBridgeSetSleepTimer(0, { stopAfterCurrentTrack: false });
+    }
+    return false;
+  }
+  if (!res.ok) {
+    showToast('定时设置失败，请先开始播放后再试');
+    return false;
+  }
+  const endAt =
+    typeof res.sleepTimerEndAt === 'number' && res.sleepTimerEndAt > 0
+      ? res.sleepTimerEndAt
+      : Date.now() + target * 60 * 1000;
   musicStore.setState({
-    sleepTimerMinutes: minutes,
-    sleepTimerEndAt: Date.now() + minutes * 60 * 1000,
+    sleepTimerMinutes: target,
+    sleepTimerEndAt: endAt,
+    sleepTimerStopAfterTrack: false,
   });
+  return true;
 }
 
 export async function cacheTrackOffline(
@@ -1467,20 +1733,31 @@ export async function cacheTracksBatchOffline(
   return { cached, skipped, failed, cancelled: wasCancelled };
 }
 
-export async function removeTrackOfflineCache(trackId: string): Promise<void> {
+export async function removeTrackOfflineCache(trackId: string): Promise<boolean> {
   ensureControllerInitialized();
   cacheIndexEpoch += 1;
-  await musicBridgeRemoveCache(trackId);
+  const removed = await musicBridgeRemoveCache(trackId);
   cacheIndexEpoch += 1;
-  musicStore.setState((prev) => {
-    const next = { ...prev.cachedMap };
-    delete next[trackId];
-    delete next[toMusicCacheKey(trackId)];
-    return { ...prev, cachedMap: next };
-  });
+  if (removed) {
+    musicStore.setState((prev) => {
+      const next = { ...prev.cachedMap };
+      delete next[trackId];
+      delete next[toMusicCacheKey(trackId)];
+      return { ...prev, cachedMap: next };
+    });
+    return true;
+  }
+  // M04：原生返回 removed=false 或抛错时绝不盲目抹除前端状态，必须回扫真实磁盘文件确认后再决定结果
+  await refreshOfflineCacheIndex();
+  const stillExists = getCachedTrackBytes(musicStore.getState().cachedMap, trackId) > 0;
+  if (stillExists) {
+    showToast('移除离线缓存失败，请重试');
+    return false;
+  }
+  return true;
 }
 
-export async function clearAllOfflineMusicCache(): Promise<void> {
+export async function clearAllOfflineMusicCache(): Promise<boolean> {
   ensureControllerInitialized();
   // R09：清空缓存同步取消在途批量任务并递增清空代次，杜绝刚清空又被在途下载回填
   if (batchCacheRunning) {
@@ -1488,10 +1765,21 @@ export async function clearAllOfflineMusicCache(): Promise<void> {
   }
   clearCacheEpoch += 1;
   cacheIndexEpoch += 1;
-  await musicBridgeClearCache();
+  const ok = await musicBridgeClearCache();
   cacheIndexEpoch += 1;
-  musicStore.setState({ cachedMap: {} });
-  showToast('已清空离线音乐缓存');
+  if (ok) {
+    musicStore.setState({ cachedMap: {} });
+    showToast('已清空离线音乐缓存');
+    return true;
+  }
+  await refreshOfflineCacheIndex();
+  const remaining = Object.keys(musicStore.getState().cachedMap).length;
+  if (remaining === 0) {
+    showToast('已清空离线音乐缓存');
+    return true;
+  }
+  showToast('部分离线缓存清理失败，请重试');
+  return false;
 }
 
 export async function toggleAutoCacheEnabled(enabled: boolean): Promise<void> {
@@ -1665,7 +1953,7 @@ export async function playFavoritePlaylist(): Promise<boolean> {
     return false;
   }
   if (loopMode === 'shuffle' && favorites.length > 1) {
-    shuffleOrder = buildShuffleOrder(favorites.slice(0, 500).map((t) => t.id));
+    shuffleOrder = buildShuffleOrder(favorites.map((t) => t.id));
     pendingNextRoundShuffleOrder = null;
     const first = favorites.find((t) => t.id === shuffleOrder[0]) ?? favorites[0];
     await playTrack(first, favorites, { preserveShufflePosition: true });
@@ -1700,17 +1988,24 @@ export function __resetMusicControllerCacheForTest(): void {
   clearPrefetchTimer();
   cancelInflightLyricFetch();
   playSeq += 1;
+  userActionSeq += 1;
   prefetchedSeq = 0;
   activeResolveSourceId = null;
   shuffleOrder = [];
   shuffleHistory = [];
   shuffleRedo = [];
   pendingNextRoundShuffleOrder = null;
+  pendingNativeHistoryReconcile = null;
   bilingualCheckedTrackIds.clear();
   lastSyncedQueueSig = '';
   lastSyncedLxSig = '';
   queueSyncSeq = 0;
   lxSyncSeq = 0;
+  lastSyncedNativeWindowIds = [];
+  lastSyncedWindowLoopMode = '';
+  lastSyncedQueueRef = null;
+  lastSyncedFullShuffleRef = null;
+  pendingQualityResumePos = null;
   cacheIndexEpoch = 0;
   clearCacheEpoch = 0;
   sleepTimerSeq = 0;
@@ -1737,4 +2032,9 @@ export async function __flushMusicControllerTasksForTest(opts?: { cancelLyrics?:
 /** 仅供单测读取当前洗牌牌堆顺序 */
 export function __getShuffleOrderForTest(): string[] {
   return [...shuffleOrder];
+}
+
+/** 仅供单测读取当前真实已播随机历史栈 */
+export function __getShuffleHistoryForTest(): string[] {
+  return [...shuffleHistory];
 }

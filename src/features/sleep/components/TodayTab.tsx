@@ -580,8 +580,9 @@ const TodayTabInner: React.FC = () => {
                     await m.togglePlayPause();
                   } else {
                     const started = await m.playFavoritePlaylist();
-                    const curTimer = musicStore.getState().sleepTimerEndAt;
-                    if (started && (!curTimer || curTimer <= Date.now())) {
+                    const curSt = musicStore.getState();
+                    const curTimer = curSt.sleepTimerEndAt;
+                    if (started && !curSt.sleepTimerStopAfterTrack && (!curTimer || curTimer <= Date.now())) {
                       await m.setMusicSleepTimer(30);
                     }
                   }

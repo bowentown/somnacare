@@ -461,21 +461,28 @@ public final class MusicCacheStore {
         synchronized (lockForKey(key)) {
             File[] files = cacheDir.listFiles();
             boolean removed = false;
+            boolean anyRemaining = false;
             String prefix = key + ".";
             if (files != null) {
                 for (File f : files) {
                     if (f.isFile() && f.getName().startsWith(prefix)) {
-                        if (f.delete()) removed = true;
+                        if (f.delete()) {
+                            removed = true;
+                        } else if (f.exists()) {
+                            anyRemaining = true;
+                        }
                     }
                 }
             }
-            File lrcFile = new File(lyricsDir, key + ".lrc.json");
-            if (lrcFile.isFile()) {
-                //noinspection ResultOfMethodCallIgnored
-                lrcFile.delete();
+            if (!anyRemaining) {
+                File lrcFile = new File(lyricsDir, key + ".lrc.json");
+                if (lrcFile.isFile()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    lrcFile.delete();
+                }
+                removeTrackIdMapping(key);
             }
-            removeTrackIdMapping(key);
-            return removed;
+            return removed && !anyRemaining;
         }
     }
 
@@ -588,15 +595,17 @@ public final class MusicCacheStore {
         }
     }
 
-    public void clearAll() {
+    public boolean clearAll() {
         CLEAR_GEN.incrementAndGet();
+        boolean allAudioCleared = true;
         synchronized (LRU_LOCK) {
             File[] files = cacheDir.listFiles();
             if (files != null) {
                 for (File f : files) {
                     if (f.isFile() && !f.getName().endsWith(".part")) {
-                        //noinspection ResultOfMethodCallIgnored
-                        f.delete();
+                        if (!f.delete() && f.exists()) {
+                            allAudioCleared = false;
+                        }
                     }
                 }
             }
@@ -620,7 +629,10 @@ public final class MusicCacheStore {
                     }
                 }
             }
-            clearTrackIdMappings();
+            if (allAudioCleared) {
+                clearTrackIdMappings();
+            }
         }
+        return allAudioCleared;
     }
 }

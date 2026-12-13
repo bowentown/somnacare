@@ -72,13 +72,26 @@ function hashStringToInt(str: string): number {
   return Math.abs(hash) % 100000;
 }
 
+/** R04 / R10：单条闹钟通道（主响铃服务 / 辅助静默通知）的同步结果状态 */
+export type NativeAlarmChannelStatus = 'synced' | 'cleared' | 'failed' | 'unconfirmed';
+
+export interface NativeAlarmSyncResult {
+  success: boolean;
+  nativeScheduledCount: number;
+  invalidCount: number;
+  /** 主响铃服务（SleepCore / AlarmRingService）状态 */
+  ringStatus: NativeAlarmChannelStatus;
+  /** 辅助静默通知横幅（LocalNotifications）状态 */
+  bannerStatus: NativeAlarmChannelStatus;
+}
+
 /** 串行队列：防止启动同步与用户新增/编辑闹钟并发执行时交错 cancel/schedule 导致闹钟丢失 */
 let alarmSyncQueue: Promise<unknown> = Promise.resolve();
 
 /**
- * 将启用的闹钟集合全量同步到 Android 系统级通知调度队列（串行执行，避免并发竞态）
+ * 将启用的闹钟集合全量同步到 Android 原生响铃服务与辅助静默通知队列（串行执行，双通道解耦）
  */
-export function syncAlarmsToNative(alarms: CustomAlarmSetting[]): Promise<{ success: boolean; nativeScheduledCount: number; invalidCount: number }> {
+export function syncAlarmsToNative(alarms: CustomAlarmSetting[]): Promise<NativeAlarmSyncResult> {
   const snapshot = alarms.map((a) => ({ ...a, repeatDays: [...(a.repeatDays || [])] }));
   const task = alarmSyncQueue.then(
     () => syncAlarmsToNativeImpl(snapshot),
@@ -88,158 +101,204 @@ export function syncAlarmsToNative(alarms: CustomAlarmSetting[]): Promise<{ succ
   return task;
 }
 
-async function syncAlarmsToNativeImpl(alarms: CustomAlarmSetting[]): Promise<{ success: boolean; nativeScheduledCount: number; invalidCount: number }> {
-  const plugin = nativePlugin<CapacitorLocalNotificationsPlugin>('LocalNotifications');
-  if (!plugin) {
-    return { success: false, nativeScheduledCount: 0, invalidCount: 0 };
+async function syncAlarmsToNativeImpl(alarms: CustomAlarmSetting[]): Promise<NativeAlarmSyncResult> {
+  const notifPlugin = nativePlugin<CapacitorLocalNotificationsPlugin>('LocalNotifications');
+  const sleepCore = nativePlugin('SleepCore');
+  if (!notifPlugin && !sleepCore) {
+    return {
+      success: false,
+      nativeScheduledCount: 0,
+      invalidCount: 0,
+      ringStatus: 'unconfirmed',
+      bannerStatus: 'unconfirmed',
+    };
   }
 
-  try {
-    // 清理旧版高优有声渠道（Android O+ 对已存在渠道无法原地降级静音），
-    // 并迁移至显式静音无震的 somnacare-alarm-silent 辅助渠道——
-    // 持续响铃、闹钟音频焦点与穿透勿扰震动完全由 AlarmRingService 负责，避免双通知叠音。
-    try {
-      await plugin.deleteChannel?.({ id: LEGACY_ALARM_BANNER_CHANNEL_ID });
-    } catch {
-      // 旧渠道不存在或低版本不支持删除时静默跳过
-    }
-    try {
-      await plugin.createChannel({
-        id: ALARM_BANNER_CHANNEL_ID,
-        name: '极光睡眠闹钟（静默）',
-        description: '闹钟静默提醒通道（持续响铃与震动由原生闹钟服务负责）',
-        importance: 2,
-        sound: '',
-        vibration: false,
-        visibility: 1,
-      });
-    } catch {
-      // 通道已存在或创建失败不阻断调度
-    }
+  // 坏时间条目（<input type="time"> 被清空后入库）会让 plugin.schedule 整批
+  // 被拒——原生重排是逐条容错，这里对齐：跳过坏值而不是拖垮全部闹钟
+  const validAlarms = alarms.filter((a) => a.enabled && /^([01]\d|2[0-3]):[0-5]\d$/.test(a.time || ''));
+  const invalidCount = alarms.filter((a) => a.enabled).length - validAlarms.length;
+  const nowMs = Date.now();
+  const ringSlotCount = validAlarms.reduce(
+    (sum, a) => sum + (!a.repeatDays || a.repeatDays.length === 0 ? 1 : a.repeatDays.length),
+    0,
+  );
 
-    // 1. 取消已挂起的历史闹钟通知，防止重复堆叠。
-    //    只清闹钟区间——提议卡通知（≥ PROPOSAL_NOTIFICATION_MIN_ID）归
-    //    proposalNotify 管，用户在通知栏点"确认记录"前不能被闹钟同步吞掉
-    const pending = await plugin.getPending();
-    const pendingAlarms = (pending?.notifications ?? [])
-      // 旧版本重复闹钟的 ID 可能越过 1e6（旧哈希 %1e6 + 700）：extra.alarmId
-      // 是更可靠的归属标记，升级后也要能清掉
-      .filter((n: { id: number; extra?: { alarmId?: string } }) =>
-        n.id < PROPOSAL_NOTIFICATION_MIN_ID || !!n.extra?.alarmId);
-    if (pendingAlarms.length > 0) {
-      await plugin.cancel({
-        notifications: pendingAlarms.map((n: { id: number }) => ({ id: n.id })),
-      });
-    }
-
-    // 坏时间条目（<input type="time"> 被清空后入库）会让 plugin.schedule 整批
-    // 被拒——原生重排是逐条容错，这里对齐：跳过坏值而不是拖垮全部闹钟
-    const validAlarms = alarms.filter((a) => a.enabled && /^([01]\d|2[0-3]):[0-5]\d$/.test(a.time || ''));
-    const invalidCount = alarms.filter((a) => a.enabled).length - validAlarms.length;
-    if (validAlarms.length === 0) {
-      // 仅取消常规闹钟，保留尚未到点的 5/10 分钟贪睡闹钟（唯一一次性闹钟响后自动关闭时不能误杀贪睡）
-      try { await nativePlugin('SleepCore')?.alarmRingCancel?.({ includeSnooze: false }); } catch { /* ignore */ }
-      return { success: true, nativeScheduledCount: 0, invalidCount };
-    }
-
-    const nowMs = Date.now();
-    const notificationsToSchedule: any[] = [];
-
-    for (const alarm of validAlarms) {
-      const [h, m] = alarm.time.split(':').map(Number);
-      const baseId = hashStringToInt(alarm.id);
-
-      // 单次闹钟 (无重复日)
-      if (!alarm.repeatDays || alarm.repeatDays.length === 0) {
-        const targetDate = new Date(nowMs);
-        targetDate.setHours(h, m, 0, 0);
-        // 如果今天设定时间已过，推算到明天
-        if (targetDate.getTime() <= nowMs) {
-          targetDate.setDate(targetDate.getDate() + 1);
-        }
-
-        notificationsToSchedule.push({
-          id: baseId,
-          title: `极光唤醒：${alarm.label || '早晨唤醒'}`,
-          body: `现在是 ${alarm.time}，起床时间到啦！愿您今日神采奕奕。`,
-          schedule: {
-            at: targetDate,
-            allowWhileIdle: true,
-          },
-          channelId: ALARM_BANNER_CHANNEL_ID,
-          extra: { alarmId: alarm.id },
-        });
-      } else {
-        // 重复闹钟 (星期 1-7, 对应 Capacitor weekday 2-7, 1)
-        // Capacitor weekday: 1 = Sunday, 2 = Monday, ... 7 = Saturday
-        alarm.repeatDays.forEach((isoDay, index) => {
-          const capacitorWeekday = isoDay === 7 ? 1 : isoDay + 1;
-          notificationsToSchedule.push({
-            id: baseId + (index + 1) * 100,
-            title: `极光唤醒：${alarm.label || '早晨唤醒'}`,
-            body: `现在是 ${alarm.time}，起床时间到啦！`,
-            schedule: {
-              on: {
-                weekday: capacitorWeekday,
-                hour: h,
-                minute: m,
-              },
-              allowWhileIdle: true,
-            },
-            channelId: ALARM_BANNER_CHANNEL_ID,
-            extra: { alarmId: alarm.id, isoDay },
-          });
-        });
+  // R04 + R10：主响铃服务（AlarmRingService）与辅助静默横幅（LocalNotifications）完全独立提交——
+  // 优先执行主响铃排程/取消，即使辅助通知失败也绝不阻断新的响铃时间送达原生响铃服务；
+  // 清空常规闹钟时始终透传 includeSnooze=false 以保留独立的贪睡闹钟，并如实上报取消结果。
+  let ringStatus: NativeAlarmChannelStatus = 'unconfirmed';
+  if (validAlarms.length === 0) {
+    if (typeof sleepCore?.alarmRingCancel === 'function') {
+      try {
+        const cancelRes = await sleepCore.alarmRingCancel({ includeSnooze: false });
+        ringStatus = cancelRes && cancelRes.ok === false ? 'failed' : 'cleared';
+      } catch (ringErr) {
+        console.warn('[NativeAlarm] 取消原生响铃排程失败:', ringErr);
+        ringStatus = 'failed';
       }
     }
-
-    if (notificationsToSchedule.length > 0) {
-      await plugin.schedule({ notifications: notificationsToSchedule });
-    }
-
-    // 持续响铃排程：熄屏循环铃声+穿透勿扰震动直到用户关闭/贪睡（最长 5 分钟）——
-    // 透传 vibrate 开关与一次性闹钟的精确 triggerAtMs，避免跨夜响铃误删明天早起闹钟
-    let ringSyncFailed = false;
+  } else if (typeof sleepCore?.alarmRingSchedule === 'function') {
     try {
-      const sleepCore = nativePlugin('SleepCore');
-      if (sleepCore?.alarmRingSchedule) {
-        await sleepCore.alarmRingSchedule({
-          alarmsJson: JSON.stringify(
-            validAlarms.map((a) => {
-              const isOneShot = !a.repeatDays || a.repeatDays.length === 0;
-              let triggerAtMs: number | undefined;
-              if (isOneShot) {
-                const [h, m] = a.time.split(':').map(Number);
-                const target = new Date(nowMs);
-                target.setHours(h, m, 0, 0);
-                if (target.getTime() <= nowMs) {
-                  target.setDate(target.getDate() + 1);
-                }
-                triggerAtMs = target.getTime();
+      const schedRes = await sleepCore.alarmRingSchedule({
+        alarmsJson: JSON.stringify(
+          validAlarms.map((a) => {
+            const isOneShot = !a.repeatDays || a.repeatDays.length === 0;
+            let triggerAtMs: number | undefined;
+            if (isOneShot) {
+              const [h, m] = a.time.split(':').map(Number);
+              const target = new Date(nowMs);
+              target.setHours(h, m, 0, 0);
+              if (target.getTime() <= nowMs) {
+                target.setDate(target.getDate() + 1);
               }
-              return {
-                id: a.id,
-                time: a.time,
-                repeatDays: a.repeatDays ?? [],
-                tone: a.tone,
-                label: a.label,
-                vibrate: a.vibrate !== false,
-                ...(triggerAtMs !== undefined ? { triggerAtMs } : {}),
-              };
-            }),
-          ),
-        });
-      }
+              triggerAtMs = target.getTime();
+            }
+            return {
+              id: a.id,
+              time: a.time,
+              repeatDays: a.repeatDays ?? [],
+              tone: a.tone,
+              label: a.label,
+              vibrate: a.vibrate !== false,
+              ...(triggerAtMs !== undefined ? { triggerAtMs } : {}),
+            };
+          }),
+        ),
+      });
+      ringStatus = schedRes && schedRes.ok === false ? 'failed' : 'synced';
     } catch (ringErr) {
       console.warn('[NativeAlarm] 原生响铃排程失败:', ringErr);
-      ringSyncFailed = true;
+      ringStatus = 'failed';
     }
-
-    return { success: !ringSyncFailed, nativeScheduledCount: notificationsToSchedule.length, invalidCount };
-  } catch (err) {
-    console.error('[NativeAlarm] 同步原生闹钟失败:', err);
-    return { success: false, nativeScheduledCount: 0, invalidCount: 0 };
   }
+
+  // 辅助静默通知通道独立同步：异常只影响 bannerStatus，不影响主响铃结果
+  let bannerStatus: NativeAlarmChannelStatus = 'unconfirmed';
+  let bannerScheduledCount = 0;
+  if (notifPlugin) {
+    try {
+      // 清理旧版高优有声渠道（Android O+ 对已存在渠道无法原地降级静音），
+      // 并迁移至显式静音无震的 somnacare-alarm-silent 辅助渠道——
+      // 持续响铃、闹钟音频焦点与穿透勿扰震动完全由 AlarmRingService 负责，避免双通知叠音。
+      try {
+        await notifPlugin.deleteChannel?.({ id: LEGACY_ALARM_BANNER_CHANNEL_ID });
+      } catch {
+        // 旧渠道不存在或低版本不支持删除时静默跳过
+      }
+      try {
+        await notifPlugin.createChannel({
+          id: ALARM_BANNER_CHANNEL_ID,
+          name: '极光睡眠闹钟（静默）',
+          description: '闹钟静默提醒通道（持续响铃与震动由原生闹钟服务负责）',
+          importance: 2,
+          sound: '',
+          vibration: false,
+          visibility: 1,
+        });
+      } catch {
+        // 通道已存在或创建失败不阻断调度
+      }
+
+      // 1. 取消已挂起的历史闹钟通知，防止重复堆叠。
+      //    只清闹钟区间——提议卡通知（≥ PROPOSAL_NOTIFICATION_MIN_ID）归
+      //    proposalNotify 管，用户在通知栏点"确认记录"前不能被闹钟同步吞掉
+      const pending = await notifPlugin.getPending();
+      const pendingAlarms = (pending?.notifications ?? [])
+        // 旧版本重复闹钟的 ID 可能越过 1e6（旧哈希 %1e6 + 700）：extra.alarmId
+        // 是更可靠的归属标记，升级后也要能清掉
+        .filter((n: { id: number; extra?: { alarmId?: string } }) =>
+          n.id < PROPOSAL_NOTIFICATION_MIN_ID || !!n.extra?.alarmId);
+      if (pendingAlarms.length > 0) {
+        await notifPlugin.cancel({
+          notifications: pendingAlarms.map((n: { id: number }) => ({ id: n.id })),
+        });
+      }
+
+      if (validAlarms.length === 0) {
+        bannerStatus = 'cleared';
+      } else {
+        const notificationsToSchedule: any[] = [];
+        for (const alarm of validAlarms) {
+          const [h, m] = alarm.time.split(':').map(Number);
+          const baseId = hashStringToInt(alarm.id);
+
+          // 单次闹钟 (无重复日)
+          if (!alarm.repeatDays || alarm.repeatDays.length === 0) {
+            const targetDate = new Date(nowMs);
+            targetDate.setHours(h, m, 0, 0);
+            // 如果今天设定时间已过，推算到明天
+            if (targetDate.getTime() <= nowMs) {
+              targetDate.setDate(targetDate.getDate() + 1);
+            }
+
+            notificationsToSchedule.push({
+              id: baseId,
+              title: `极光唤醒：${alarm.label || '早晨唤醒'}`,
+              body: `现在是 ${alarm.time}，起床时间到啦！愿您今日神采奕奕。`,
+              schedule: {
+                at: targetDate,
+                allowWhileIdle: true,
+              },
+              channelId: ALARM_BANNER_CHANNEL_ID,
+              extra: { alarmId: alarm.id },
+            });
+          } else {
+            // 重复闹钟 (星期 1-7, 对应 Capacitor weekday 2-7, 1)
+            // Capacitor weekday: 1 = Sunday, 2 = Monday, ... 7 = Saturday
+            alarm.repeatDays.forEach((isoDay, index) => {
+              const capacitorWeekday = isoDay === 7 ? 1 : isoDay + 1;
+              notificationsToSchedule.push({
+                id: baseId + (index + 1) * 100,
+                title: `极光唤醒：${alarm.label || '早晨唤醒'}`,
+                body: `现在是 ${alarm.time}，起床时间到啦！`,
+                schedule: {
+                  on: {
+                    weekday: capacitorWeekday,
+                    hour: h,
+                    minute: m,
+                  },
+                  allowWhileIdle: true,
+                },
+                channelId: ALARM_BANNER_CHANNEL_ID,
+                extra: { alarmId: alarm.id, isoDay },
+              });
+            });
+          }
+        }
+
+        if (notificationsToSchedule.length > 0) {
+          await notifPlugin.schedule({ notifications: notificationsToSchedule });
+        }
+        bannerScheduledCount = notificationsToSchedule.length;
+        bannerStatus = 'synced';
+      }
+    } catch (bannerErr) {
+      console.error('[NativeAlarm] 辅助静默通知同步失败:', bannerErr);
+      bannerStatus = 'failed';
+    }
+  }
+
+  const nativeScheduledCount =
+    validAlarms.length === 0
+      ? 0
+      : bannerStatus === 'synced'
+        ? bannerScheduledCount
+        : ringStatus === 'synced'
+          ? ringSlotCount
+          : 0;
+  const success =
+    validAlarms.length === 0
+      ? ringStatus === 'cleared' && bannerStatus === 'cleared'
+      : ringStatus === 'synced' && bannerStatus === 'synced';
+
+  return {
+    success,
+    nativeScheduledCount,
+    invalidCount,
+    ringStatus,
+    bannerStatus,
+  };
 }
 
 /**

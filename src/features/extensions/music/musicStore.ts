@@ -65,6 +65,9 @@ interface PersistedMusicData {
   sources: MusicSourceConfig[];
   activeSourceId: string | null;
   favorites: MusicTrack[];
+  /** R06：与可播放列表分开落盘的待修复异常条目，避免删空有效列表后重启误入只读保护 */
+  unparsedFavorites?: unknown[];
+  unparsedSources?: unknown[];
   recentTracks?: MusicTrack[];
   quality: MusicQuality;
   loopMode: LoopMode;
@@ -73,10 +76,49 @@ interface PersistedMusicData {
   desktopLyric?: DesktopLyricConfig;
 }
 
-interface LoadedMusicPersisted {
-  data: Required<PersistedMusicData>;
-  loadFault: MusicLoadFault | null;
+type NormalizedPersistedMusicData = Required<Omit<PersistedMusicData, 'unparsedFavorites' | 'unparsedSources'>>;
+
+export interface MusicBackupImportPreview {
+  present: boolean;
+  currentFavorites: number;
+  backupFavorites: number;
+  validFavorites: number;
+  invalidFavorites: number;
+  expectedFavorites: number;
+  currentSources: number;
+  backupSources: number;
+  validSources: number;
+  invalidSources: number;
+  expectedSources: number;
+  /** R03：处于只读故障态时，备份中明确为空数组的受故障影响域列表（用于精细提示与二次确认） */
+  emptyFaultedFields: Array<'favorites' | 'sources'>;
+  abortedReason:
+    | 'all-favorites-invalid'
+    | 'all-sources-invalid'
+    | 'invalid-slice'
+    | 'missing-faulted-field'
+    | 'empty-backup-under-fault'
+    | null;
 }
+
+export interface MusicValidSnapshot extends NormalizedPersistedMusicData {
+  /** 混合列表中跳过但仍原文保留的待修复异常收藏与音源条目 */
+  skippedRawFavorites: unknown[];
+  skippedRawSources: unknown[];
+}
+
+interface LoadedMusicPersisted {
+  data: NormalizedPersistedMusicData;
+  loadFault: MusicLoadFault | null;
+  skippedRawFavorites: unknown[];
+  skippedRawSources: unknown[];
+}
+
+/** 最近一次确认有效的持久化快照（内存驻留，辅助故障自检而不额外占用 localStorage 键位） */
+let lastValidPersistedSnapshot: MusicValidSnapshot | null = null;
+/** M1：混合加载中被跳过但尚未经用户显式清理的原始异常条目，偏好写盘与导出时一并保全 */
+let preservedRawInvalidFavorites: unknown[] = [];
+let preservedRawInvalidSources: unknown[] = [];
 
 export function sanitizeDesktopLyricConfig(raw: unknown): DesktopLyricConfig {
   if (!raw || typeof raw !== 'object') return { ...DEFAULT_DESKTOP_LYRIC_CONFIG };
@@ -222,7 +264,7 @@ export function sanitizeTrackForBackup(track: MusicTrack): MusicTrack {
     ...(track.sourceKind ? { sourceKind: track.sourceKind } : {}),
     platform: track.platform,
     title: track.title,
-    artist: track.artist,
+    artist: typeof track.artist === 'string' ? track.artist : '',
   };
   if (typeof track.album === 'string' && track.album.trim()) {
     safe.album = track.album;
@@ -311,7 +353,7 @@ function normalizeLoadedSource(src: MusicSourceConfig): MusicSourceConfig {
   return out;
 }
 
-/** M15 严格曲目 Schema 校验：拒收缺失 platform 或非字符串 album/coverUrl 等畸形字段，同时兼容旧版持久化中可能出现的 null 可选字段 */
+/** M15 严格曲目 Schema 校验：拒收缺失 platform 或非字符串 album/coverUrl 等畸形字段，同时兼容旧版持久化中缺失或为 null 的非关键元数据（含 artist） */
 function isValidTrack(v: unknown): v is MusicTrack {
   if (!v || typeof v !== 'object') return false;
   const o = v as Record<string, unknown>;
@@ -324,7 +366,7 @@ function isValidTrack(v: unknown): v is MusicTrack {
     !o.sourceId.trim() ||
     typeof o.title !== 'string' ||
     !o.title.trim() ||
-    typeof o.artist !== 'string'
+    (o.artist !== undefined && o.artist !== null && typeof o.artist !== 'string')
   ) {
     return false;
   }
@@ -372,6 +414,33 @@ function normalizeLoadedTrack(track: MusicTrack): MusicTrack {
   return safe;
 }
 
+/** 逐条容错加载列表（含跳过原文留存，供 M1 混合列表保原文与导出找回） */
+function loadSafeListDetailed<T>(
+  rawList: unknown,
+  validate: (item: unknown) => item is T,
+  normalize: (item: T) => T,
+  limit?: number,
+): { items: T[]; skippedRaw: unknown[] } {
+  if (!Array.isArray(rawList)) return { items: [], skippedRaw: [] };
+  const items: T[] = [];
+  const skippedRaw: unknown[] = [];
+  for (const item of rawList) {
+    try {
+      if (validate(item)) {
+        if (limit === undefined || items.length < limit) {
+          items.push(normalize(item));
+        }
+      } else {
+        skippedRaw.push(item);
+      }
+    } catch {
+      /* 保留单条不可规范化脏项原文，不影响其余有效数据 */
+      skippedRaw.push(item);
+    }
+  }
+  return { items, skippedRaw };
+}
+
 /** 逐条容错加载列表：单条异常绝不连带清空其余有效曲目或音源 */
 function loadSafeList<T>(
   rawList: unknown,
@@ -379,22 +448,64 @@ function loadSafeList<T>(
   normalize: (item: T) => T,
   limit?: number,
 ): T[] {
-  if (!Array.isArray(rawList)) return [];
-  const out: T[] = [];
-  for (const item of rawList) {
-    if (limit !== undefined && out.length >= limit) break;
-    try {
-      if (validate(item)) {
-        out.push(normalize(item));
-      }
-    } catch {
-      /* 跳过单条不可规范化脏项，不影响其余有效数据 */
-    }
-  }
-  return out;
+  return loadSafeListDetailed(rawList, validate, normalize, limit).items;
 }
 
-function createEmptyPersistedData(): Required<PersistedMusicData> {
+/** 对跳过留存的异常原始条目做凭据脱敏后导出（既保全可恢复元数据，又严守 M03 零凭据泄露红线） */
+function sanitizeSkippedRawForBackup(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const copy: Record<string, unknown> = { ...(raw as Record<string, unknown>) };
+  delete copy.password;
+  delete copy.authHeader;
+  delete copy.directUrl;
+  if (typeof copy.coverUrl === 'string') {
+    const safeCover = stripCredentialUrl(copy.coverUrl);
+    if (safeCover) copy.coverUrl = safeCover;
+    else delete copy.coverUrl;
+  }
+  if (typeof copy.serverUrl === 'string') {
+    const safe = sanitizeSourceUrlForBackup(copy.serverUrl, false);
+    if (safe) copy.serverUrl = safe;
+    else delete copy.serverUrl;
+  }
+  if (typeof copy.scriptUrl === 'string') {
+    const safe = sanitizeSourceUrlForBackup(copy.scriptUrl, false);
+    if (safe) copy.scriptUrl = safe;
+    else delete copy.scriptUrl;
+  }
+  for (const tplKey of ['customSearchUrl', 'searchUrlTemplate', 'playUrlTemplate', 'lyricUrlTemplate'] as const) {
+    if (typeof copy[tplKey] === 'string') {
+      const safe = sanitizeSourceUrlForBackup(copy[tplKey] as string, true);
+      if (safe) copy[tplKey] = safe;
+      else delete copy[tplKey];
+    }
+  }
+  if (copy.extra && typeof copy.extra === 'object' && !Array.isArray(copy.extra)) {
+    const cleanExtra: Record<string, string | number> = {};
+    for (const [k, v] of Object.entries(copy.extra as Record<string, unknown>)) {
+      if (!SAFE_TRACK_EXTRA_KEYS.has(k)) continue;
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        cleanExtra[k] = v;
+      } else if (typeof v === 'string') {
+        const tv = v.trim();
+        if (!tv) continue;
+        if (k === 'lrcUrl' || /^https?:\/\//i.test(tv)) {
+          const safeUrl = stripCredentialUrl(tv);
+          if (safeUrl) cleanExtra[k] = safeUrl;
+        } else {
+          cleanExtra[k] = tv;
+        }
+      }
+    }
+    if (Object.keys(cleanExtra).length > 0) copy.extra = cleanExtra;
+    else delete copy.extra;
+  } else if (copy.extra !== undefined) {
+    delete copy.extra;
+  }
+  return copy;
+}
+
+function createEmptyPersistedData(): NormalizedPersistedMusicData {
   return {
     sources: [],
     activeSourceId: null,
@@ -411,7 +522,7 @@ function createEmptyPersistedData(): Required<PersistedMusicData> {
 function loadPersisted(): LoadedMusicPersisted {
   const empty = createEmptyPersistedData();
   if (typeof localStorage === 'undefined') {
-    return { data: empty, loadFault: null };
+    return { data: empty, loadFault: null, skippedRawFavorites: [], skippedRawSources: [] };
   }
   let raw: string | null = null;
   try {
@@ -422,11 +533,14 @@ function loadPersisted(): LoadedMusicPersisted {
       loadFault: {
         kind: 'read-error',
         message: '本地音乐数据读取失败，已进入只读保护（原歌单与音源未被覆写），请点「重试加载」或重启应用。',
+        faultedFields: ['all'],
       },
+      skippedRawFavorites: [],
+      skippedRawSources: [],
     };
   }
   if (raw === null) {
-    return { data: empty, loadFault: null };
+    return { data: empty, loadFault: null, skippedRawFavorites: [], skippedRawSources: [] };
   }
   if (!raw.trim()) {
     return {
@@ -434,7 +548,10 @@ function loadPersisted(): LoadedMusicPersisted {
       loadFault: {
         kind: 'corrupted',
         message: '本地音乐数据内容为空或损坏，已进入只读保护（原数据未被覆写），可重试加载或从全量备份恢复。',
+        faultedFields: ['all'],
       },
+      skippedRawFavorites: [],
+      skippedRawSources: [],
     };
   }
   let parsed: Partial<PersistedMusicData>;
@@ -446,7 +563,10 @@ function loadPersisted(): LoadedMusicPersisted {
         loadFault: {
           kind: 'corrupted',
           message: '本地音乐数据格式异常，已进入只读保护（原数据未被覆写），可重试加载或从全量备份恢复。',
+          faultedFields: ['all'],
         },
+        skippedRawFavorites: [],
+        skippedRawSources: [],
       };
     }
     parsed = obj as Partial<PersistedMusicData>;
@@ -456,13 +576,31 @@ function loadPersisted(): LoadedMusicPersisted {
       loadFault: {
         kind: 'corrupted',
         message: '本地音乐数据 JSON 解析失败，已进入只读保护（原数据未被覆写），可重试加载或从全量备份恢复。',
+        faultedFields: ['all'],
       },
+      skippedRawFavorites: [],
+      skippedRawSources: [],
     };
   }
 
-  const sources = loadSafeList(parsed.sources, isValidSource, normalizeLoadedSource);
-  const favorites = loadSafeList(parsed.favorites, isValidTrack, normalizeLoadedTrack);
-  const recentTracks = loadSafeList(parsed.recentTracks, isValidTrack, normalizeLoadedTrack, MAX_RECENT_TRACKS);
+  const rawSourcesNonArray =
+    parsed.sources !== undefined && parsed.sources !== null && !Array.isArray(parsed.sources);
+  const rawFavoritesNonArray =
+    parsed.favorites !== undefined && parsed.favorites !== null && !Array.isArray(parsed.favorites);
+  const rawSourceCount = Array.isArray(parsed.sources) ? parsed.sources.length : 0;
+  const rawFavoriteCount = Array.isArray(parsed.favorites) ? parsed.favorites.length : 0;
+
+  const srcRes = loadSafeListDetailed(parsed.sources, isValidSource, normalizeLoadedSource);
+  const favRes = loadSafeListDetailed(parsed.favorites, isValidTrack, normalizeLoadedTrack);
+  const recentRes = loadSafeListDetailed(parsed.recentTracks, isValidTrack, normalizeLoadedTrack, MAX_RECENT_TRACKS);
+  const storedUnparsedFavs = Array.isArray(parsed.unparsedFavorites) ? parsed.unparsedFavorites : [];
+  const storedUnparsedSrcs = Array.isArray(parsed.unparsedSources) ? parsed.unparsedSources : [];
+  const skippedRawFavorites = [...favRes.skippedRaw, ...storedUnparsedFavs];
+  const skippedRawSources = [...srcRes.skippedRaw, ...storedUnparsedSrcs];
+  const sources = srcRes.items;
+  const favorites = favRes.items;
+  const recentTracks = recentRes.items;
+
   const activeSourceId =
     typeof parsed.activeSourceId === 'string' && sources.some((s) => s.id === parsed.activeSourceId)
       ? parsed.activeSourceId
@@ -478,28 +616,74 @@ function loadPersisted(): LoadedMusicPersisted {
   const autoCacheEnabled = parsed.autoCacheEnabled === undefined ? true : Boolean(parsed.autoCacheEnabled);
   const showTranslation = parsed.showTranslation === undefined ? true : Boolean(parsed.showTranslation);
   const desktopLyric = sanitizeDesktopLyricConfig(parsed.desktopLyric);
+
+  const favsFaulted = rawFavoritesNonArray || (rawFavoriteCount > 0 && favorites.length === 0);
+  const srcsFaulted = rawSourcesNonArray || (rawSourceCount > 0 && sources.length === 0);
+
+  // M01 + M2：区分真正空歌单与「原始非空但校验后全灭」的异常歌单，并精确记录受故障影响的域供备份恢复校验
+  if (favsFaulted || srcsFaulted) {
+    const faultedFields: Array<'favorites' | 'sources' | 'all'> = [];
+    if (favsFaulted) faultedFields.push('favorites');
+    if (srcsFaulted) faultedFields.push('sources');
+    return {
+      data: {
+        ...empty,
+        sources: srcsFaulted ? [] : sources,
+        activeSourceId: srcsFaulted ? null : activeSourceId,
+        favorites: favsFaulted ? [] : favorites,
+        recentTracks,
+        quality,
+        loopMode,
+        autoCacheEnabled,
+        showTranslation,
+        desktopLyric,
+      },
+      loadFault: {
+        kind: 'corrupted',
+        message:
+          '本地歌单或音源数据存在异常（原始非空记录校验后无有效条目），已进入只读保护（原数据未被覆写），请重试加载或从全量备份恢复。',
+        faultedFields,
+      },
+      skippedRawFavorites,
+      skippedRawSources,
+    };
+  }
+
+  const data: NormalizedPersistedMusicData = {
+    sources,
+    activeSourceId,
+    favorites,
+    recentTracks,
+    quality,
+    loopMode,
+    autoCacheEnabled,
+    showTranslation,
+    desktopLyric,
+  };
+  if (sources.length > 0 || favorites.length > 0 || skippedRawFavorites.length > 0 || skippedRawSources.length > 0) {
+    lastValidPersistedSnapshot = {
+      ...data,
+      skippedRawFavorites: [...skippedRawFavorites],
+      skippedRawSources: [...skippedRawSources],
+    };
+  }
   return {
-    data: {
-      sources,
-      activeSourceId,
-      favorites,
-      recentTracks,
-      quality,
-      loopMode,
-      autoCacheEnabled,
-      showTranslation,
-      desktopLyric,
-    },
+    data,
     loadFault: null,
+    skippedRawFavorites,
+    skippedRawSources,
   };
 }
 
 function persistMusicStateStrict(state: MusicStoreState): void {
   if (typeof localStorage === 'undefined') return;
+  // M1 + R06：可播放列表与待修复异常原文分字段落盘；既杜绝改偏好抹除可修复行，又确保删空有效歌单后重启不再误锁只读
   const payload: PersistedMusicData = {
     sources: state.sources,
+    ...(preservedRawInvalidSources.length > 0 ? { unparsedSources: [...preservedRawInvalidSources] } : {}),
     activeSourceId: state.activeSourceId,
     favorites: state.favorites,
+    ...(preservedRawInvalidFavorites.length > 0 ? { unparsedFavorites: [...preservedRawInvalidFavorites] } : {}),
     recentTracks: state.recentTracks,
     quality: state.quality,
     loopMode: state.loopMode,
@@ -508,6 +692,50 @@ function persistMusicStateStrict(state: MusicStoreState): void {
     desktopLyric: state.desktopLyric,
   };
   localStorage.setItem(MUSIC_STORAGE_KEY, JSON.stringify(payload));
+  if (
+    state.sources.length > 0 ||
+    state.favorites.length > 0 ||
+    preservedRawInvalidFavorites.length > 0 ||
+    preservedRawInvalidSources.length > 0
+  ) {
+    lastValidPersistedSnapshot = {
+      sources: state.sources,
+      activeSourceId: state.activeSourceId,
+      favorites: state.favorites,
+      recentTracks: state.recentTracks,
+      quality: state.quality,
+      loopMode: state.loopMode,
+      autoCacheEnabled: state.autoCacheEnabled,
+      showTranslation: state.showTranslation,
+      desktopLyric: state.desktopLyric,
+      skippedRawFavorites: [...preservedRawInvalidFavorites],
+      skippedRawSources: [...preservedRawInvalidSources],
+    };
+  }
+}
+
+/** 读取最近一次确认有效的音乐持久化快照（含未清理的跳过原始条目，供故障诊断与恢复参考） */
+export function getLastValidMusicSnapshot(): MusicValidSnapshot | null {
+  if (!lastValidPersistedSnapshot) return null;
+  return {
+    ...lastValidPersistedSnapshot,
+    sources: [...lastValidPersistedSnapshot.sources],
+    favorites: [...lastValidPersistedSnapshot.favorites],
+    recentTracks: [...lastValidPersistedSnapshot.recentTracks],
+    desktopLyric: { ...lastValidPersistedSnapshot.desktopLyric },
+    skippedRawFavorites: [...lastValidPersistedSnapshot.skippedRawFavorites],
+    skippedRawSources: [...lastValidPersistedSnapshot.skippedRawSources],
+  };
+}
+
+/** 读取原盘中未经清洗的音乐存储原始文本（仅用于只读保护下的抢救导出） */
+export function readRawMusicStateForRecovery(): string | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    return localStorage.getItem(MUSIC_STORAGE_KEY);
+  } catch {
+    return null;
+  }
 }
 
 /** M04 + 只读保护：写盘返回真实成功/失败结果；当 loadFault 激活时硬拒绝覆写原盘，防止空态覆盖未恢复的歌单与音源 */
@@ -528,6 +756,8 @@ function persistMusicState(state: MusicStoreState): void {
 
 const initialLoaded = loadPersisted();
 const persisted = initialLoaded.data;
+preservedRawInvalidFavorites = [...initialLoaded.skippedRawFavorites];
+preservedRawInvalidSources = [...initialLoaded.skippedRawSources];
 
 const initialMusicState: MusicStoreState = {
   sources: persisted.sources,
@@ -544,6 +774,7 @@ const initialMusicState: MusicStoreState = {
   autoCacheEnabled: persisted.autoCacheEnabled,
   sleepTimerEndAt: null,
   sleepTimerMinutes: null,
+  sleepTimerStopAfterTrack: false,
   lyrics: [],
   lyricsLoading: false,
   lyricOffsetMs: 0,
@@ -559,6 +790,8 @@ const initialMusicState: MusicStoreState = {
   desktopLyricSheetOpen: false,
   miniDismissed: false,
   loadFault: initialLoaded.loadFault,
+  skippedInvalidFavoritesCount: initialLoaded.skippedRawFavorites.length,
+  skippedInvalidSourcesCount: initialLoaded.skippedRawSources.length,
 };
 
 export const musicStore = createStore<MusicStoreState>(initialMusicState);
@@ -567,6 +800,8 @@ export const useMusicStore = musicStore.useStore;
 /** 重新尝试从本地存储加载音乐配置与收藏歌单（供只读保护卡片触发或恢复后刷新） */
 export function retryLoadMusicStore(): boolean {
   const reloaded = loadPersisted();
+  preservedRawInvalidFavorites = [...reloaded.skippedRawFavorites];
+  preservedRawInvalidSources = [...reloaded.skippedRawSources];
   const prev = musicStore.getState();
   musicStore.setState({
     sources: reloaded.data.sources,
@@ -580,8 +815,70 @@ export function retryLoadMusicStore(): boolean {
     showTranslation: reloaded.data.showTranslation,
     desktopLyric: reloaded.data.desktopLyric,
     loadFault: reloaded.loadFault,
+    skippedInvalidFavoritesCount: reloaded.skippedRawFavorites.length,
+    skippedInvalidSourcesCount: reloaded.skippedRawSources.length,
   });
   return reloaded.loadFault === null;
+}
+
+/** M1：用户显式确认清理混合列表中被跳过保留的原始异常条目 */
+export function confirmCleanInvalidMusicItems(): boolean {
+  const prev = musicStore.getState();
+  if (prev.loadFault) return false;
+  const backupFavs = preservedRawInvalidFavorites;
+  const backupSrcs = preservedRawInvalidSources;
+  preservedRawInvalidFavorites = [];
+  preservedRawInvalidSources = [];
+  const next: MusicStoreState = {
+    ...prev,
+    skippedInvalidFavoritesCount: 0,
+    skippedInvalidSourcesCount: 0,
+  };
+  if (!tryPersistMusicState(next)) {
+    preservedRawInvalidFavorites = backupFavs;
+    preservedRawInvalidSources = backupSrcs;
+    return false;
+  }
+  musicStore.setState(next);
+  return true;
+}
+
+/** R06：只读保护模式下的显式抢救后重置（须由用户在导出原文并二次确认后手动触发） */
+export function confirmResetFaultedMusicStore(): boolean {
+  const prev = musicStore.getState();
+  if (!prev.loadFault) return false;
+  const empty = createEmptyPersistedData();
+  const backupFavs = preservedRawInvalidFavorites;
+  const backupSrcs = preservedRawInvalidSources;
+  preservedRawInvalidFavorites = [];
+  preservedRawInvalidSources = [];
+  const next: MusicStoreState = {
+    ...prev,
+    sources: empty.sources,
+    activeSourceId: empty.activeSourceId,
+    favorites: empty.favorites,
+    recentTracks: empty.recentTracks,
+    queue: prev.currentTrack === null ? [] : prev.queue,
+    quality: empty.quality,
+    loopMode: empty.loopMode,
+    autoCacheEnabled: empty.autoCacheEnabled,
+    showTranslation: empty.showTranslation,
+    desktopLyric: empty.desktopLyric,
+    loadFault: null,
+    skippedInvalidFavoritesCount: 0,
+    skippedInvalidSourcesCount: 0,
+  };
+  try {
+    if (!isStoragePersistFrozen()) {
+      persistMusicStateStrict(next);
+    }
+  } catch {
+    preservedRawInvalidFavorites = backupFavs;
+    preservedRawInvalidSources = backupSrcs;
+    return false;
+  }
+  musicStore.setState(next);
+  return true;
 }
 
 export function addOrUpdateSource(src: MusicSourceConfig): boolean {
@@ -882,6 +1179,223 @@ export function patchDesktopLyric(patch: Partial<DesktopLyricConfig>): void {
   });
 }
 
+/** M02 + M2 + R03 + R05：全量备份导入前的自由音乐预检（兼顾本机 loadFault 分字段准入校验，UI 确认与 importSlice 共享同一口径） */
+export function previewMusicBackupImport(
+  raw: unknown,
+  currentState?: Pick<MusicStoreState, 'favorites' | 'sources' | 'loadFault'>,
+  opts?: { allowClearFaulted?: boolean },
+): MusicBackupImportPreview {
+  const cur = currentState ?? musicStore.getState();
+  const currentFavorites = cur.favorites.length;
+  const currentSources = cur.sources.length;
+  if (raw === undefined) {
+    return {
+      present: false,
+      currentFavorites,
+      backupFavorites: 0,
+      validFavorites: 0,
+      invalidFavorites: 0,
+      expectedFavorites: currentFavorites,
+      currentSources,
+      backupSources: 0,
+      validSources: 0,
+      invalidSources: 0,
+      expectedSources: currentSources,
+      emptyFaultedFields: [],
+      abortedReason: null,
+    };
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {
+      present: true,
+      currentFavorites,
+      backupFavorites: 0,
+      validFavorites: 0,
+      invalidFavorites: 0,
+      expectedFavorites: currentFavorites,
+      currentSources,
+      backupSources: 0,
+      validSources: 0,
+      invalidSources: 0,
+      expectedSources: currentSources,
+      emptyFaultedFields: [],
+      abortedReason: 'invalid-slice',
+    };
+  }
+  const obj = raw as Partial<PersistedMusicData>;
+  const favNonArray = obj.favorites !== undefined && obj.favorites !== null && !Array.isArray(obj.favorites);
+  const srcNonArray = obj.sources !== undefined && obj.sources !== null && !Array.isArray(obj.sources);
+  const hasFavArray = Array.isArray(obj.favorites);
+  const hasSrcArray = Array.isArray(obj.sources);
+  const inlineFavCount = hasFavArray ? obj.favorites!.length : 0;
+  const inlineSrcCount = hasSrcArray ? obj.sources!.length : 0;
+  const unparsedFavCount = Array.isArray(obj.unparsedFavorites) ? obj.unparsedFavorites.length : 0;
+  const unparsedSrcCount = Array.isArray(obj.unparsedSources) ? obj.unparsedSources.length : 0;
+  const favRes = hasFavArray
+    ? loadSafeListDetailed(obj.favorites, isValidTrack, sanitizeTrackForBackup)
+    : { items: [], skippedRaw: [] };
+  const srcRes = hasSrcArray
+    ? loadSafeListDetailed(obj.sources, isValidSource, normalizeLoadedSource)
+    : { items: [], skippedRaw: [] };
+  const validFavorites = favRes.items.length;
+  const invalidFavorites = favRes.skippedRaw.length + unparsedFavCount;
+  const backupFavorites = inlineFavCount + unparsedFavCount;
+  const validSources = srcRes.items.length;
+  const invalidSources = srcRes.skippedRaw.length + unparsedSrcCount;
+  const backupSources = inlineSrcCount + unparsedSrcCount;
+
+  const fault = cur.loadFault ?? null;
+  const faultedFields = fault ? (fault.faultedFields ?? ['all']) : [];
+  const faultAll = faultedFields.includes('all');
+  const favsFaulted = Boolean(fault && (faultAll || faultedFields.includes('favorites')));
+  const srcsFaulted = Boolean(fault && (faultAll || faultedFields.includes('sources')));
+
+  // R03：无论 faultedFields 是单字段还是整库 ['all']，均分别检查收藏与音源是否存在空数组覆盖风险
+  const emptyFaultedFields: Array<'favorites' | 'sources'> = [];
+  if (favsFaulted && hasFavArray && inlineFavCount === 0) {
+    emptyFaultedFields.push('favorites');
+  }
+  if (srcsFaulted && hasSrcArray && inlineSrcCount === 0) {
+    emptyFaultedFields.push('sources');
+  }
+
+  let abortedReason: MusicBackupImportPreview['abortedReason'] = null;
+  if (favNonArray || srcNonArray) {
+    abortedReason = 'invalid-slice';
+  } else if (inlineFavCount > 0 && validFavorites === 0) {
+    abortedReason = 'all-favorites-invalid';
+  } else if (inlineSrcCount > 0 && validSources === 0) {
+    abortedReason = 'all-sources-invalid';
+  } else if ((favsFaulted && !hasFavArray) || (srcsFaulted && !hasSrcArray)) {
+    // M2：本机处于故障只读态时，备份缺少对应故障字段绝不允许从空内存补齐并解除只读保护
+    abortedReason = 'missing-faulted-field';
+  } else if (fault && !opts?.allowClearFaulted && emptyFaultedFields.length > 0) {
+    abortedReason = 'empty-backup-under-fault';
+  }
+
+  return {
+    present: true,
+    currentFavorites,
+    backupFavorites,
+    validFavorites,
+    invalidFavorites,
+    expectedFavorites: abortedReason ? currentFavorites : hasFavArray ? validFavorites : currentFavorites,
+    currentSources,
+    backupSources,
+    validSources,
+    invalidSources,
+    expectedSources: abortedReason ? currentSources : hasSrcArray ? validSources : currentSources,
+    emptyFaultedFields,
+    abortedReason,
+  };
+}
+
+/** 内部统一音乐切片恢复逻辑（供备份注册表与显式用户确认清空故障态共用） */
+export function applyMusicBackupSlice(
+  raw: unknown,
+  opts?: { allowClearFaulted?: boolean },
+): boolean {
+  const current = musicStore.getState();
+  const preview = previewMusicBackupImport(raw, current, opts);
+  // M02 + M2 + R03：备份条目全无效、切片畸形、本机故障字段在备份中缺失或未经确认以空数组覆写故障态时，均中止恢复
+  if (!preview.present || preview.abortedReason !== null) {
+    return false;
+  }
+  const obj = raw as Partial<PersistedMusicData>;
+  const localById = new Map(current.sources.map((s) => [s.id, s]));
+  const srcDetailed = Array.isArray(obj.sources)
+    ? loadSafeListDetailed(obj.sources, isValidSource, normalizeLoadedSource)
+    : null;
+  const incomingSources = srcDetailed
+    ? srcDetailed.items.map((norm) => {
+        const prevSrc = localById.get(norm.id);
+        const reuse = canReuseLocalCredentials(prevSrc, norm);
+        const copy: MusicSourceConfig = { ...norm };
+        delete copy.password;
+        delete copy.authHeader;
+        if (reuse && prevSrc) {
+          if (prevSrc.password) copy.password = prevSrc.password;
+          if (prevSrc.authHeader) copy.authHeader = prevSrc.authHeader;
+        }
+        return copy;
+      })
+    : current.sources;
+  const favDetailed = Array.isArray(obj.favorites)
+    ? loadSafeListDetailed(obj.favorites, isValidTrack, sanitizeTrackForBackup)
+    : null;
+  const incomingFavs = favDetailed ? favDetailed.items : current.favorites;
+  const incomingRecent = Array.isArray(obj.recentTracks)
+    ? loadSafeList(obj.recentTracks, isValidTrack, sanitizeTrackForBackup, MAX_RECENT_TRACKS)
+    : current.recentTracks;
+
+  const prevRawFavs = preservedRawInvalidFavorites;
+  const prevRawSrcs = preservedRawInvalidSources;
+  // R05：保留备份中带详情清洗出的跳过行与 unparsed* 待修复行（经脱敏），直至用户显式清理，确保多轮往返稳定不丢失
+  const incomingUnparsedFavs = Array.isArray(obj.unparsedFavorites)
+    ? obj.unparsedFavorites.map(sanitizeSkippedRawForBackup)
+    : [];
+  const incomingUnparsedSrcs = Array.isArray(obj.unparsedSources)
+    ? obj.unparsedSources.map(sanitizeSkippedRawForBackup)
+    : [];
+  if (favDetailed) {
+    preservedRawInvalidFavorites = [
+      ...favDetailed.skippedRaw.map(sanitizeSkippedRawForBackup),
+      ...incomingUnparsedFavs,
+    ];
+  } else if (Array.isArray(obj.unparsedFavorites)) {
+    preservedRawInvalidFavorites = incomingUnparsedFavs;
+  }
+  if (srcDetailed) {
+    preservedRawInvalidSources = [
+      ...srcDetailed.skippedRaw.map(sanitizeSkippedRawForBackup),
+      ...incomingUnparsedSrcs,
+    ];
+  } else if (Array.isArray(obj.unparsedSources)) {
+    preservedRawInvalidSources = incomingUnparsedSrcs;
+  }
+
+  const next: MusicStoreState = {
+    ...current,
+    sources: incomingSources,
+    activeSourceId:
+      typeof obj.activeSourceId === 'string' && incomingSources.some((s) => s.id === obj.activeSourceId)
+        ? obj.activeSourceId
+        : incomingSources[0]?.id ?? null,
+    favorites: incomingFavs,
+    recentTracks: incomingRecent,
+    queue: current.currentTrack === null ? incomingFavs : current.queue,
+    quality:
+      obj.quality === '128k' || obj.quality === '320k' || obj.quality === 'flac'
+        ? obj.quality
+        : current.quality,
+    loopMode:
+      obj.loopMode === 'list' || obj.loopMode === 'single' || obj.loopMode === 'shuffle'
+        ? obj.loopMode
+        : current.loopMode,
+    autoCacheEnabled:
+      obj.autoCacheEnabled === undefined ? current.autoCacheEnabled : Boolean(obj.autoCacheEnabled),
+    showTranslation:
+      obj.showTranslation === undefined ? current.showTranslation : Boolean(obj.showTranslation),
+    desktopLyric:
+      obj.desktopLyric !== undefined
+        ? sanitizeDesktopLyricConfig(obj.desktopLyric)
+        : current.desktopLyric,
+    loadFault: null,
+    skippedInvalidFavoritesCount: preservedRawInvalidFavorites.length,
+    skippedInvalidSourcesCount: preservedRawInvalidSources.length,
+  };
+  try {
+    // 先严格写盘再提交内存：写盘失败直接抛给 restoreFullBackup 触发全量回滚，绝不假成功或制造内存/磁盘分裂
+    persistMusicStateStrict(next);
+  } catch (err) {
+    preservedRawInvalidFavorites = prevRawFavs;
+    preservedRawInvalidSources = prevRawSrcs;
+    throw err;
+  }
+  musicStore.setState(next);
+  return true;
+}
+
 // 注册到全量 JSON 备份切片：导出收藏列表与音源配置（剔除私服密码、鉴权头及 URL 查询串令牌，安全红线与 AI Key 一致！）
 registerBackupSlice({
   id: 'music_extension',
@@ -895,12 +1409,14 @@ registerBackupSlice({
       st.sources.length === 0 &&
       st.favorites.length === 0 &&
       st.recentTracks.length === 0 &&
+      preservedRawInvalidFavorites.length === 0 &&
+      preservedRawInvalidSources.length === 0 &&
       !st.desktopLyric.enabled &&
       st.autoCacheEnabled
     ) {
       return undefined;
     }
-    const safeSources = st.sources.map((s) => {
+    const safeSources: MusicSourceConfig[] = st.sources.map((s) => {
       const copy: MusicSourceConfig = { ...s };
       delete copy.password;
       delete copy.authHeader;
@@ -917,10 +1433,21 @@ registerBackupSlice({
       }
       return copy;
     });
+    const safeFavorites: MusicTrack[] = st.favorites.map(sanitizeTrackForBackup);
+    const safeUnparsedSources =
+      preservedRawInvalidSources.length > 0
+        ? preservedRawInvalidSources.map(sanitizeSkippedRawForBackup)
+        : undefined;
+    const safeUnparsedFavorites =
+      preservedRawInvalidFavorites.length > 0
+        ? preservedRawInvalidFavorites.map(sanitizeSkippedRawForBackup)
+        : undefined;
     return {
       sources: safeSources,
+      ...(safeUnparsedSources ? { unparsedSources: safeUnparsedSources } : {}),
       activeSourceId: st.activeSourceId,
-      favorites: st.favorites.map(sanitizeTrackForBackup),
+      favorites: safeFavorites,
+      ...(safeUnparsedFavorites ? { unparsedFavorites: safeUnparsedFavorites } : {}),
       recentTracks: st.recentTracks.map(sanitizeTrackForBackup),
       quality: st.quality,
       loopMode: st.loopMode,
@@ -929,67 +1456,14 @@ registerBackupSlice({
       desktopLyric: st.desktopLyric,
     };
   },
-  importSlice: (raw) => {
-    if (!raw || typeof raw !== 'object') return;
-    const obj = raw as Partial<PersistedMusicData>;
-    const current = musicStore.getState();
-    const localById = new Map(current.sources.map((s) => [s.id, s]));
-    const incomingSources = Array.isArray(obj.sources)
-      ? obj.sources.filter(isValidSource).map((s) => {
-          const norm = normalizeLoadedSource(s);
-          const prevSrc = localById.get(norm.id);
-          const reuse = canReuseLocalCredentials(prevSrc, norm);
-          const copy: MusicSourceConfig = { ...norm };
-          delete copy.password;
-          delete copy.authHeader;
-          if (reuse && prevSrc) {
-            if (prevSrc.password) copy.password = prevSrc.password;
-            if (prevSrc.authHeader) copy.authHeader = prevSrc.authHeader;
-          }
-          return copy;
-        })
-      : current.sources;
-    const incomingFavs = Array.isArray(obj.favorites)
-      ? obj.favorites.filter(isValidTrack).map(sanitizeTrackForBackup)
-      : current.favorites;
-    const incomingRecent = Array.isArray(obj.recentTracks)
-      ? obj.recentTracks.filter(isValidTrack).map(sanitizeTrackForBackup).slice(0, MAX_RECENT_TRACKS)
-      : current.recentTracks;
-    const next: MusicStoreState = {
-      ...current,
-      sources: incomingSources,
-      activeSourceId:
-        typeof obj.activeSourceId === 'string' && incomingSources.some((s) => s.id === obj.activeSourceId)
-          ? obj.activeSourceId
-          : incomingSources[0]?.id ?? null,
-      favorites: incomingFavs,
-      recentTracks: incomingRecent,
-      queue: current.currentTrack === null ? incomingFavs : current.queue,
-      quality:
-        obj.quality === '128k' || obj.quality === '320k' || obj.quality === 'flac'
-          ? obj.quality
-          : current.quality,
-      loopMode:
-        obj.loopMode === 'list' || obj.loopMode === 'single' || obj.loopMode === 'shuffle'
-          ? obj.loopMode
-          : current.loopMode,
-      autoCacheEnabled:
-        obj.autoCacheEnabled === undefined ? current.autoCacheEnabled : Boolean(obj.autoCacheEnabled),
-      showTranslation:
-        obj.showTranslation === undefined ? current.showTranslation : Boolean(obj.showTranslation),
-      desktopLyric:
-        obj.desktopLyric !== undefined
-          ? sanitizeDesktopLyricConfig(obj.desktopLyric)
-          : current.desktopLyric,
-      loadFault: null,
-    };
-    // 先严格写盘再提交内存：写盘失败直接抛给 restoreFullBackup 触发全量回滚，绝不假成功或制造内存/磁盘分裂
-    persistMusicStateStrict(next);
-    musicStore.setState(next);
-  },
+  importSlice: (raw, opts) => applyMusicBackupSlice(raw, opts),
   snapshotMemory: () => {
     const snap = musicStore.getState();
+    const rawFavSnap = [...preservedRawInvalidFavorites];
+    const rawSrcSnap = [...preservedRawInvalidSources];
     return () => {
+      preservedRawInvalidFavorites = rawFavSnap;
+      preservedRawInvalidSources = rawSrcSnap;
       musicStore.setState({
         sources: snap.sources,
         activeSourceId: snap.activeSourceId,
@@ -1002,6 +1476,8 @@ registerBackupSlice({
         showTranslation: snap.showTranslation,
         desktopLyric: snap.desktopLyric,
         loadFault: snap.loadFault ?? null,
+        skippedInvalidFavoritesCount: rawFavSnap.length,
+        skippedInvalidSourcesCount: rawSrcSnap.length,
       });
     };
   },

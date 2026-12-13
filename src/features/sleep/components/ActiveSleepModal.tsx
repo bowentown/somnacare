@@ -395,8 +395,9 @@ export const ActiveSleepModal: React.FC<ActiveSleepModalProps> = ({
       return;
     }
     const started = await ctrl.playFavoritePlaylist();
-    const curTimer = musicStore.getState().sleepTimerEndAt;
-    if (started && musicFavCount > 0 && (!curTimer || curTimer <= Date.now())) {
+    const curSt = musicStore.getState();
+    const curTimer = curSt.sleepTimerEndAt;
+    if (started && musicFavCount > 0 && !curSt.sleepTimerStopAfterTrack && (!curTimer || curTimer <= Date.now())) {
       await ctrl.setMusicSleepTimer(30);
     }
   };

@@ -66,9 +66,17 @@ async function ensureChannelAndPerm(interactive = false): Promise<boolean> {
     let perm = await pl.checkPermissions?.();
     if (perm?.display !== 'granted') {
       let prompted = false;
-      try { prompted = localStorage.getItem('somnacare_proposal_notif_prompted') === '1'; } catch { /* ignore */ }
+      try {
+        prompted = localStorage.getItem('somnacare_proposal_notif_prompted') === '1';
+      } catch {
+        /* 存储不可用时按未申请过权限处理 */
+      }
       if (prompted && !interactive) return false;
-      try { localStorage.setItem('somnacare_proposal_notif_prompted', '1'); } catch { /* ignore */ }
+      try {
+        localStorage.setItem('somnacare_proposal_notif_prompted', '1');
+      } catch {
+        /* 仅记录已提示标记，写盘受限时继续向系统申请权限 */
+      }
       perm = await pl.requestPermissions?.();
     }
     if (perm?.display !== 'granted') return false;
@@ -80,16 +88,52 @@ async function ensureChannelAndPerm(interactive = false): Promise<boolean> {
         importance: 3,
         visibility: 1,
       });
-    } catch { /* 渠道已存在不阻断 */ }
+    } catch {
+      /* 渠道已存在或旧系统不支持时静默跳过，不阻断后续排程 */
+    }
     return true;
   } catch {
     return false;
   }
 }
 
+let morningSyncSeq = 0;
+/** R08：记录晨间提醒最新意图归属，防止旧排程晚到时把随后重新开启的新通知误撤销 */
+let morningIntent:
+  | { kind: 'schedule'; notifId: number; nightKey: string; seq: number; hadActiveSession: boolean }
+  | { kind: 'cancelled'; notifId: number | null; seq: number }
+  | null = null;
+
+function isBedtimeSessionActive(): boolean {
+  try {
+    const raw = Number(localStorage.getItem('somnacare_bedtime_start'));
+    return Number.isFinite(raw) && raw > 0;
+  } catch {
+    return false;
+  }
+}
+
+function isMorningSwitchEnabled(): boolean {
+  try {
+    return localStorage.getItem(MORNING_ENABLED) !== '0';
+  } catch {
+    return true;
+  }
+}
+
+function isOwnedByNewerMorningSchedule(notifId: number, mySeq: number): boolean {
+  if (!morningIntent || morningIntent.kind !== 'schedule') return false;
+  if (morningIntent.seq <= mySeq || morningIntent.notifId !== notifId) return false;
+  if (!isMorningSwitchEnabled()) return false;
+  if (morningIntent.hadActiveSession && !isBedtimeSessionActive()) return false;
+  return true;
+}
+
 /**
  * 晨间确认提醒：nightKey = 监测开始时刻的夜归属键（nightKeyOfBed(now)）。
  * 幂等（每夜至多一条）；用户开关关闭 / Web / 权限拒绝 → false 静默降级。
+ * N1 + R08：权限检查或原生排程期间若开关关闭、记录保存或取消监测，立即作废并在未被新排程接管时补撤销，
+ * 既不留幽灵通知，也不误撤「关闭后立即重开」的新通知与去重键。
  */
 export async function scheduleMorningConfirmNotify(
   nightKey: string,
@@ -98,13 +142,39 @@ export async function scheduleMorningConfirmNotify(
 ): Promise<boolean> {
   const pl = plugin();
   if (!pl) return false;
+  const mySeq = ++morningSyncSeq;
+  const hadActiveSession = isBedtimeSessionActive();
+  const notifId = dayId(nightKey, MORNING_MIN_ID);
+  morningIntent = { kind: 'schedule', notifId, nightKey, seq: mySeq, hadActiveSession };
+  const isStillValid = (): boolean => {
+    if (mySeq !== morningSyncSeq) return false;
+    if (!isMorningSwitchEnabled()) return false;
+    if (hadActiveSession && !isBedtimeSessionActive()) return false;
+    return true;
+  };
   try {
-    if (localStorage.getItem(MORNING_ENABLED) === '0') return false;
+    if (!isStillValid()) {
+      if (mySeq === morningSyncSeq) {
+        morningIntent = { kind: 'cancelled', notifId, seq: mySeq };
+      }
+      return false;
+    }
     if (localStorage.getItem(MORNING_KEY) === nightKey) return true;
-    if (!(await ensureChannelAndPerm(interactive))) return false;
+    if (!(await ensureChannelAndPerm(interactive))) {
+      if (mySeq === morningSyncSeq) {
+        morningIntent = { kind: 'cancelled', notifId, seq: mySeq };
+        try {
+          await pl.cancel?.({ notifications: [{ id: notifId }] });
+        } catch {
+          /* 无权限或系统队列为空时无需额外处理 */
+        }
+      }
+      return false;
+    }
+    if (!isStillValid()) return false;
     await pl.schedule?.({
       notifications: [{
-        id: dayId(nightKey, MORNING_MIN_ID),
+        id: notifId,
         title: '昨晚睡得怎么样？',
         body: '夜间监测已结束——打开确认一下再开始新的一天',
         schedule: { at: morningAt9From(now), allowWhileIdle: true },
@@ -112,37 +182,89 @@ export async function scheduleMorningConfirmNotify(
         extra: { kind: 'morning-confirm', nightKey },
       }],
     });
-    try { localStorage.setItem(MORNING_KEY, nightKey); } catch { /* ignore */ }
+    if (!isStillValid()) {
+      // R08：若同 ID 已被更新的开启请求接管，禁止补撤销新通知或擦除新去重键；仅在未被接管时补撤销
+      if (!isOwnedByNewerMorningSchedule(notifId, mySeq)) {
+        try {
+          await pl.cancel?.({ notifications: [{ id: notifId }] });
+        } catch {
+          /* 原生通知可能已被先行撤销，取消接口异常时不再向外抛错 */
+        }
+        if (!isOwnedByNewerMorningSchedule(notifId, mySeq)) {
+          try {
+            if (localStorage.getItem(MORNING_KEY) === nightKey) {
+              localStorage.removeItem(MORNING_KEY);
+            }
+          } catch {
+            /* 清理去重标记受限时不影响原生撤销结果 */
+          }
+        }
+      }
+      return false;
+    }
+    try {
+      localStorage.setItem(MORNING_KEY, nightKey);
+    } catch {
+      /* 去重键落盘受限时不影响已生效的系统通知 */
+    }
     return true;
   } catch {
+    if (mySeq === morningSyncSeq) {
+      morningIntent = { kind: 'cancelled', notifId, seq: mySeq };
+    }
     return false;
   }
 }
 
-/** 记录保存即撤销（id 与调度同规则：以记录的夜归属日期推导，构造上对齐） */
+/** 记录保存或取消监测即撤销（id 与调度同规则：以记录的夜归属日期推导，构造上对齐，并同步作废在途晨间排程） */
 export function cancelMorningConfirmNotify(nightKey: string): void {
+  const mySeq = ++morningSyncSeq;
+  const notifId = dayId(nightKey, MORNING_MIN_ID);
+  morningIntent = { kind: 'cancelled', notifId, seq: mySeq };
   const pl = plugin();
   try {
     if (localStorage.getItem(MORNING_KEY) === nightKey) {
       localStorage.removeItem(MORNING_KEY);
     }
-  } catch { /* ignore */ }
+  } catch {
+    /* 清理去重键受限时仍继续通知原生撤销 */
+  }
   if (!pl) return;
-  try { void pl.cancel?.({ notifications: [{ id: dayId(nightKey, MORNING_MIN_ID) }] }); } catch { /* ignore */ }
+  try {
+    void pl.cancel?.({ notifications: [{ id: notifId }] });
+  } catch {
+    /* 原生取消接口同步异常时静默降级，避免阻断保存记录主流程 */
+  }
 }
 
-/** F09：关闭晨间确认开关时撤销全部待发送晨间通知并清理去重标记，重新开启后可正常重排 */
+function hasNewerMorningSchedule(mySeq: number): boolean {
+  return (
+    morningIntent !== null &&
+    morningIntent.kind === 'schedule' &&
+    morningIntent.seq > mySeq &&
+    isMorningSwitchEnabled()
+  );
+}
+
+/** F09 + N1 + R08：关闭晨间确认开关时立即作废在途请求、撤销全部待发送晨间通知并清理去重标记，重新开启后可正常重排 */
 export async function cancelAllMorningConfirmNotifies(): Promise<void> {
+  const mySeq = ++morningSyncSeq;
+  morningIntent = { kind: 'cancelled', notifId: null, seq: mySeq };
   const ids = new Set<number>();
   try {
     const savedKey = localStorage.getItem(MORNING_KEY);
     if (savedKey) ids.add(dayId(savedKey, MORNING_MIN_ID));
     localStorage.removeItem(MORNING_KEY);
-  } catch { /* ignore */ }
+  } catch {
+    /* 清理本地去重键受限时仍继续尝试扫描并撤销系统队列 */
+  }
   const pl = plugin();
   if (!pl) return;
   try {
     const pending = await pl.getPending?.();
+    if (mySeq !== morningSyncSeq && hasNewerMorningSchedule(mySeq)) {
+      return;
+    }
     for (const n of pending?.notifications ?? []) {
       const id = Number(n?.id);
       if (
@@ -156,28 +278,61 @@ export async function cancelAllMorningConfirmNotifies(): Promise<void> {
       await pl.cancel?.({ notifications: [...ids].map((id) => ({ id })) });
     }
   } catch {
-    /* ignore */
+    /* 原生查询或取消待发通知失败时静默降级，避免阻塞设置页开关切换 */
   }
 }
 
-/** F09：关闭断记召回开关时撤销已排待发送召回通知并清理周去重标记，重新开启后可按需重排 */
+let recallSyncSeq = 0;
+/** R08：记录断记召回最新意图归属，防止旧排程回执晚到时撤掉关闭后重开的新通知 */
+let recallIntent:
+  | { kind: 'schedule'; weekKey: string; seq: number }
+  | { kind: 'cancelled'; seq: number }
+  | null = null;
+let inflightRecallSchedule: {
+  weekKey: string;
+  seq: number;
+  interactive: boolean;
+  promise: Promise<'scheduled' | 'cancelled' | 'noop'>;
+} | null = null;
+
+function isRecallSwitchEnabled(): boolean {
+  try {
+    return localStorage.getItem(RECALL_ENABLED) !== '0';
+  } catch {
+    return true;
+  }
+}
+
+function isOwnedByNewerRecallSchedule(mySeq: number): boolean {
+  if (!recallIntent || recallIntent.kind !== 'schedule') return false;
+  if (recallIntent.seq <= mySeq) return false;
+  return isRecallSwitchEnabled();
+}
+
+/** F09 + N2 + R08：关闭断记召回开关时立即作废在途排程、撤销已排待发送召回通知并清理周去重标记，重新开启后可按需重排 */
 export async function cancelRecallNotify(): Promise<void> {
-  recallSyncSeq += 1;
-  try { localStorage.removeItem(RECALL_WEEK_KEY); } catch { /* ignore */ }
+  const mySeq = ++recallSyncSeq;
+  recallIntent = { kind: 'cancelled', seq: mySeq };
+  inflightRecallSchedule = null;
+  try {
+    localStorage.removeItem(RECALL_WEEK_KEY);
+  } catch {
+    /* 清理周去重标记受限时仍继续向原生发起撤销 */
+  }
   const pl = plugin();
   if (!pl) return;
   try {
     await pl.cancel?.({ notifications: [{ id: RECALL_MIN_ID }] });
   } catch {
-    /* ignore */
+    /* 原生通知撤销失败时静默降级，避免阻塞设置页操作 */
   }
 }
-
-let recallSyncSeq = 0;
 
 /**
  * 断记召回（App 打开时同步一次）：missedDays ≥2 → 排本周 21:00 一条；
  * 恢复记录（missed <2）或关闭开关 → 撤销。从未记录过的新用户不召回（断更无从谈起）。
+ * N2 + R08：同周并发排程共享在途任务且排程成功后再提交周标记；关闭后立即重开时，旧排程迟到回执
+ * 仅在当前通知未被新排程接管时才补撤销，确保最后意图生效。
  */
 export async function syncRecallNotify(
   records: SleepRecord[],
@@ -186,46 +341,114 @@ export async function syncRecallNotify(
 ): Promise<'scheduled' | 'cancelled' | 'noop'> {
   const pl = plugin();
   if (!pl) return 'noop';
-  const mySeq = ++recallSyncSeq;
   try {
-    if (localStorage.getItem(RECALL_ENABLED) === '0') {
+    if (!isRecallSwitchEnabled()) {
+      const mySeq = ++recallSyncSeq;
+      recallIntent = { kind: 'cancelled', seq: mySeq };
+      inflightRecallSchedule = null;
       // F09：开关关闭时必须撤销系统队列中已排的召回通知并清掉周标记，而不是只返回 noop 留着旧通知照响
       await pl.cancel?.({ notifications: [{ id: RECALL_MIN_ID }] });
-      try { localStorage.removeItem(RECALL_WEEK_KEY); } catch { /* ignore */ }
+      if (mySeq === recallSyncSeq || !isRecallSwitchEnabled()) {
+        try {
+          localStorage.removeItem(RECALL_WEEK_KEY);
+        } catch {
+          /* 周去重标记清理受限时不影响原生撤销结果 */
+        }
+      }
       return 'cancelled';
     }
     const hasNights = records.some((r) => r.kind !== 'nap');
     const missed = hasNights ? petContext(records, now).missedDays : 0;
     if (missed < 2) {
+      const mySeq = ++recallSyncSeq;
+      recallIntent = { kind: 'cancelled', seq: mySeq };
+      inflightRecallSchedule = null;
       await pl.cancel?.({ notifications: [{ id: RECALL_MIN_ID }] });
       if (mySeq !== recallSyncSeq) return 'noop';
-      try { localStorage.removeItem(RECALL_WEEK_KEY); } catch { /* ignore */ }
+      try {
+        localStorage.removeItem(RECALL_WEEK_KEY);
+      } catch {
+        /* 恢复记录后清去重键受限时不影响原生撤销结果 */
+      }
       return 'cancelled';
     }
     const weekKey = weekKeyOf(now);
     if (localStorage.getItem(RECALL_WEEK_KEY) === weekKey) return 'noop';
-    try { localStorage.setItem(RECALL_WEEK_KEY, weekKey); } catch { /* ignore */ }
-    if (!(await ensureChannelAndPerm(interactive))) {
-      try { localStorage.removeItem(RECALL_WEEK_KEY); } catch { /* ignore */ }
-      return 'noop';
+    if (
+      inflightRecallSchedule &&
+      inflightRecallSchedule.weekKey === weekKey &&
+      (inflightRecallSchedule.interactive || !interactive)
+    ) {
+      return inflightRecallSchedule.promise;
     }
-    if (mySeq !== recallSyncSeq || localStorage.getItem(RECALL_ENABLED) === '0') {
-      try { localStorage.removeItem(RECALL_WEEK_KEY); } catch { /* ignore */ }
-      return 'noop';
-    }
-    await pl.schedule?.({
-      notifications: [{
-        id: RECALL_MIN_ID,
-        title: '该回来记录睡眠了',
-        body: '断记几天了——今晚的觉，睡前花十秒记一下？',
-        schedule: { at: recallAt21From(now), allowWhileIdle: true },
-        channelId: CARE_CHANNEL_ID,
-        extra: { kind: 'recall', weekKey },
-      }],
-    });
-    return 'scheduled';
+
+    const mySeq = ++recallSyncSeq;
+    recallIntent = { kind: 'schedule', weekKey, seq: mySeq };
+    const task = (async (): Promise<'scheduled' | 'cancelled' | 'noop'> => {
+      try {
+        if (!(await ensureChannelAndPerm(interactive))) {
+          if (mySeq === recallSyncSeq) {
+            recallIntent = { kind: 'cancelled', seq: mySeq };
+            try {
+              await pl.cancel?.({ notifications: [{ id: RECALL_MIN_ID }] });
+            } catch {
+              /* 无权限或队列为空时无需额外处理 */
+            }
+          }
+          return 'noop';
+        }
+        if (mySeq !== recallSyncSeq || !isRecallSwitchEnabled()) {
+          return 'noop';
+        }
+        await pl.schedule?.({
+          notifications: [{
+            id: RECALL_MIN_ID,
+            title: '该回来记录睡眠了',
+            body: '断记几天了——今晚的觉，睡前花十秒记一下？',
+            schedule: { at: recallAt21From(now), allowWhileIdle: true },
+            channelId: CARE_CHANNEL_ID,
+            extra: { kind: 'recall', weekKey },
+          }],
+        });
+        if (mySeq !== recallSyncSeq || !isRecallSwitchEnabled()) {
+          // R08：若当前通知已由更新的开启排程接管，严禁补撤销或删除周去重键
+          if (!isOwnedByNewerRecallSchedule(mySeq)) {
+            try {
+              await pl.cancel?.({ notifications: [{ id: RECALL_MIN_ID }] });
+            } catch {
+              /* 原生通知可能已被撤销，取消失败时不向外抛错 */
+            }
+            if (!isOwnedByNewerRecallSchedule(mySeq)) {
+              try {
+                localStorage.removeItem(RECALL_WEEK_KEY);
+              } catch {
+                /* 清理周去重键受限时不影响原生撤销结果 */
+              }
+            }
+          }
+          return 'noop';
+        }
+        try {
+          localStorage.setItem(RECALL_WEEK_KEY, weekKey);
+        } catch {
+          /* 周去重键落盘受限时不影响已生效的系统通知 */
+        }
+        return 'scheduled';
+      } catch {
+        if (mySeq === recallSyncSeq) {
+          recallIntent = { kind: 'cancelled', seq: mySeq };
+        }
+        return 'noop';
+      } finally {
+        if (inflightRecallSchedule?.seq === mySeq) {
+          inflightRecallSchedule = null;
+        }
+      }
+    })();
+
+    inflightRecallSchedule = { weekKey, seq: mySeq, interactive, promise: task };
+    return task;
   } catch {
-    try { localStorage.removeItem(RECALL_WEEK_KEY); } catch { /* ignore */ }
     return 'noop';
   }
 }

@@ -172,3 +172,118 @@ export function stepShufflePrevWithHistory(
     fromHistory: false,
   };
 }
+
+/** 原生后台队列同步窗口上限（与 Android MusicPlaybackService.MAX_SYNCED_QUEUE_SIZE 严格对齐） */
+export const NATIVE_QUEUE_WINDOW_SIZE = 2000;
+
+export interface NativeQueueWindowResult<T extends { id: string }> {
+  tracks: T[];
+  shuffleOrder: string[];
+  windowed: boolean;
+}
+
+/**
+ * M03：基于完整歌单与完整洗牌牌堆，构造同步给原生后台引擎的队列与牌堆窗口：
+ * - 队列总数 ≤ maxWindowSize（默认 2000）：100% 全量同步，零截断；
+ * - 队列总数 > maxWindowSize：以当前曲目为锚点沿完整顺序/洗牌牌堆截取滑动窗口（前留历史尾、后留大量待播余量），
+ *   保障 501 / 1000 / 2000 乃至超大规模歌单都能覆盖完整曲库且不突破 Android 存储/解析承载上限。
+ */
+export function selectNativeQueueWindow<T extends { id: string }>(
+  queue: readonly T[],
+  loopMode: 'list' | 'single' | 'shuffle',
+  fullShuffleDeck: readonly string[],
+  currentTrackId?: string | null,
+  maxWindowSize = NATIVE_QUEUE_WINDOW_SIZE,
+): NativeQueueWindowResult<T> {
+  const cap = Math.max(1, Math.floor(maxWindowSize));
+  if (queue.length === 0) {
+    return { tracks: [], shuffleOrder: [], windowed: false };
+  }
+  if (queue.length <= cap) {
+    const shuf = loopMode === 'shuffle' ? [...fullShuffleDeck] : [];
+    return { tracks: [...queue], shuffleOrder: shuf, windowed: false };
+  }
+
+  const historyTail = Math.min(100, Math.floor(cap / 5));
+
+  if (loopMode === 'shuffle' && fullShuffleDeck.length > 0) {
+    const byId = new Map<string, T>();
+    for (const item of queue) {
+      if (!byId.has(item.id)) byId.set(item.id, item);
+    }
+    const validDeck = fullShuffleDeck.filter((id) => byId.has(id));
+    if (validDeck.length > 0) {
+      const len = validDeck.length;
+      const curIdx = currentTrackId ? validDeck.indexOf(currentTrackId) : -1;
+      const anchorIdx = curIdx >= 0 ? curIdx : 0;
+      // M4：随机窗口仅前置本轮内真正位于当前曲之前的曲目（绝不把轮末未听曲目回卷塞到首曲前面冒充历史）
+      const prefixCount = Math.min(historyTail, anchorIdx);
+      const start = anchorIdx - prefixCount;
+      const windowSize = Math.min(cap, len);
+      const tracks: T[] = [];
+      const shuffleOrder: string[] = [];
+      for (let i = 0; i < windowSize; i += 1) {
+        const id = validDeck[(start + i) % len];
+        const track = byId.get(id);
+        if (track) {
+          tracks.push(track);
+          shuffleOrder.push(id);
+        }
+      }
+      return { tracks, shuffleOrder, windowed: true };
+    }
+  }
+
+  const len = queue.length;
+  const curIdx = currentTrackId ? queue.findIndex((t) => t.id === currentTrackId) : -1;
+  const anchorIdx = curIdx >= 0 ? curIdx : 0;
+  const start = ((anchorIdx - historyTail) % len + len) % len;
+  const windowSize = Math.min(cap, len);
+  const tracks: T[] = [];
+  for (let i = 0; i < windowSize; i += 1) {
+    tracks.push(queue[(start + i) % len]);
+  }
+  return { tracks, shuffleOrder: [], windowed: true };
+}
+
+/**
+ * 将原生后台回传的（可能是滑动窗口的）洗牌顺序无损合并回前端完整歌单牌堆：
+ * - 完整牌堆绝不丢弃任何窗口外曲目；
+ * - 原生窗口内已播前缀与当前锚点精确前置保留，供前台「上一首」与下一首无缝接续。
+ */
+export function mergeNativeShuffleWindow(
+  fullDeck: readonly string[],
+  nativeWindowOrder: readonly string[],
+  fullQueueIds: readonly string[],
+  anchorTrackId?: string | null,
+  rng: () => number = Math.random,
+): string[] {
+  const base = reconcileShuffleOrder(fullDeck, fullQueueIds, anchorTrackId, rng);
+  if (base.length === 0) return [];
+  const validSet = new Set(base);
+  const validNative: string[] = [];
+  const nativeSet = new Set<string>();
+  for (const raw of nativeWindowOrder) {
+    const id = typeof raw === 'string' ? raw.trim() : '';
+    if (id && validSet.has(id) && !nativeSet.has(id)) {
+      nativeSet.add(id);
+      validNative.push(id);
+    }
+  }
+  if (validNative.length === 0) return base;
+  if (validNative.length === base.length) return validNative;
+  // M4：若原生窗口本身已是当前完整牌堆的连续子序列（后台未重洗），原样保持完整牌堆顺序，不漂移当前曲索引
+  const firstPos = base.indexOf(validNative[0]);
+  if (firstPos >= 0) {
+    let contiguous = true;
+    for (let i = 1; i < validNative.length; i += 1) {
+      if (base[(firstPos + i) % base.length] !== validNative[i]) {
+        contiguous = false;
+        break;
+      }
+    }
+    if (contiguous) return base;
+  }
+  const rest = base.filter((id) => !nativeSet.has(id));
+  return [...validNative, ...rest];
+}

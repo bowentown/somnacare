@@ -670,103 +670,113 @@ public class SleepCorePlugin extends Plugin {
             String firedId,
             boolean pruneExpired,
             boolean recomputeLocalOneShot) {
+        try {
+            rescheduleRingAlarmsOrThrow(context, alarmsJson, firedId, pruneExpired, recomputeLocalOneShot);
+        } catch (Exception e) {
+            android.util.Log.w("AlarmRing", "闹钟响铃重排失败，保留现有闹钟", e);
+        }
+    }
+
+    /**
+     * R10：严格版闹钟响铃重排/清空——AlarmManager 不可用、JSON 无效或撤销旧 PendingIntent 失败时直接抛错，
+     * 绝不先抹除 alarm_ring_codes 或假报成功，以便前端如实区分“已清空 / 取消失败”并允许重试。
+     */
+    private static int rescheduleRingAlarmsOrThrow(
+            Context context,
+            String alarmsJson,
+            String firedId,
+            boolean pruneExpired,
+            boolean recomputeLocalOneShot) throws Exception {
         android.app.AlarmManager am = (android.app.AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
-        if (am == null) return;
+        if (am == null) {
+            throw new IllegalStateException("系统 AlarmManager 不可用");
+        }
         android.content.SharedPreferences sp =
                 context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        if (alarmsJson == null || alarmsJson.isEmpty()) return;
-        org.json.JSONArray arr;
-        try {
-            arr = new org.json.JSONArray(alarmsJson);
-        } catch (Exception e) {
-            android.util.Log.w("AlarmRing", "闹钟表解析失败，保留现有闹钟", e);
-            return;
+        if (alarmsJson == null || alarmsJson.isEmpty()) {
+            throw new IllegalArgumentException("闹钟列表为空字符串");
         }
-        try {
-            org.json.JSONArray oldCodes = new org.json.JSONArray(sp.getString("alarm_ring_codes", "[]"));
-            for (int i = 0; i < oldCodes.length(); i++) {
-                am.cancel(android.app.PendingIntent.getBroadcast(context, oldCodes.getInt(i),
-                        new Intent(context, AlarmRingReceiver.class),
-                        android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE));
-            }
-        } catch (Exception ignored) {
+        org.json.JSONArray arr = new org.json.JSONArray(alarmsJson);
+        org.json.JSONArray oldCodes = new org.json.JSONArray(sp.getString("alarm_ring_codes", "[]"));
+        for (int i = 0; i < oldCodes.length(); i++) {
+            am.cancel(android.app.PendingIntent.getBroadcast(context, oldCodes.getInt(i),
+                    new Intent(context, AlarmRingReceiver.class),
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE));
         }
-        sp.edit().remove("alarm_ring_codes").apply();
-        try {
-            long nowMs = System.currentTimeMillis();
-            java.util.Calendar now = java.util.Calendar.getInstance();
-            now.setTimeInMillis(nowMs);
-            org.json.JSONArray kept = new org.json.JSONArray();
-            org.json.JSONArray codes = new org.json.JSONArray();
-            java.util.ArrayList<String> consumedNow = new java.util.ArrayList<>();
-            java.util.ArrayList<String> activeOneShotIds = new java.util.ArrayList<>();
 
-            for (int i = 0; i < arr.length(); i++) {
-                try {
-                    org.json.JSONObject a = arr.optJSONObject(i);
-                    if (a == null) continue;
-                    String id = a.optString("id", "alarm-" + i);
-                    String timeStr = a.optString("time", "07:30");
-                    String[] hm = timeStr.split(":");
-                    if (hm.length < 2) continue;
-                    int hour = Integer.parseInt(hm[0]);
-                    int minute = Integer.parseInt(hm[1]);
-                    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) continue;
-                    String tone = a.optString("tone", "gentle_chime");
-                    String label = a.optString("label", "");
-                    boolean vibrate = a.optBoolean("vibrate", true);
-                    org.json.JSONArray days = a.optJSONArray("repeatDays");
+        long nowMs = System.currentTimeMillis();
+        java.util.Calendar now = java.util.Calendar.getInstance();
+        now.setTimeInMillis(nowMs);
+        org.json.JSONArray kept = new org.json.JSONArray();
+        org.json.JSONArray codes = new org.json.JSONArray();
+        java.util.ArrayList<String> consumedNow = new java.util.ArrayList<>();
+        java.util.ArrayList<String> activeOneShotIds = new java.util.ArrayList<>();
 
-                    if (days == null || days.length() == 0) {
-                        long persistedTriggerAtMs = a.optLong("triggerAtMs", 0L);
-                        if (pruneExpired && isConsumedOneShot(id, persistedTriggerAtMs, firedId, nowMs)) {
-                            consumedNow.add(id);
-                            continue;
-                        }
-                        long targetAtMs = (!recomputeLocalOneShot && persistedTriggerAtMs > nowMs)
-                                ? persistedTriggerAtMs
-                                : computeOneShotTriggerAtMs(hour, minute, nowMs, now.getTimeZone());
-                        a.put("triggerAtMs", targetAtMs);
-                        kept.put(a);
-                        activeOneShotIds.add(id);
-                        scheduleOneRingAlarm(context, am, codes, id, 0, tone, label, timeStr, vibrate, targetAtMs);
-                    } else {
-                        kept.put(a);
-                        for (int d = 0; d < days.length(); d++) {
-                            int isoDay = days.optInt(d, -1);
-                            if (isoDay < 1 || isoDay > 7) continue;
-                            int isoToday = ((now.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7) + 1;
-                            int delta = (isoDay - isoToday + 7) % 7;
-                            java.util.Calendar cal = (java.util.Calendar) now.clone();
-                            cal.add(java.util.Calendar.DAY_OF_YEAR, delta);
-                            cal.set(java.util.Calendar.HOUR_OF_DAY, hour);
-                            cal.set(java.util.Calendar.MINUTE, minute);
-                            cal.set(java.util.Calendar.SECOND, 0);
-                            cal.set(java.util.Calendar.MILLISECOND, 0);
-                            if (cal.getTimeInMillis() <= nowMs) {
-                                cal.add(java.util.Calendar.DAY_OF_YEAR, 7);
-                            }
-                            scheduleOneRingAlarm(context, am, codes, id, isoDay, tone, label, timeStr,
-                                    vibrate, cal.getTimeInMillis());
-                        }
+        for (int i = 0; i < arr.length(); i++) {
+            try {
+                org.json.JSONObject a = arr.optJSONObject(i);
+                if (a == null) continue;
+                String id = a.optString("id", "alarm-" + i);
+                String timeStr = a.optString("time", "07:30");
+                String[] hm = timeStr.split(":");
+                if (hm.length < 2) continue;
+                int hour = Integer.parseInt(hm[0]);
+                int minute = Integer.parseInt(hm[1]);
+                if (hour < 0 || hour > 23 || minute < 0 || minute > 59) continue;
+                String tone = a.optString("tone", "gentle_chime");
+                String label = a.optString("label", "");
+                boolean vibrate = a.optBoolean("vibrate", true);
+                org.json.JSONArray days = a.optJSONArray("repeatDays");
+
+                if (days == null || days.length() == 0) {
+                    long persistedTriggerAtMs = a.optLong("triggerAtMs", 0L);
+                    if (pruneExpired && isConsumedOneShot(id, persistedTriggerAtMs, firedId, nowMs)) {
+                        consumedNow.add(id);
+                        continue;
                     }
-                } catch (Exception alarmErr) {
-                    android.util.Log.w("SleepCore", "跳过一条无法解析的闹钟", alarmErr);
+                    long targetAtMs = (!recomputeLocalOneShot && persistedTriggerAtMs > nowMs)
+                            ? persistedTriggerAtMs
+                            : computeOneShotTriggerAtMs(hour, minute, nowMs, now.getTimeZone());
+                    a.put("triggerAtMs", targetAtMs);
+                    kept.put(a);
+                    activeOneShotIds.add(id);
+                    scheduleOneRingAlarm(context, am, codes, id, 0, tone, label, timeStr, vibrate, targetAtMs);
+                } else {
+                    kept.put(a);
+                    for (int d = 0; d < days.length(); d++) {
+                        int isoDay = days.optInt(d, -1);
+                        if (isoDay < 1 || isoDay > 7) continue;
+                        int isoToday = ((now.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7) + 1;
+                        int delta = (isoDay - isoToday + 7) % 7;
+                        java.util.Calendar cal = (java.util.Calendar) now.clone();
+                        cal.add(java.util.Calendar.DAY_OF_YEAR, delta);
+                        cal.set(java.util.Calendar.HOUR_OF_DAY, hour);
+                        cal.set(java.util.Calendar.MINUTE, minute);
+                        cal.set(java.util.Calendar.SECOND, 0);
+                        cal.set(java.util.Calendar.MILLISECOND, 0);
+                        if (cal.getTimeInMillis() <= nowMs) {
+                            cal.add(java.util.Calendar.DAY_OF_YEAR, 7);
+                        }
+                        scheduleOneRingAlarm(context, am, codes, id, isoDay, tone, label, timeStr,
+                                vibrate, cal.getTimeInMillis());
+                    }
                 }
+            } catch (Exception alarmErr) {
+                android.util.Log.w("SleepCore", "跳过一条无法解析的闹钟", alarmErr);
             }
-            android.content.SharedPreferences.Editor editor = sp.edit()
-                    .putString("alarm_ring_alarms", kept.toString())
-                    .putString("alarm_ring_codes", codes.toString());
-            if (!consumedNow.isEmpty() || (!pruneExpired && !activeOneShotIds.isEmpty())) {
-                java.util.List<String> nextConsumed = updateConsumedOneShotIds(
-                        readConsumedOneShotIds(sp),
-                        consumedNow,
-                        pruneExpired ? null : activeOneShotIds);
-                editor.putString(KEY_CONSUMED_ONE_SHOT_IDS, encodeStringList(nextConsumed));
-            }
-            editor.apply();
-        } catch (Exception ignored) {
         }
+        android.content.SharedPreferences.Editor editor = sp.edit()
+                .putString("alarm_ring_alarms", kept.toString())
+                .putString("alarm_ring_codes", codes.toString());
+        if (!consumedNow.isEmpty() || (!pruneExpired && !activeOneShotIds.isEmpty())) {
+            java.util.List<String> nextConsumed = updateConsumedOneShotIds(
+                    readConsumedOneShotIds(sp),
+                    consumedNow,
+                    pruneExpired ? null : activeOneShotIds);
+            editor.putString(KEY_CONSUMED_ONE_SHOT_IDS, encodeStringList(nextConsumed));
+        }
+        editor.apply();
+        return codes.length();
     }
 
     private static void scheduleOneRingAlarm(Context context, android.app.AlarmManager am,
@@ -872,34 +882,40 @@ public class SleepCorePlugin extends Plugin {
 
     public static void cancelSnoozeAlarm(Context context) {
         try {
-            android.app.AlarmManager am = (android.app.AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
-            if (am != null) {
-                android.app.PendingIntent pi = android.app.PendingIntent.getBroadcast(
-                        context,
-                        SNOOZE_REQUEST_CODE,
-                        new Intent(context, AlarmRingReceiver.class),
-                        android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
-                am.cancel(pi);
-            }
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                    .edit().remove(KEY_SNOOZE_PENDING).apply();
-        } catch (Exception ignored) {
+            cancelSnoozeAlarmOrThrow(context);
+        } catch (Exception e) {
+            android.util.Log.w("AlarmRing", "取消贪睡闹钟失败", e);
         }
+    }
+
+    private static void cancelSnoozeAlarmOrThrow(Context context) {
+        android.app.AlarmManager am = (android.app.AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) {
+            throw new IllegalStateException("系统 AlarmManager 不可用");
+        }
+        android.app.PendingIntent pi = android.app.PendingIntent.getBroadcast(
+                context,
+                SNOOZE_REQUEST_CODE,
+                new Intent(context, AlarmRingReceiver.class),
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
+        am.cancel(pi);
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().remove(KEY_SNOOZE_PENDING).apply();
     }
 
     @PluginMethod
     public void alarmRingSchedule(PluginCall call) {
+        int scheduledCount;
         try {
             String json = call.getString("alarmsJson", "[]");
-            getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                    .edit().putString("alarm_ring_alarms", json).apply();
-            rescheduleRingAlarms(getContext(), json, null, false, false);
+            scheduledCount = rescheduleRingAlarmsOrThrow(getContext(), json, null, false, false);
         } catch (Exception e) {
             call.reject("闹钟响铃排程失败: " + e.getMessage());
             return;
         }
         JSObject ret = new JSObject();
         ret.put("ok", true);
+        ret.put("scheduledCount", scheduledCount);
         call.resolve(ret);
     }
 
@@ -907,15 +923,15 @@ public class SleepCorePlugin extends Plugin {
     public void alarmRingCancel(PluginCall call) {
         try {
             boolean includeSnooze = call.getData().optBoolean("includeSnooze", false);
-            getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                    .edit().putString("alarm_ring_alarms", "[]").apply();
-            rescheduleRingAlarms(getContext(), "[]", null, false, false);
+            rescheduleRingAlarmsOrThrow(getContext(), "[]", null, false, false);
             // 常规闹钟列表清空（如唯一一次性闹钟响后自动关闭）不得误杀已排定的 5/10 分钟贪睡；
             // 仅显式传 includeSnooze=true 时才连同贪睡一起取消
             if (includeSnooze) {
-                cancelSnoozeAlarm(getContext());
+                cancelSnoozeAlarmOrThrow(getContext());
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            call.reject("闹钟响铃取消失败: " + e.getMessage());
+            return;
         }
         JSObject ret = new JSObject();
         ret.put("ok", true);

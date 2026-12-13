@@ -121,3 +121,30 @@ export function sanitizeRecord(raw: unknown): SleepRecord | null {
   };
 }
 
+export interface InspectedSleepRecords {
+  validRecords: SleepRecord[];
+  rawCount: number;
+  validCount: number;
+  invalidCount: number;
+  allInvalid: boolean;
+  partialInvalid: boolean;
+}
+
+/** D1：加载、导出与备份恢复共享的唯一记录清洗与完整性统计口径 */
+export function inspectSleepRecordsList(rawList: readonly unknown[]): InspectedSleepRecords {
+  const validRecords = rawList
+    .map((r) => sanitizeRecord(r))
+    .filter((r): r is SleepRecord => r !== null);
+  const rawCount = rawList.length;
+  const validCount = validRecords.length;
+  const invalidCount = rawCount - validCount;
+  return {
+    validRecords,
+    rawCount,
+    validCount,
+    invalidCount,
+    allInvalid: rawCount > 0 && validCount === 0,
+    partialInvalid: rawCount > 0 && validCount > 0 && invalidCount > 0,
+  };
+}
+
