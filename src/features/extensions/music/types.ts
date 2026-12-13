@@ -96,6 +96,11 @@ export interface BatchCacheProgress {
   currentTitle: string;
 }
 
+export interface MusicLoadFault {
+  kind: 'corrupted' | 'read-error';
+  message: string;
+}
+
 export interface MusicStoreState {
   sources: MusicSourceConfig[];
   activeSourceId: string | null;
@@ -125,4 +130,6 @@ export interface MusicStoreState {
   queueSheetOpen: boolean;
   desktopLyricSheetOpen: boolean;
   miniDismissed: boolean;
+  /** 本地音乐存储读取失败或损坏时的独立只读保护态：非空时禁止覆写磁盘与原生偏好，保住原歌单与音源 */
+  loadFault?: MusicLoadFault | null;
 }

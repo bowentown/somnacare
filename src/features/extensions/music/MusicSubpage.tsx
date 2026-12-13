@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Captions, Lock } from 'lucide-react';
 import { getCurrentTheme, useProfileStore } from '../../../shared/store/profileStore';
-import { useUIStore } from '../../../shared/store/uiStore';
+import { showToast, useUIStore } from '../../../shared/store/uiStore';
 import { SubpageShell } from '../../../shared/ui/SubpageShell';
 import { tapTick } from '../../../shared/utils/haptics';
 import {
@@ -13,6 +13,7 @@ import { MusicFavoritesPanel } from './MusicFavoritesPanel';
 import { MusicSearchPanel } from './MusicSearchPanel';
 import { MusicSourcesPanel } from './MusicSourcesPanel';
 import {
+  retryLoadMusicStore,
   setDesktopLyricSheetOpen,
   setPlayerSheetOpen,
   useMusicStore,
@@ -37,6 +38,7 @@ export const MusicSubpage: React.FC = () => {
   const cachedMap = useMusicStore((s) => s.cachedMap);
   const cachingIds = useMusicStore((s) => s.cachingIds);
   const desktopLyric = useMusicStore((s) => s.desktopLyric);
+  const loadFault = useMusicStore((s) => s.loadFault);
   const subpageStack = useUIStore((s) => s.subpageStack);
   const lastAutoplayEntryRef = useRef<unknown>(null);
 
@@ -116,6 +118,30 @@ export const MusicSubpage: React.FC = () => {
         </div>
       }
     >
+      {/* 本地音乐存储异常时的只读保护提示 */}
+      {loadFault && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-amber-400/35 bg-amber-500/10 p-3.5 space-y-2"
+        >
+          <p className="text-[12.5px] font-semibold text-amber-200">
+            音乐库处于只读保护模式（原歌单与音源未被覆写）
+          </p>
+          <p className="text-[11px] leading-relaxed text-amber-100/90">{loadFault.message}</p>
+          <button
+            type="button"
+            onClick={() => {
+              tapTick();
+              const ok = retryLoadMusicStore();
+              showToast(ok ? '已重新加载音乐库' : '重试加载失败，原本地数据仍保持保护状态');
+            }}
+            className="px-3.5 py-1.5 rounded-xl bg-amber-400/20 border border-amber-300/40 text-amber-100 text-[11.5px] font-semibold cursor-pointer"
+          >
+            重试加载
+          </button>
+        </div>
+      )}
+
       {/* 三栏分段导航 */}
       <div
         role="tablist"

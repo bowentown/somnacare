@@ -6,6 +6,7 @@ import type {
   DesktopLyricConfig,
   LoopMode,
   LxPlatformCode,
+  MusicLoadFault,
   MusicQuality,
   MusicSourceConfig,
   MusicStoreState,
@@ -23,6 +24,43 @@ export const DEFAULT_DESKTOP_LYRIC_CONFIG: DesktopLyricConfig = {
   fontSp: 17,
 };
 
+// 所有在冷启动 loadPersisted() 中间接引用的常量与纯函数必须声明在 loadPersisted() 之前，
+// 防止模块顶层同步初始化触发 TDZ / Rollup var 提升未定义（曾导致每次覆盖更新冷启动误清空歌单与音源）。
+const VALID_PLATFORMS = new Set<LxPlatformCode>(['wy', 'kw', 'tx', 'kg', 'mg', 'custom']);
+const VALID_SOURCE_KINDS = new Set(['lx_script', 'subsonic', 'custom_http']);
+const CREDENTIAL_PARAM_KEY_RE =
+  /(?:^(?:t|s|u|p|sid|sig|sign|jwt|pwd|key|auth|token|cookie|policy|expires)$|token|pass|secret|auth|apikey|api_?key|signature|credential|cookie|accesskey|x-amz-)/i;
+
+/** 仅允许导出到备份的白名单非敏感曲目扩展字段（M03：杜绝任意嵌套对象/未知令牌字段穿透备份） */
+const SAFE_TRACK_EXTRA_KEYS = new Set([
+  'id',
+  'songmid',
+  'strMediaMid',
+  'hash',
+  'copyrightId',
+  'albumId',
+  'albumMid',
+  'name',
+  'singer',
+  'albumName',
+  'coverArt',
+  'lrcUrl',
+]);
+
+const SAFE_TEMPLATE_LITERAL_QUERY_KEYS = new Set([
+  'limit',
+  'page',
+  'size',
+  'count',
+  'offset',
+  'format',
+  'type',
+  'lang',
+  'platform',
+  'quality',
+  'br',
+]);
+
 interface PersistedMusicData {
   sources: MusicSourceConfig[];
   activeSourceId: string | null;
@@ -33,6 +71,11 @@ interface PersistedMusicData {
   autoCacheEnabled?: boolean;
   showTranslation?: boolean;
   desktopLyric?: DesktopLyricConfig;
+}
+
+interface LoadedMusicPersisted {
+  data: Required<PersistedMusicData>;
+  loadFault: MusicLoadFault | null;
 }
 
 export function sanitizeDesktopLyricConfig(raw: unknown): DesktopLyricConfig {
@@ -51,66 +94,167 @@ export function sanitizeDesktopLyricConfig(raw: unknown): DesktopLyricConfig {
   };
 }
 
-function loadPersisted(): Required<PersistedMusicData> {
-  const empty: Required<PersistedMusicData> = {
-    sources: [],
-    activeSourceId: null,
-    favorites: [],
-    recentTracks: [],
-    quality: '320k',
-    loopMode: 'list',
-    autoCacheEnabled: true,
-    showTranslation: true,
-    desktopLyric: { ...DEFAULT_DESKTOP_LYRIC_CONFIG },
-  };
+function isOptionalString(v: unknown): boolean {
+  return v === undefined || v === null || typeof v === 'string';
+}
+
+/** 剥离可能包含私服 userinfo、鉴权参数或签名参数的 URL，防止收藏或备份泄露可重放凭据（R04 / M03） */
+function stripCredentialUrl(raw?: string | null): string | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  let parsed: URL;
   try {
-    if (typeof localStorage === 'undefined') return empty;
-    const raw = localStorage.getItem(MUSIC_STORAGE_KEY);
-    if (!raw) return empty;
-    const parsed = JSON.parse(raw) as Partial<PersistedMusicData>;
-    const sources = Array.isArray(parsed.sources) ? parsed.sources.filter(isValidSource) : [];
-    const favorites = Array.isArray(parsed.favorites)
-      ? parsed.favorites.filter(isValidTrack).map(normalizeLoadedTrack)
-      : [];
-    const recentTracks = Array.isArray(parsed.recentTracks)
-      ? parsed.recentTracks.filter(isValidTrack).map(normalizeLoadedTrack).slice(0, MAX_RECENT_TRACKS)
-      : [];
-    const activeSourceId =
-      typeof parsed.activeSourceId === 'string' && sources.some((s) => s.id === parsed.activeSourceId)
-        ? parsed.activeSourceId
-        : sources[0]?.id ?? null;
-    const quality: MusicQuality =
-      parsed.quality === '128k' || parsed.quality === '320k' || parsed.quality === 'flac'
-        ? parsed.quality
-        : '320k';
-    const loopMode: LoopMode =
-      parsed.loopMode === 'list' || parsed.loopMode === 'single' || parsed.loopMode === 'shuffle'
-        ? parsed.loopMode
-        : 'list';
-    const autoCacheEnabled = parsed.autoCacheEnabled === undefined ? true : Boolean(parsed.autoCacheEnabled);
-    const showTranslation = parsed.showTranslation === undefined ? true : Boolean(parsed.showTranslation);
-    const desktopLyric = sanitizeDesktopLyricConfig(parsed.desktopLyric);
-    return {
-      sources,
-      activeSourceId,
-      favorites,
-      recentTracks,
-      quality,
-      loopMode,
-      autoCacheEnabled,
-      showTranslation,
-      desktopLyric,
-    };
+    parsed = new URL(trimmed);
   } catch {
-    return empty;
+    return undefined;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return undefined;
+  if (parsed.username || parsed.password) return undefined;
+  for (const [k] of parsed.searchParams.entries()) {
+    if (CREDENTIAL_PARAM_KEY_RE.test(k)) return undefined;
+  }
+  parsed.hash = '';
+  return parsed.toString();
+}
+
+/**
+ * 脱敏音源 URL / URL 模板供备份导出（R2）：
+ * - 始终剥离 URL 内嵌 user:pass@ 凭据与 #fragment；
+ * - Subsonic serverUrl 剥离全部 query 参数（只保留 origin + pathname）；
+ * - custom_http 模板采用严格白名单：只保留含 `{占位符}` 的查询参数，或极少数无敏感语义的结构参数
+ *   （limit/page/format/type 等短值），其余所有字面量查询参数（无论命名为何，如 token/key/sig/自定义名）一律剥离。
+ */
+function sanitizeSourceUrlForBackup(rawUrl: string | undefined, allowTemplateQuery: boolean): string | undefined {
+  if (typeof rawUrl !== 'string') return undefined;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return undefined;
+  const placeholders: string[] = [];
+  const encoded = trimmed.replace(/\{[^}]+\}/g, (m) => {
+    const token = `__SMNCR_PH_${placeholders.length}__`;
+    placeholders.push(m);
+    return token;
+  });
+  let parsed: URL;
+  try {
+    parsed = new URL(encoded);
+  } catch {
+    return undefined;
+  }
+  parsed.username = '';
+  parsed.password = '';
+  parsed.hash = '';
+  if (!allowTemplateQuery) {
+    parsed.search = '';
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.origin}${cleanPath}`;
+  }
+  const kept = new URLSearchParams();
+  for (const [k, v] of parsed.searchParams.entries()) {
+    const hasPlaceholder = /__SMNCR_PH_\d+__/.test(v);
+    const lowerK = k.toLowerCase();
+    const isSafeLiteral =
+      SAFE_TEMPLATE_LITERAL_QUERY_KEYS.has(lowerK) &&
+      v.length > 0 &&
+      v.length <= 24 &&
+      !/^[a-f0-9]{16,}$/i.test(v);
+    if (hasPlaceholder || isSafeLiteral) {
+      kept.append(k, v);
+    }
+  }
+  const qs = kept.toString();
+  const base = `${parsed.origin}${parsed.pathname}${qs ? `?${qs}` : ''}`;
+  return base.replace(/__SMNCR_PH_(\d+)__/g, (_, idx) => placeholders[Number(idx)] ?? '');
+}
+
+/** 归一化音源端点身份（origin + pathname，不含查询串与凭据），用于 R1 凭据复用身份校验 */
+function normalizeEndpointIdentity(rawUrl: string | undefined): string | null {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
+  const encoded = rawUrl.trim().replace(/\{[^}]+\}/g, 'placeholder');
+  try {
+    const u = new URL(encoded);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+    const cleanPath = u.pathname.replace(/\/+$/, '');
+    return `${u.origin.toLowerCase()}${cleanPath}`;
+  } catch {
+    return null;
   }
 }
 
-const VALID_PLATFORMS = new Set<LxPlatformCode>(['wy', 'kw', 'tx', 'kg', 'mg', 'custom']);
-const VALID_SOURCE_KINDS = new Set(['lx_script', 'subsonic', 'custom_http']);
+/**
+ * R1 严格凭据绑定校验：只有音源类型、账号及全部端点身份（origin + pathname）与本机原配置完全一致时，
+ * 才允许复用本机保留的 password / authHeader；若备份修改了主机/路径或新增了未授权端点，必须清空凭据。
+ */
+function canReuseLocalCredentials(localSrc: MusicSourceConfig | undefined, incomingSrc: MusicSourceConfig): boolean {
+  if (!localSrc || localSrc.kind !== incomingSrc.kind) return false;
+  if (incomingSrc.kind === 'subsonic') {
+    const localEp = normalizeEndpointIdentity(localSrc.serverUrl);
+    const incEp = normalizeEndpointIdentity(incomingSrc.serverUrl);
+    const localUser = (localSrc.username ?? '').trim();
+    const incUser = (incomingSrc.username ?? '').trim();
+    return Boolean(localEp && incEp && localEp === incEp && localUser && localUser === incUser);
+  }
+  if (incomingSrc.kind === 'custom_http') {
+    const localSearch = normalizeEndpointIdentity(localSrc.searchUrlTemplate);
+    const incSearch = normalizeEndpointIdentity(incomingSrc.searchUrlTemplate);
+    if (!localSearch || !incSearch || localSearch !== incSearch) return false;
 
-function isOptionalString(v: unknown): boolean {
-  return v === undefined || typeof v === 'string';
+    const matchOptionalEndpoint = (localUrl: string | undefined, incUrl: string | undefined): boolean => {
+      if (!incUrl || !incUrl.trim()) return true;
+      const lEp = normalizeEndpointIdentity(localUrl);
+      const iEp = normalizeEndpointIdentity(incUrl);
+      return Boolean(lEp && iEp && lEp === iEp);
+    };
+    return (
+      matchOptionalEndpoint(localSrc.playUrlTemplate, incomingSrc.playUrlTemplate) &&
+      matchOptionalEndpoint(localSrc.lyricUrlTemplate, incomingSrc.lyricUrlTemplate)
+    );
+  }
+  return false;
+}
+
+/** 备份导出白名单：剔除 directUrl、任何含 userinfo/鉴权/签名参数的链接，以及非白名单/嵌套 extra 字段（M03 / M15） */
+export function sanitizeTrackForBackup(track: MusicTrack): MusicTrack {
+  const safe: MusicTrack = {
+    id: track.id,
+    rawId: track.rawId,
+    sourceId: track.sourceId,
+    ...(track.sourceKind ? { sourceKind: track.sourceKind } : {}),
+    platform: track.platform,
+    title: track.title,
+    artist: track.artist,
+  };
+  if (typeof track.album === 'string' && track.album.trim()) {
+    safe.album = track.album;
+  }
+  if (typeof track.durationSec === 'number' && Number.isFinite(track.durationSec) && track.durationSec > 0) {
+    safe.durationSec = track.durationSec;
+  }
+  if (typeof track.addedAt === 'number' && Number.isFinite(track.addedAt)) {
+    safe.addedAt = track.addedAt;
+  }
+  const safeCover = stripCredentialUrl(track.coverUrl);
+  if (safeCover) safe.coverUrl = safeCover;
+  if (track.extra && typeof track.extra === 'object' && !Array.isArray(track.extra)) {
+    const cleanExtra: Record<string, string | number> = {};
+    for (const [k, v] of Object.entries(track.extra)) {
+      if (!SAFE_TRACK_EXTRA_KEYS.has(k)) continue;
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        cleanExtra[k] = v;
+      } else if (typeof v === 'string') {
+        const trimmedVal = v.trim();
+        if (!trimmedVal) continue;
+        if (k === 'lrcUrl' || /^https?:\/\//i.test(trimmedVal)) {
+          const safeUrl = stripCredentialUrl(trimmedVal);
+          if (safeUrl) cleanExtra[k] = safeUrl;
+        } else {
+          cleanExtra[k] = trimmedVal;
+        }
+      }
+    }
+    if (Object.keys(cleanExtra).length > 0) safe.extra = cleanExtra;
+  }
+  return safe;
 }
 
 function isValidSource(v: unknown): v is MusicSourceConfig {
@@ -142,7 +286,32 @@ function isValidSource(v: unknown): v is MusicSourceConfig {
   );
 }
 
-/** M15 严格曲目 Schema 校验：拒收缺失 platform 或非字符串 album/coverUrl 等畸形字段，防止持久化后击穿渲染层 */
+function normalizeLoadedSource(src: MusicSourceConfig): MusicSourceConfig {
+  const out: MusicSourceConfig = { ...src };
+  const optStrKeys: Array<keyof MusicSourceConfig> = [
+    'description',
+    'version',
+    'author',
+    'scriptCode',
+    'scriptUrl',
+    'customSearchUrl',
+    'serverUrl',
+    'username',
+    'password',
+    'searchUrlTemplate',
+    'playUrlTemplate',
+    'lyricUrlTemplate',
+    'authHeader',
+  ];
+  for (const k of optStrKeys) {
+    if (out[k] === null) {
+      delete out[k];
+    }
+  }
+  return out;
+}
+
+/** M15 严格曲目 Schema 校验：拒收缺失 platform 或非字符串 album/coverUrl 等畸形字段，同时兼容旧版持久化中可能出现的 null 可选字段 */
 function isValidTrack(v: unknown): v is MusicTrack {
   if (!v || typeof v !== 'object') return false;
   const o = v as Record<string, unknown>;
@@ -162,19 +331,35 @@ function isValidTrack(v: unknown): v is MusicTrack {
   if (typeof o.platform !== 'string' || !VALID_PLATFORMS.has(o.platform as LxPlatformCode)) {
     return false;
   }
-  if (o.sourceKind !== undefined && (typeof o.sourceKind !== 'string' || !VALID_SOURCE_KINDS.has(o.sourceKind))) {
+  if (
+    o.sourceKind !== undefined &&
+    o.sourceKind !== null &&
+    (typeof o.sourceKind !== 'string' || !VALID_SOURCE_KINDS.has(o.sourceKind))
+  ) {
     return false;
   }
-  if (o.album !== undefined && typeof o.album !== 'string') return false;
-  if (o.coverUrl !== undefined && typeof o.coverUrl !== 'string') return false;
-  if (o.directUrl !== undefined && typeof o.directUrl !== 'string') return false;
-  if (o.durationSec !== undefined && (typeof o.durationSec !== 'number' || !Number.isFinite(o.durationSec))) {
+  if (o.album !== undefined && o.album !== null && typeof o.album !== 'string') return false;
+  if (o.coverUrl !== undefined && o.coverUrl !== null && typeof o.coverUrl !== 'string') return false;
+  if (o.directUrl !== undefined && o.directUrl !== null && typeof o.directUrl !== 'string') return false;
+  if (
+    o.durationSec !== undefined &&
+    o.durationSec !== null &&
+    (typeof o.durationSec !== 'number' || !Number.isFinite(o.durationSec))
+  ) {
     return false;
   }
-  if (o.addedAt !== undefined && (typeof o.addedAt !== 'number' || !Number.isFinite(o.addedAt))) {
+  if (
+    o.addedAt !== undefined &&
+    o.addedAt !== null &&
+    (typeof o.addedAt !== 'number' || !Number.isFinite(o.addedAt))
+  ) {
     return false;
   }
-  if (o.extra !== undefined && (typeof o.extra !== 'object' || o.extra === null || Array.isArray(o.extra))) {
+  if (
+    o.extra !== undefined &&
+    o.extra !== null &&
+    (typeof o.extra !== 'object' || Array.isArray(o.extra))
+  ) {
     return false;
   }
   return true;
@@ -185,6 +370,128 @@ function normalizeLoadedTrack(track: MusicTrack): MusicTrack {
   const safeDirect = stripCredentialUrl(track.directUrl);
   if (safeDirect) safe.directUrl = safeDirect;
   return safe;
+}
+
+/** 逐条容错加载列表：单条异常绝不连带清空其余有效曲目或音源 */
+function loadSafeList<T>(
+  rawList: unknown,
+  validate: (item: unknown) => item is T,
+  normalize: (item: T) => T,
+  limit?: number,
+): T[] {
+  if (!Array.isArray(rawList)) return [];
+  const out: T[] = [];
+  for (const item of rawList) {
+    if (limit !== undefined && out.length >= limit) break;
+    try {
+      if (validate(item)) {
+        out.push(normalize(item));
+      }
+    } catch {
+      /* 跳过单条不可规范化脏项，不影响其余有效数据 */
+    }
+  }
+  return out;
+}
+
+function createEmptyPersistedData(): Required<PersistedMusicData> {
+  return {
+    sources: [],
+    activeSourceId: null,
+    favorites: [],
+    recentTracks: [],
+    quality: '320k',
+    loopMode: 'list',
+    autoCacheEnabled: true,
+    showTranslation: true,
+    desktopLyric: { ...DEFAULT_DESKTOP_LYRIC_CONFIG },
+  };
+}
+
+function loadPersisted(): LoadedMusicPersisted {
+  const empty = createEmptyPersistedData();
+  if (typeof localStorage === 'undefined') {
+    return { data: empty, loadFault: null };
+  }
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(MUSIC_STORAGE_KEY);
+  } catch {
+    return {
+      data: empty,
+      loadFault: {
+        kind: 'read-error',
+        message: '本地音乐数据读取失败，已进入只读保护（原歌单与音源未被覆写），请点「重试加载」或重启应用。',
+      },
+    };
+  }
+  if (raw === null) {
+    return { data: empty, loadFault: null };
+  }
+  if (!raw.trim()) {
+    return {
+      data: empty,
+      loadFault: {
+        kind: 'corrupted',
+        message: '本地音乐数据内容为空或损坏，已进入只读保护（原数据未被覆写），可重试加载或从全量备份恢复。',
+      },
+    };
+  }
+  let parsed: Partial<PersistedMusicData>;
+  try {
+    const obj: unknown = JSON.parse(raw);
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+      return {
+        data: empty,
+        loadFault: {
+          kind: 'corrupted',
+          message: '本地音乐数据格式异常，已进入只读保护（原数据未被覆写），可重试加载或从全量备份恢复。',
+        },
+      };
+    }
+    parsed = obj as Partial<PersistedMusicData>;
+  } catch {
+    return {
+      data: empty,
+      loadFault: {
+        kind: 'corrupted',
+        message: '本地音乐数据 JSON 解析失败，已进入只读保护（原数据未被覆写），可重试加载或从全量备份恢复。',
+      },
+    };
+  }
+
+  const sources = loadSafeList(parsed.sources, isValidSource, normalizeLoadedSource);
+  const favorites = loadSafeList(parsed.favorites, isValidTrack, normalizeLoadedTrack);
+  const recentTracks = loadSafeList(parsed.recentTracks, isValidTrack, normalizeLoadedTrack, MAX_RECENT_TRACKS);
+  const activeSourceId =
+    typeof parsed.activeSourceId === 'string' && sources.some((s) => s.id === parsed.activeSourceId)
+      ? parsed.activeSourceId
+      : sources[0]?.id ?? null;
+  const quality: MusicQuality =
+    parsed.quality === '128k' || parsed.quality === '320k' || parsed.quality === 'flac'
+      ? parsed.quality
+      : '320k';
+  const loopMode: LoopMode =
+    parsed.loopMode === 'list' || parsed.loopMode === 'single' || parsed.loopMode === 'shuffle'
+      ? parsed.loopMode
+      : 'list';
+  const autoCacheEnabled = parsed.autoCacheEnabled === undefined ? true : Boolean(parsed.autoCacheEnabled);
+  const showTranslation = parsed.showTranslation === undefined ? true : Boolean(parsed.showTranslation);
+  const desktopLyric = sanitizeDesktopLyricConfig(parsed.desktopLyric);
+  return {
+    data: {
+      sources,
+      activeSourceId,
+      favorites,
+      recentTracks,
+      quality,
+      loopMode,
+      autoCacheEnabled,
+      showTranslation,
+      desktopLyric,
+    },
+    loadFault: null,
+  };
 }
 
 function persistMusicStateStrict(state: MusicStoreState): void {
@@ -203,9 +510,10 @@ function persistMusicStateStrict(state: MusicStoreState): void {
   localStorage.setItem(MUSIC_STORAGE_KEY, JSON.stringify(payload));
 }
 
-/** M04：写盘返回真实成功/失败结果，调用方据此决定是否提交内存状态与展示用户提示 */
+/** M04 + 只读保护：写盘返回真实成功/失败结果；当 loadFault 激活时硬拒绝覆写原盘，防止空态覆盖未恢复的歌单与音源 */
 function tryPersistMusicState(state: MusicStoreState): boolean {
   if (isStoragePersistFrozen()) return true;
+  if (state.loadFault) return false;
   try {
     persistMusicStateStrict(state);
     return true;
@@ -218,7 +526,8 @@ function persistMusicState(state: MusicStoreState): void {
   tryPersistMusicState(state);
 }
 
-const persisted = loadPersisted();
+const initialLoaded = loadPersisted();
+const persisted = initialLoaded.data;
 
 const initialMusicState: MusicStoreState = {
   sources: persisted.sources,
@@ -249,10 +558,31 @@ const initialMusicState: MusicStoreState = {
   queueSheetOpen: false,
   desktopLyricSheetOpen: false,
   miniDismissed: false,
+  loadFault: initialLoaded.loadFault,
 };
 
 export const musicStore = createStore<MusicStoreState>(initialMusicState);
 export const useMusicStore = musicStore.useStore;
+
+/** 重新尝试从本地存储加载音乐配置与收藏歌单（供只读保护卡片触发或恢复后刷新） */
+export function retryLoadMusicStore(): boolean {
+  const reloaded = loadPersisted();
+  const prev = musicStore.getState();
+  musicStore.setState({
+    sources: reloaded.data.sources,
+    activeSourceId: reloaded.data.activeSourceId,
+    favorites: reloaded.data.favorites,
+    recentTracks: reloaded.data.recentTracks,
+    queue: prev.currentTrack === null ? reloaded.data.favorites : prev.queue,
+    quality: reloaded.data.quality,
+    loopMode: reloaded.data.loopMode,
+    autoCacheEnabled: reloaded.data.autoCacheEnabled,
+    showTranslation: reloaded.data.showTranslation,
+    desktopLyric: reloaded.data.desktopLyric,
+    loadFault: reloaded.loadFault,
+  });
+  return reloaded.loadFault === null;
+}
 
 export function addOrUpdateSource(src: MusicSourceConfig): boolean {
   const prev = musicStore.getState();
@@ -330,89 +660,6 @@ export function setActiveSource(id: string): boolean {
   if (!tryPersistMusicState(next)) return false;
   musicStore.setState(next);
   return true;
-}
-
-const CREDENTIAL_PARAM_KEY_RE =
-  /(?:^(?:t|s|u|p|sid|sig|sign|jwt|pwd|key|auth|token|cookie|policy|expires)$|token|pass|secret|auth|apikey|api_?key|signature|credential|cookie|accesskey|x-amz-)/i;
-
-/** 仅允许导出到备份的白名单非敏感曲目扩展字段（M03：杜绝任意嵌套对象/未知令牌字段穿透备份） */
-const SAFE_TRACK_EXTRA_KEYS = new Set([
-  'id',
-  'songmid',
-  'strMediaMid',
-  'hash',
-  'copyrightId',
-  'albumId',
-  'albumMid',
-  'name',
-  'singer',
-  'albumName',
-  'coverArt',
-  'lrcUrl',
-]);
-
-/** 剥离可能包含私服 userinfo、鉴权参数或签名参数的 URL，防止收藏或备份泄露可重放凭据（R04 / M03） */
-function stripCredentialUrl(raw?: string): string | undefined {
-  if (!raw || typeof raw !== 'string') return undefined;
-  const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return undefined;
-  }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return undefined;
-  if (parsed.username || parsed.password) return undefined;
-  for (const [k] of parsed.searchParams.entries()) {
-    if (CREDENTIAL_PARAM_KEY_RE.test(k)) return undefined;
-  }
-  parsed.hash = '';
-  return parsed.toString();
-}
-
-/** 备份导出白名单：剔除 directUrl、任何含 userinfo/鉴权/签名参数的链接，以及非白名单/嵌套 extra 字段（M03 / M15） */
-export function sanitizeTrackForBackup(track: MusicTrack): MusicTrack {
-  const safe: MusicTrack = {
-    id: track.id,
-    rawId: track.rawId,
-    sourceId: track.sourceId,
-    ...(track.sourceKind ? { sourceKind: track.sourceKind } : {}),
-    platform: track.platform,
-    title: track.title,
-    artist: track.artist,
-  };
-  if (typeof track.album === 'string' && track.album.trim()) {
-    safe.album = track.album;
-  }
-  if (typeof track.durationSec === 'number' && Number.isFinite(track.durationSec) && track.durationSec > 0) {
-    safe.durationSec = track.durationSec;
-  }
-  if (typeof track.addedAt === 'number' && Number.isFinite(track.addedAt)) {
-    safe.addedAt = track.addedAt;
-  }
-  const safeCover = stripCredentialUrl(track.coverUrl);
-  if (safeCover) safe.coverUrl = safeCover;
-  if (track.extra && typeof track.extra === 'object' && !Array.isArray(track.extra)) {
-    const cleanExtra: Record<string, string | number> = {};
-    for (const [k, v] of Object.entries(track.extra)) {
-      if (!SAFE_TRACK_EXTRA_KEYS.has(k)) continue;
-      if (typeof v === 'number' && Number.isFinite(v)) {
-        cleanExtra[k] = v;
-      } else if (typeof v === 'string') {
-        const trimmedVal = v.trim();
-        if (!trimmedVal) continue;
-        if (k === 'lrcUrl' || /^https?:\/\//i.test(trimmedVal)) {
-          const safeUrl = stripCredentialUrl(trimmedVal);
-          if (safeUrl) cleanExtra[k] = safeUrl;
-        } else {
-          cleanExtra[k] = trimmedVal;
-        }
-      }
-    }
-    if (Object.keys(cleanExtra).length > 0) safe.extra = cleanExtra;
-  }
-  return safe;
 }
 
 /** M04 先写盘后提交的收藏切换（返回 ok 供 UI 判断写盘是否真实成功） */
@@ -635,121 +882,15 @@ export function patchDesktopLyric(patch: Partial<DesktopLyricConfig>): void {
   });
 }
 
-const SAFE_TEMPLATE_LITERAL_QUERY_KEYS = new Set([
-  'limit',
-  'page',
-  'size',
-  'count',
-  'offset',
-  'format',
-  'type',
-  'lang',
-  'platform',
-  'quality',
-  'br',
-]);
-
-/**
- * 脱敏音源 URL / URL 模板供备份导出（R2）：
- * - 始终剥离 URL 内嵌 user:pass@ 凭据与 #fragment；
- * - Subsonic serverUrl 剥离全部 query 参数（只保留 origin + pathname）；
- * - custom_http 模板采用严格白名单：只保留含 `{占位符}` 的查询参数，或极少数无敏感语义的结构参数
- *   （limit/page/format/type 等短值），其余所有字面量查询参数（无论命名为何，如 token/key/sig/自定义名）一律剥离。
- */
-function sanitizeSourceUrlForBackup(rawUrl: string | undefined, allowTemplateQuery: boolean): string | undefined {
-  if (typeof rawUrl !== 'string') return undefined;
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return undefined;
-  const placeholders: string[] = [];
-  const encoded = trimmed.replace(/\{[^}]+\}/g, (m) => {
-    const token = `__SMNCR_PH_${placeholders.length}__`;
-    placeholders.push(m);
-    return token;
-  });
-  let parsed: URL;
-  try {
-    parsed = new URL(encoded);
-  } catch {
-    return undefined;
-  }
-  parsed.username = '';
-  parsed.password = '';
-  parsed.hash = '';
-  if (!allowTemplateQuery) {
-    parsed.search = '';
-    const cleanPath = parsed.pathname.replace(/\/+$/, '');
-    return `${parsed.origin}${cleanPath}`;
-  }
-  const kept = new URLSearchParams();
-  for (const [k, v] of parsed.searchParams.entries()) {
-    const hasPlaceholder = /__SMNCR_PH_\d+__/.test(v);
-    const lowerK = k.toLowerCase();
-    const isSafeLiteral =
-      SAFE_TEMPLATE_LITERAL_QUERY_KEYS.has(lowerK) &&
-      v.length > 0 &&
-      v.length <= 24 &&
-      !/^[a-f0-9]{16,}$/i.test(v);
-    if (hasPlaceholder || isSafeLiteral) {
-      kept.append(k, v);
-    }
-  }
-  const qs = kept.toString();
-  const base = `${parsed.origin}${parsed.pathname}${qs ? `?${qs}` : ''}`;
-  return base.replace(/__SMNCR_PH_(\d+)__/g, (_, idx) => placeholders[Number(idx)] ?? '');
-}
-
-/** 归一化音源端点身份（origin + pathname，不含查询串与凭据），用于 R1 凭据复用身份校验 */
-function normalizeEndpointIdentity(rawUrl: string | undefined): string | null {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
-  const encoded = rawUrl.trim().replace(/\{[^}]+\}/g, 'placeholder');
-  try {
-    const u = new URL(encoded);
-    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
-    const cleanPath = u.pathname.replace(/\/+$/, '');
-    return `${u.origin.toLowerCase()}${cleanPath}`;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * R1 严格凭据绑定校验：只有音源类型、账号及全部端点身份（origin + pathname）与本机原配置完全一致时，
- * 才允许复用本机保留的 password / authHeader；若备份修改了主机/路径或新增了未授权端点，必须清空凭据。
- */
-function canReuseLocalCredentials(localSrc: MusicSourceConfig | undefined, incomingSrc: MusicSourceConfig): boolean {
-  if (!localSrc || localSrc.kind !== incomingSrc.kind) return false;
-  if (incomingSrc.kind === 'subsonic') {
-    const localEp = normalizeEndpointIdentity(localSrc.serverUrl);
-    const incEp = normalizeEndpointIdentity(incomingSrc.serverUrl);
-    const localUser = (localSrc.username ?? '').trim();
-    const incUser = (incomingSrc.username ?? '').trim();
-    return Boolean(localEp && incEp && localEp === incEp && localUser && localUser === incUser);
-  }
-  if (incomingSrc.kind === 'custom_http') {
-    const localSearch = normalizeEndpointIdentity(localSrc.searchUrlTemplate);
-    const incSearch = normalizeEndpointIdentity(incomingSrc.searchUrlTemplate);
-    if (!localSearch || !incSearch || localSearch !== incSearch) return false;
-
-    const matchOptionalEndpoint = (localUrl: string | undefined, incUrl: string | undefined): boolean => {
-      if (!incUrl || !incUrl.trim()) return true;
-      const lEp = normalizeEndpointIdentity(localUrl);
-      const iEp = normalizeEndpointIdentity(incUrl);
-      return Boolean(lEp && iEp && lEp === iEp);
-    };
-    return (
-      matchOptionalEndpoint(localSrc.playUrlTemplate, incomingSrc.playUrlTemplate) &&
-      matchOptionalEndpoint(localSrc.lyricUrlTemplate, incomingSrc.lyricUrlTemplate)
-    );
-  }
-  return false;
-}
-
 // 注册到全量 JSON 备份切片：导出收藏列表与音源配置（剔除私服密码、鉴权头及 URL 查询串令牌，安全红线与 AI Key 一致！）
 registerBackupSlice({
   id: 'music_extension',
   storageKeys: [MUSIC_STORAGE_KEY],
   exportSlice: () => {
     const st = musicStore.getState();
+    if (st.loadFault) {
+      throw new Error(`music-state-${st.loadFault.kind}`);
+    }
     if (
       st.sources.length === 0 &&
       st.favorites.length === 0 &&
@@ -795,9 +936,10 @@ registerBackupSlice({
     const localById = new Map(current.sources.map((s) => [s.id, s]));
     const incomingSources = Array.isArray(obj.sources)
       ? obj.sources.filter(isValidSource).map((s) => {
-          const prevSrc = localById.get(s.id);
-          const reuse = canReuseLocalCredentials(prevSrc, s);
-          const copy: MusicSourceConfig = { ...s };
+          const norm = normalizeLoadedSource(s);
+          const prevSrc = localById.get(norm.id);
+          const reuse = canReuseLocalCredentials(prevSrc, norm);
+          const copy: MusicSourceConfig = { ...norm };
           delete copy.password;
           delete copy.authHeader;
           if (reuse && prevSrc) {
@@ -839,6 +981,7 @@ registerBackupSlice({
         obj.desktopLyric !== undefined
           ? sanitizeDesktopLyricConfig(obj.desktopLyric)
           : current.desktopLyric,
+      loadFault: null,
     };
     // 先严格写盘再提交内存：写盘失败直接抛给 restoreFullBackup 触发全量回滚，绝不假成功或制造内存/磁盘分裂
     persistMusicStateStrict(next);
@@ -858,6 +1001,7 @@ registerBackupSlice({
         autoCacheEnabled: snap.autoCacheEnabled,
         showTranslation: snap.showTranslation,
         desktopLyric: snap.desktopLyric,
+        loadFault: snap.loadFault ?? null,
       });
     };
   },

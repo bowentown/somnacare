@@ -303,6 +303,8 @@ function pickNextTrackInQueue(st: ReturnType<typeof musicStore.getState>): Music
 /** 将脱敏待播队列、循环/音质/自动缓存策略、真洗牌牌堆与激活洛雪脚本同步至原生后台引擎（仅变化时跨桥，返回可 await 同步句柄消除冷启动竞态） */
 export function syncNativePlaybackEngine(force = false): Promise<void> {
   const st = musicStore.getState();
+  // 只读故障态下绝不用空队列/空脚本覆写原生 SharedPreferences 中保留的播放上下文
+  if (st.loadFault) return inflightNativeSync;
   const tasks: Array<Promise<void>> = [];
   const cleanQueue: NativeQueueTrackItem[] = st.queue.slice(0, 500).map((t) => {
     const safe = sanitizeTrackForBackup(t);
@@ -1676,6 +1678,8 @@ export async function playFavoritePlaylist(): Promise<boolean> {
 
 /** 将脱敏收藏摘要与当前主题强调色同步至原生共享偏好（严守 R04 不含任何凭据） */
 export async function syncFavoritesManifestToNative(accentHex?: string): Promise<NativeFavoriteSummary[]> {
+  const st = musicStore.getState();
+  if (st.loadFault) return [];
   ensureControllerInitialized();
   const { favorites } = musicStore.getState();
   const clean: NativeFavoriteSummary[] = favorites.map((t) => {

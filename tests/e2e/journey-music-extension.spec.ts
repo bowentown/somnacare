@@ -269,6 +269,27 @@ test('自由音乐全链路：导入洛雪音源 → 搜索 → 收藏 → 播�
   expect(workerFormBodies[0]).toContain('id=moon_1');
   expect(workerFormBodies[0]).toContain('sig=');
 
+  // 9. 模拟覆盖更新/强杀进程后的完整冷启动重载：验证音源、导入的 3 首收藏歌单与最近播放 100% 持久保留
+  await page.evaluate(() => {
+    sessionStorage.setItem('somnacare_splash_shown', '1');
+  });
+  await page.reload();
+  await page.waitForLoadState('domcontentloaded');
+  await page.waitForTimeout(800);
+
+  await page.getByRole('navigation', { name: '主标签栏' }).getByRole('button', { name: '偏好', exact: true }).click();
+  await expect(page.getByText('1 音源 · 3 收藏')).toBeVisible({ timeout: 8000 });
+  await page.getByText('自由音乐').click();
+  await expect(page.getByRole('tab', { name: /收藏 \(3\)/ })).toBeVisible({ timeout: 8000 });
+  await expect(page.getByRole('tab', { name: /音源 \(1\)/ })).toBeVisible();
+  await page.getByRole('tab', { name: /收藏 \(3\)/ }).click();
+  await expect(page.getByText('晚风来信', { exact: true })).toBeVisible();
+  await expect(page.getByText('月光水宫', { exact: true })).toBeVisible();
+  const recentChip = page.getByRole('button', { name: /最近播放 \([1-9]\d*\)/ });
+  await expect(recentChip).toBeVisible();
+  await recentChip.click();
+  await expect(page.getByText('月光水宫', { exact: true })).toBeVisible();
+
   expect(pageErrors).toEqual([]);
 });
 
