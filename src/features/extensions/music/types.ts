@@ -141,4 +141,6 @@ export interface MusicStoreState {
   /** 混合数据加载时被跳过但仍在磁盘中原文保留的异常收藏与音源条目数（修改偏好时不会丢弃这些原文） */
   skippedInvalidFavoritesCount?: number;
   skippedInvalidSourcesCount?: number;
+  /** 写盘保护提示（如跨版本副本留底失败或检测到外部变更已自动重载最新歌单） */
+  persistWarning?: string | null;
 }

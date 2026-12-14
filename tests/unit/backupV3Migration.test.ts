@@ -23,16 +23,19 @@ describe('统一 Storage 注册表与 Backup v3 向下兼容迁移', () => {
     unregisterBackupSlice('testCustomSlice');
   });
 
-  it('STORAGE_CATALOG 完整登记全部 45 个 somnacare_* 键且无重名', () => {
+  it('STORAGE_CATALOG 完整登记全部 46 个 somnacare_* 键且无重名', () => {
     expect(BACKUP_SCHEMA).toBe(3);
-    expect(STORAGE_CATALOG.length).toBe(45);
+    expect(STORAGE_CATALOG.length).toBe(46);
     const keys = STORAGE_CATALOG.map((e) => e.key);
-    expect(new Set(keys).size).toBe(45);
+    expect(new Set(keys).size).toBe(46);
     expect(keys.every((k) => k.startsWith('somnacare_'))).toBe(true);
 
     // 敏感密钥必须标记为 secret，绝不能进入 backup 策略
     const hf = STORAGE_CATALOG.find((e) => e.key === 'somnacare_hf_token');
     expect(hf?.policy).toBe('secret');
+    // 音乐库跨版本/上次有效本地恢复副本属于 ephemeral，不随全量备份外传
+    const musicRecovery = STORAGE_CATALOG.find((e) => e.key === 'somnacare_music_state_backup_v1');
+    expect(musicRecovery?.policy).toBe('ephemeral');
     // 关怀提醒、睡前干预、深夜刷屏提醒与跳广告排除名单切片均已通过注册表纳管
     expect(listBackupSlices().some((s) => s.id === 'careNotifications')).toBe(true);
     expect(listBackupSlices().some((s) => s.id === 'intervention')).toBe(true);

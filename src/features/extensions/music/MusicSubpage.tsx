@@ -16,9 +16,13 @@ import { MusicFavoritesPanel } from './MusicFavoritesPanel';
 import { MusicSearchPanel } from './MusicSearchPanel';
 import { MusicSourcesPanel } from './MusicSourcesPanel';
 import {
+  clearMusicPersistWarning,
   confirmCleanInvalidMusicItems,
   confirmResetFaultedMusicStore,
+  dismissMusicRecoveryBackup,
+  getMusicRecoveryStatus,
   readRawMusicStateForRecovery,
+  restoreFromMusicRecoveryBackup,
   retryLoadMusicStore,
   setDesktopLyricSheetOpen,
   setPlayerSheetOpen,
@@ -45,6 +49,7 @@ export const MusicSubpage: React.FC = () => {
   const cachingIds = useMusicStore((s) => s.cachingIds);
   const desktopLyric = useMusicStore((s) => s.desktopLyric);
   const loadFault = useMusicStore((s) => s.loadFault);
+  const persistWarning = useMusicStore((s) => s.persistWarning);
   const skippedInvalidCount = useMusicStore(
     (s) => (s.skippedInvalidFavoritesCount ?? 0) + (s.skippedInvalidSourcesCount ?? 0),
   );
@@ -52,6 +57,14 @@ export const MusicSubpage: React.FC = () => {
   const lastAutoplayEntryRef = useRef<unknown>(null);
 
   const [tab, setTab] = useState<MusicTabKey>(() => (sources.length > 0 ? 'search' : 'sources'));
+  const [recoveryTick, setRecoveryTick] = useState(0);
+
+  const recoveryStatus = useMemo(
+    () => getMusicRecoveryStatus(),
+    // 依赖曲库长度、故障态与恢复操作版本号，确保状态切换后即时刷新恢复入口
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [loadFault, sources.length, favorites.length, recoveryTick],
+  );
 
   useEffect(() => {
     void refreshOfflineCacheIndex();
@@ -184,14 +197,36 @@ export const MusicSubpage: React.FC = () => {
         </div>
       }
     >
-      {/* 本地音乐存储异常时的只读保护提示 */}
+      {/* 写盘安全提示（跨版本留底失败或外部变更自动重载） */}
+      {persistWarning && (
+        <div
+          role="status"
+          className="rounded-2xl border border-amber-400/35 bg-amber-500/10 px-3.5 py-2.5 flex items-center justify-between gap-2.5"
+        >
+          <p className="text-[11px] leading-relaxed text-amber-100/95">{persistWarning}</p>
+          <button
+            type="button"
+            onClick={() => {
+              tapTick();
+              clearMusicPersistWarning();
+            }}
+            className="shrink-0 px-2.5 py-1 rounded-xl bg-amber-400/20 border border-amber-300/35 text-amber-100 text-[11px] font-medium cursor-pointer"
+          >
+            知道了
+          </button>
+        </div>
+      )}
+
+      {/* 本地音乐存储异常时的只读保护提示（区分读取失败 vs 数据异常，并在存在上次有效副本时提供恢复入口） */}
       {loadFault && (
         <div
           role="alert"
           className="rounded-2xl border border-amber-400/35 bg-amber-500/10 p-3.5 space-y-2.5"
         >
           <p className="text-[12.5px] font-semibold text-amber-200">
-            音乐库处于只读保护模式（原歌单与音源未被覆写）
+            {loadFault.kind === 'read-error'
+              ? '读取本地音乐库失败（只读保护，原歌单与音源未被覆写）'
+              : '本地音乐库数据异常（只读保护，原歌单与音源未被覆写）'}
           </p>
           <p className="text-[11px] leading-relaxed text-amber-100/90">{loadFault.message}</p>
           <div className="flex flex-wrap items-center gap-2">
@@ -200,6 +235,7 @@ export const MusicSubpage: React.FC = () => {
               onClick={() => {
                 tapTick();
                 const ok = retryLoadMusicStore();
+                setRecoveryTick((n) => n + 1);
                 showToast(ok ? '已重新加载音乐库' : '重试加载失败，原本地数据仍保持保护状态');
               }}
               className="px-3.5 py-1.5 rounded-xl bg-amber-400/20 border border-amber-300/40 text-amber-100 text-[11.5px] font-semibold cursor-pointer"
@@ -216,6 +252,33 @@ export const MusicSubpage: React.FC = () => {
             >
               导出原文
             </button>
+            {recoveryStatus.hasRecoveryBackup && recoveryStatus.backupSummary && (
+              <button
+                type="button"
+                onClick={async () => {
+                  tapTick();
+                  const b = recoveryStatus.backupSummary!;
+                  const ok = await confirmDialog({
+                    title: '从上次有效副本恢复音乐库',
+                    message:
+                      `检测到本地保留有上次有效副本（${b.sourcesCount} 个音源 · ${b.favoritesCount} 首收藏，来源版本 ${b.fromAppVersion}）。\n` +
+                      '恢复前会核对音源与收藏顺序并写入本地音乐库，建议先点「导出原文」留底。确认恢复？',
+                    confirmText: '确认恢复副本',
+                  });
+                  if (!ok) return;
+                  const res = restoreFromMusicRecoveryBackup();
+                  setRecoveryTick((n) => n + 1);
+                  showToast(
+                    res.ok
+                      ? `已从本地副本恢复 ${res.sourcesCount} 个音源与 ${res.favoritesCount} 首收藏`
+                      : (res.error ?? '副本恢复失败'),
+                  );
+                }}
+                className="px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[11.5px] font-semibold cursor-pointer"
+              >
+                恢复上次有效副本（{recoveryStatus.backupSummary.sourcesCount} 源 / {recoveryStatus.backupSummary.favoritesCount} 首）
+              </button>
+            )}
             <button
               type="button"
               onClick={async () => {
@@ -229,11 +292,58 @@ export const MusicSubpage: React.FC = () => {
                 });
                 if (!ok) return;
                 const resetOk = confirmResetFaultedMusicStore();
+                setRecoveryTick((n) => n + 1);
                 showToast(resetOk ? '已清空异常音乐数据并解除只读保护' : '写入失败，原数据仍保持保护状态');
               }}
               className="px-3 py-1.5 rounded-xl bg-rose-500/15 border border-rose-400/35 text-rose-200 text-[11.5px] font-medium cursor-pointer"
             >
               清空并解除保护
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 原库为空但本地保留有上次有效/跨版本副本时的主动恢复入口 */}
+      {!loadFault && recoveryStatus.kind === 'empty-with-backup' && recoveryStatus.backupSummary && (
+        <div
+          role="status"
+          className="rounded-2xl border border-emerald-400/30 bg-emerald-500/10 p-3.5 space-y-2"
+        >
+          <p className="text-[12px] font-semibold text-emerald-200">
+            当前原库为空 · 检测到上次有效副本可恢复
+          </p>
+          <p className="text-[11px] leading-relaxed text-emerald-200/90">
+            本地保留有 {recoveryStatus.backupSummary.sourcesCount} 个音源与 {recoveryStatus.backupSummary.favoritesCount} 首收藏（来自 {recoveryStatus.backupSummary.fromAppVersion}
+            {recoveryStatus.backupSummary.reason === 'version-upgrade' ? ' 升级前自动留底' : ' 最近一次有效保存'}）。若是异常变空可一键恢复；若为主动清空可忽略。
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                tapTick();
+                const res = restoreFromMusicRecoveryBackup();
+                setRecoveryTick((n) => n + 1);
+                showToast(
+                  res.ok
+                    ? `已恢复 ${res.sourcesCount} 个音源与 ${res.favoritesCount} 首收藏`
+                    : (res.error ?? '副本恢复失败'),
+                );
+              }}
+              className="px-3 py-1.5 rounded-xl bg-emerald-400/20 border border-emerald-300/40 text-emerald-200 text-[11.5px] font-semibold cursor-pointer"
+            >
+              恢复上次有效副本
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                tapTick();
+                dismissMusicRecoveryBackup();
+                setRecoveryTick((n) => n + 1);
+                showToast('已忽略并清理本地恢复副本');
+              }}
+              className="px-3 py-1.5 rounded-xl bg-slate-900/50 border border-white/15 text-slate-300 text-[11.5px] font-medium cursor-pointer"
+            >
+              忽略并清理副本
             </button>
           </div>
         </div>

@@ -15,7 +15,7 @@ export interface StorageKeyMeta {
   policy: StoragePolicy;
 }
 
-/** 全仓 45 个持久化键台账（40 个线上既有键 + Phase 5 睡前仪式 + Phase 6 深夜刷屏轻提醒 + v1.44 跳广告排除名单 + v1.50 自由音乐扩展 + 明早再想本机便签） */
+/** 全仓 46 个持久化键台账（40 个线上既有键 + Phase 5 睡前仪式 + Phase 6 深夜刷屏轻提醒 + v1.44 跳广告排除名单 + v1.50 自由音乐扩展 + 明早再想本机便签 + 音乐库跨版本/上次有效恢复副本） */
 export const STORAGE_CATALOG: readonly StorageKeyMeta[] = [
   // 核心可备份数据域
   { key: 'somnacare_sleep_records', domain: 'sleep', policy: 'backup' },
@@ -66,6 +66,7 @@ export const STORAGE_CATALOG: readonly StorageKeyMeta[] = [
   { key: 'somnacare_reminder_fired', domain: 'sleep', policy: 'ephemeral' },
   { key: 'somnacare_score_schema', domain: 'sleep', policy: 'ephemeral' },
   { key: 'somnacare_sleep_records_backup_corrupted', domain: 'sleep', policy: 'ephemeral' },
+  { key: 'somnacare_music_state_backup_v1', domain: 'music', policy: 'ephemeral' },
   { key: 'somnacare_splash_shown', domain: 'ui', policy: 'ephemeral' },
   { key: 'somnacare_usage_card_open', domain: 'ui', policy: 'ephemeral' },
   { key: 'somnacare_usage_prompted', domain: 'sleep', policy: 'ephemeral' },

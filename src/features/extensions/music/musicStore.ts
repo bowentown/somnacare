@@ -14,6 +14,8 @@ import type {
 } from './types';
 
 export const MUSIC_STORAGE_KEY = 'somnacare_music_state_v1';
+/** 跨版本首次写入前与最近一次有效音乐库的本地持久化恢复副本键（ephemeral，不随全量 JSON 备份外传） */
+export const MUSIC_RECOVERY_BACKUP_KEY = 'somnacare_music_state_backup_v1';
 export const MAX_RECENT_TRACKS = 50;
 
 export const DEFAULT_DESKTOP_LYRIC_CONFIG: DesktopLyricConfig = {
@@ -68,6 +70,8 @@ interface PersistedMusicData {
   /** R06：与可播放列表分开落盘的待修复异常条目，避免删空有效列表后重启误入只读保护 */
   unparsedFavorites?: unknown[];
   unparsedSources?: unknown[];
+  /** 最近一次写入该键的应用版本号，用于跨版本升级首次写入前自动留存可恢复副本 */
+  appVersion?: string;
   recentTracks?: MusicTrack[];
   quality: MusicQuality;
   loopMode: LoopMode;
@@ -76,7 +80,42 @@ interface PersistedMusicData {
   desktopLyric?: DesktopLyricConfig;
 }
 
-type NormalizedPersistedMusicData = Required<Omit<PersistedMusicData, 'unparsedFavorites' | 'unparsedSources'>>;
+type NormalizedPersistedMusicData = Required<
+  Omit<PersistedMusicData, 'unparsedFavorites' | 'unparsedSources' | 'appVersion'>
+>;
+
+export interface PersistedMusicRecoveryCopy {
+  savedAt: number;
+  fromAppVersion: string;
+  targetAppVersion: string;
+  reason: 'version-upgrade' | 'last-valid';
+  sourceIds: string[];
+  favoriteIds: string[];
+  raw: string;
+}
+
+export type MusicRecoveryKind =
+  | 'read-error'
+  | 'corrupted'
+  | 'empty-with-backup'
+  | 'empty-clean'
+  | 'healthy-with-backup'
+  | 'healthy';
+
+export interface MusicRecoveryStatus {
+  kind: MusicRecoveryKind;
+  hasRecoveryBackup: boolean;
+  backupSummary: {
+    savedAt: number;
+    fromAppVersion: string;
+    targetAppVersion: string;
+    reason: 'version-upgrade' | 'last-valid';
+    sourcesCount: number;
+    favoritesCount: number;
+    sourceIds: string[];
+    favoriteIds: string[];
+  } | null;
+}
 
 export interface MusicBackupImportPreview {
   present: boolean;
@@ -112,13 +151,42 @@ interface LoadedMusicPersisted {
   loadFault: MusicLoadFault | null;
   skippedRawFavorites: unknown[];
   skippedRawSources: unknown[];
+  rawDisk: string | null;
+  diskAppVersion: string | null;
 }
 
-/** 最近一次确认有效的持久化快照（内存驻留，辅助故障自检而不额外占用 localStorage 键位） */
+/** 最近一次确认有效的持久化快照（内存驻留，辅助故障自检） */
 let lastValidPersistedSnapshot: MusicValidSnapshot | null = null;
 /** M1：混合加载中被跳过但尚未经用户显式清理的原始异常条目，偏好写盘与导出时一并保全 */
 let preservedRawInvalidFavorites: unknown[] = [];
 let preservedRawInvalidSources: unknown[] = [];
+/** 写前 CAS 基线：最近一次已加载或本进程成功落盘的原文，用于拦截首次空读后覆盖与并发旧内存反盖 */
+let lastKnownDiskRaw: string | null = null;
+/** 单测覆盖应用版本号的钩子（仅用于模拟跨版本升级） */
+let testAppVersionOverride: string | null = null;
+
+function getCurrentAppVersion(): string {
+  if (testAppVersionOverride !== null) return testAppVersionOverride;
+  return typeof __APP_VERSION__ === 'string' && __APP_VERSION__ ? __APP_VERSION__ : '0.0.0';
+}
+
+function sameIdSequence(a: readonly { id: string }[], b: readonly { id: string }[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i].id !== b[i].id) return false;
+  }
+  return true;
+}
+
+function sameDesktopLyricConfig(a: DesktopLyricConfig, b: DesktopLyricConfig): boolean {
+  return (
+    a.enabled === b.enabled &&
+    a.locked === b.locked &&
+    a.twoLines === b.twoLines &&
+    a.style === b.style &&
+    a.fontSp === b.fontSp
+  );
+}
 
 export function sanitizeDesktopLyricConfig(raw: unknown): DesktopLyricConfig {
   if (!raw || typeof raw !== 'object') return { ...DEFAULT_DESKTOP_LYRIC_CONFIG };
@@ -519,29 +587,8 @@ function createEmptyPersistedData(): NormalizedPersistedMusicData {
   };
 }
 
-function loadPersisted(): LoadedMusicPersisted {
+function parsePersistedRaw(raw: string): LoadedMusicPersisted {
   const empty = createEmptyPersistedData();
-  if (typeof localStorage === 'undefined') {
-    return { data: empty, loadFault: null, skippedRawFavorites: [], skippedRawSources: [] };
-  }
-  let raw: string | null = null;
-  try {
-    raw = localStorage.getItem(MUSIC_STORAGE_KEY);
-  } catch {
-    return {
-      data: empty,
-      loadFault: {
-        kind: 'read-error',
-        message: '本地音乐数据读取失败，已进入只读保护（原歌单与音源未被覆写），请点「重试加载」或重启应用。',
-        faultedFields: ['all'],
-      },
-      skippedRawFavorites: [],
-      skippedRawSources: [],
-    };
-  }
-  if (raw === null) {
-    return { data: empty, loadFault: null, skippedRawFavorites: [], skippedRawSources: [] };
-  }
   if (!raw.trim()) {
     return {
       data: empty,
@@ -552,6 +599,8 @@ function loadPersisted(): LoadedMusicPersisted {
       },
       skippedRawFavorites: [],
       skippedRawSources: [],
+      rawDisk: raw,
+      diskAppVersion: null,
     };
   }
   let parsed: Partial<PersistedMusicData>;
@@ -567,6 +616,8 @@ function loadPersisted(): LoadedMusicPersisted {
         },
         skippedRawFavorites: [],
         skippedRawSources: [],
+        rawDisk: raw,
+        diskAppVersion: null,
       };
     }
     parsed = obj as Partial<PersistedMusicData>;
@@ -580,9 +631,13 @@ function loadPersisted(): LoadedMusicPersisted {
       },
       skippedRawFavorites: [],
       skippedRawSources: [],
+      rawDisk: raw,
+      diskAppVersion: null,
     };
   }
 
+  const diskAppVersion =
+    typeof parsed.appVersion === 'string' && parsed.appVersion.trim() ? parsed.appVersion.trim() : null;
   const rawSourcesNonArray =
     parsed.sources !== undefined && parsed.sources !== null && !Array.isArray(parsed.sources);
   const rawFavoritesNonArray =
@@ -646,6 +701,8 @@ function loadPersisted(): LoadedMusicPersisted {
       },
       skippedRawFavorites,
       skippedRawSources,
+      rawDisk: raw,
+      diskAppVersion,
     };
   }
 
@@ -660,30 +717,162 @@ function loadPersisted(): LoadedMusicPersisted {
     showTranslation,
     desktopLyric,
   };
-  if (sources.length > 0 || favorites.length > 0 || skippedRawFavorites.length > 0 || skippedRawSources.length > 0) {
-    lastValidPersistedSnapshot = {
-      ...data,
-      skippedRawFavorites: [...skippedRawFavorites],
-      skippedRawSources: [...skippedRawSources],
-    };
-  }
   return {
     data,
     loadFault: null,
     skippedRawFavorites,
     skippedRawSources,
+    rawDisk: raw,
+    diskAppVersion,
   };
 }
 
-function persistMusicStateStrict(state: MusicStoreState): void {
+function loadPersisted(): LoadedMusicPersisted {
+  const empty = createEmptyPersistedData();
+  if (typeof localStorage === 'undefined') {
+    return {
+      data: empty,
+      loadFault: null,
+      skippedRawFavorites: [],
+      skippedRawSources: [],
+      rawDisk: null,
+      diskAppVersion: null,
+    };
+  }
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(MUSIC_STORAGE_KEY);
+  } catch {
+    return {
+      data: empty,
+      loadFault: {
+        kind: 'read-error',
+        message: '本地音乐数据读取失败，已进入只读保护（原歌单与音源未被覆写），请点「重试加载」或重启应用。',
+        faultedFields: ['all'],
+      },
+      skippedRawFavorites: [],
+      skippedRawSources: [],
+      rawDisk: null,
+      diskAppVersion: null,
+    };
+  }
+  if (raw === null) {
+    return {
+      data: empty,
+      loadFault: null,
+      skippedRawFavorites: [],
+      skippedRawSources: [],
+      rawDisk: null,
+      diskAppVersion: null,
+    };
+  }
+  const res = parsePersistedRaw(raw);
+  if (
+    !res.loadFault &&
+    (res.data.sources.length > 0 ||
+      res.data.favorites.length > 0 ||
+      res.skippedRawFavorites.length > 0 ||
+      res.skippedRawSources.length > 0)
+  ) {
+    lastValidPersistedSnapshot = {
+      ...res.data,
+      skippedRawFavorites: [...res.skippedRawFavorites],
+      skippedRawSources: [...res.skippedRawSources],
+    };
+  }
+  return res;
+}
+
+function hasLibraryEntries(
+  sourcesCount: number,
+  favoritesCount: number,
+  skippedFavCount: number,
+  skippedSrcCount: number,
+): boolean {
+  return sourcesCount > 0 || favoritesCount > 0 || skippedFavCount > 0 || skippedSrcCount > 0;
+}
+
+function writeRecoveryCopy(
+  raw: string,
+  parsed: LoadedMusicPersisted,
+  reason: 'version-upgrade' | 'last-valid',
+): boolean {
+  if (typeof localStorage === 'undefined') return true;
+  const copy: PersistedMusicRecoveryCopy = {
+    savedAt: Date.now(),
+    fromAppVersion: parsed.diskAppVersion ?? 'legacy',
+    targetAppVersion: getCurrentAppVersion(),
+    reason,
+    sourceIds: parsed.data.sources.map((s) => s.id),
+    favoriteIds: parsed.data.favorites.map((f) => f.id),
+    raw,
+  };
+  try {
+    localStorage.setItem(MUSIC_RECOVERY_BACKUP_KEY, JSON.stringify(copy));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readValidRecoveryCopy(): {
+  copy: PersistedMusicRecoveryCopy;
+  parsed: LoadedMusicPersisted;
+} | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const rawCopy = localStorage.getItem(MUSIC_RECOVERY_BACKUP_KEY);
+    if (!rawCopy) return null;
+    const obj = JSON.parse(rawCopy) as Partial<PersistedMusicRecoveryCopy>;
+    if (
+      !obj ||
+      typeof obj !== 'object' ||
+      typeof obj.raw !== 'string' ||
+      !obj.raw.trim() ||
+      !Array.isArray(obj.sourceIds) ||
+      !Array.isArray(obj.favoriteIds)
+    ) {
+      return null;
+    }
+    const parsed = parsePersistedRaw(obj.raw);
+    if (parsed.loadFault) return null;
+    if (
+      !hasLibraryEntries(
+        parsed.data.sources.length,
+        parsed.data.favorites.length,
+        parsed.skippedRawFavorites.length,
+        parsed.skippedRawSources.length,
+      )
+    ) {
+      return null;
+    }
+    const copy: PersistedMusicRecoveryCopy = {
+      savedAt: typeof obj.savedAt === 'number' && Number.isFinite(obj.savedAt) ? obj.savedAt : 0,
+      fromAppVersion: typeof obj.fromAppVersion === 'string' && obj.fromAppVersion ? obj.fromAppVersion : 'legacy',
+      targetAppVersion:
+        typeof obj.targetAppVersion === 'string' && obj.targetAppVersion ? obj.targetAppVersion : getCurrentAppVersion(),
+      reason: obj.reason === 'version-upgrade' ? 'version-upgrade' : 'last-valid',
+      sourceIds: obj.sourceIds.filter((id): id is string => typeof id === 'string'),
+      favoriteIds: obj.favoriteIds.filter((id): id is string => typeof id === 'string'),
+      raw: obj.raw,
+    };
+    return { copy, parsed };
+  } catch {
+    return null;
+  }
+}
+
+function persistMusicStateStrict(state: MusicStoreState, opts?: { skipRecoveryRefresh?: boolean }): void {
   if (typeof localStorage === 'undefined') return;
-  // M1 + R06：可播放列表与待修复异常原文分字段落盘；既杜绝改偏好抹除可修复行，又确保删空有效歌单后重启不再误锁只读
+  const appVersion = getCurrentAppVersion();
+  // M1 + R06：可播放列表与待修复异常原文分字段落盘；附带当前版本号供后续升级首次写入自动留底
   const payload: PersistedMusicData = {
     sources: state.sources,
     ...(preservedRawInvalidSources.length > 0 ? { unparsedSources: [...preservedRawInvalidSources] } : {}),
     activeSourceId: state.activeSourceId,
     favorites: state.favorites,
     ...(preservedRawInvalidFavorites.length > 0 ? { unparsedFavorites: [...preservedRawInvalidFavorites] } : {}),
+    appVersion,
     recentTracks: state.recentTracks,
     quality: state.quality,
     loopMode: state.loopMode,
@@ -691,12 +880,16 @@ function persistMusicStateStrict(state: MusicStoreState): void {
     showTranslation: state.showTranslation,
     desktopLyric: state.desktopLyric,
   };
-  localStorage.setItem(MUSIC_STORAGE_KEY, JSON.stringify(payload));
+  const serialized = JSON.stringify(payload);
+  localStorage.setItem(MUSIC_STORAGE_KEY, serialized);
+  lastKnownDiskRaw = serialized;
   if (
-    state.sources.length > 0 ||
-    state.favorites.length > 0 ||
-    preservedRawInvalidFavorites.length > 0 ||
-    preservedRawInvalidSources.length > 0
+    hasLibraryEntries(
+      state.sources.length,
+      state.favorites.length,
+      preservedRawInvalidFavorites.length,
+      preservedRawInvalidSources.length,
+    )
   ) {
     lastValidPersistedSnapshot = {
       sources: state.sources,
@@ -711,10 +904,35 @@ function persistMusicStateStrict(state: MusicStoreState): void {
       skippedRawFavorites: [...preservedRawInvalidFavorites],
       skippedRawSources: [...preservedRawInvalidSources],
     };
+    // 仅在存在非空有效曲库/音源且非刚写完跨版本留底时刷新持久化恢复副本，绝不以空库覆盖旧副本
+    if (!opts?.skipRecoveryRefresh) {
+      writeRecoveryCopy(
+        serialized,
+        {
+          data: {
+            sources: state.sources,
+            activeSourceId: state.activeSourceId,
+            favorites: state.favorites,
+            recentTracks: state.recentTracks,
+            quality: state.quality,
+            loopMode: state.loopMode,
+            autoCacheEnabled: state.autoCacheEnabled,
+            showTranslation: state.showTranslation,
+            desktopLyric: state.desktopLyric,
+          },
+          loadFault: null,
+          skippedRawFavorites: preservedRawInvalidFavorites,
+          skippedRawSources: preservedRawInvalidSources,
+          rawDisk: serialized,
+          diskAppVersion: appVersion,
+        },
+        'last-valid',
+      );
+    }
   }
 }
 
-/** 读取最近一次确认有效的音乐持久化快照（含未清理的跳过原始条目，供故障诊断与恢复参考） */
+/** 读取最近一次确认有效的音乐持久化快照（内存驻留，辅助故障诊断与恢复参考） */
 export function getLastValidMusicSnapshot(): MusicValidSnapshot | null {
   if (!lastValidPersistedSnapshot) return null;
   return {
@@ -738,26 +956,303 @@ export function readRawMusicStateForRecovery(): string | null {
   }
 }
 
-/** M04 + 只读保护：写盘返回真实成功/失败结果；当 loadFault 激活时硬拒绝覆写原盘，防止空态覆盖未恢复的歌单与音源 */
-function tryPersistMusicState(state: MusicStoreState): boolean {
-  if (isStoragePersistFrozen()) return true;
-  if (state.loadFault) return false;
+/** 查询音乐库恢复状态：精确区分「读取失败 / 数据损坏 / 原库为空但上次有效副本可恢复 / 全新空库 / 正常」 */
+export function getMusicRecoveryStatus(): MusicRecoveryStatus {
+  const st = musicStore.getState();
+  const validBackup = readValidRecoveryCopy();
+  const backupSummary = validBackup
+    ? {
+        savedAt: validBackup.copy.savedAt,
+        fromAppVersion: validBackup.copy.fromAppVersion,
+        targetAppVersion: validBackup.copy.targetAppVersion,
+        reason: validBackup.copy.reason,
+        sourcesCount: validBackup.parsed.data.sources.length,
+        favoritesCount: validBackup.parsed.data.favorites.length,
+        sourceIds: validBackup.parsed.data.sources.map((s) => s.id),
+        favoriteIds: validBackup.parsed.data.favorites.map((f) => f.id),
+      }
+    : null;
+  if (st.loadFault?.kind === 'read-error') {
+    return { kind: 'read-error', hasRecoveryBackup: backupSummary !== null, backupSummary };
+  }
+  if (st.loadFault?.kind === 'corrupted') {
+    return { kind: 'corrupted', hasRecoveryBackup: backupSummary !== null, backupSummary };
+  }
+  const emptyLib = st.sources.length === 0 && st.favorites.length === 0;
+  if (emptyLib) {
+    return {
+      kind: backupSummary ? 'empty-with-backup' : 'empty-clean',
+      hasRecoveryBackup: backupSummary !== null,
+      backupSummary,
+    };
+  }
+  return {
+    kind: backupSummary ? 'healthy-with-backup' : 'healthy',
+    hasRecoveryBackup: backupSummary !== null,
+    backupSummary,
+  };
+}
+
+/** 从本地保留的上次有效 / 跨版本升级前副本一键恢复音乐库（核对音源 ID、收藏 ID 与顺序后再落盘） */
+export function restoreFromMusicRecoveryBackup(): {
+  ok: boolean;
+  sourcesCount: number;
+  favoritesCount: number;
+  error?: string;
+} {
+  const found = readValidRecoveryCopy();
+  if (!found) {
+    return { ok: false, sourcesCount: 0, favoritesCount: 0, error: '未找到可用的本地有效副本' };
+  }
+  const { copy, parsed } = found;
+  const loadedSourceIds = parsed.data.sources.map((s) => s.id);
+  const loadedFavIds = parsed.data.favorites.map((f) => f.id);
+  const idsMatch =
+    (copy.sourceIds.length === 0 ||
+      (copy.sourceIds.length === loadedSourceIds.length &&
+        copy.sourceIds.every((id, i) => id === loadedSourceIds[i]))) &&
+    (copy.favoriteIds.length === 0 ||
+      (copy.favoriteIds.length === loadedFavIds.length &&
+        copy.favoriteIds.every((id, i) => id === loadedFavIds[i])));
+  if (!idsMatch) {
+    return { ok: false, sourcesCount: 0, favoritesCount: 0, error: '恢复副本的音源或收藏顺序校验未通过' };
+  }
+
+  const prev = musicStore.getState();
+  const prevRawFavs = preservedRawInvalidFavorites;
+  const prevRawSrcs = preservedRawInvalidSources;
+  preservedRawInvalidFavorites = [...parsed.skippedRawFavorites];
+  preservedRawInvalidSources = [...parsed.skippedRawSources];
+  const next: MusicStoreState = {
+    ...prev,
+    sources: parsed.data.sources,
+    activeSourceId: parsed.data.activeSourceId,
+    favorites: parsed.data.favorites,
+    recentTracks: parsed.data.recentTracks,
+    queue: prev.currentTrack === null ? parsed.data.favorites : prev.queue,
+    quality: parsed.data.quality,
+    loopMode: parsed.data.loopMode,
+    autoCacheEnabled: parsed.data.autoCacheEnabled,
+    showTranslation: parsed.data.showTranslation,
+    desktopLyric: parsed.data.desktopLyric,
+    loadFault: null,
+    skippedInvalidFavoritesCount: parsed.skippedRawFavorites.length,
+    skippedInvalidSourcesCount: parsed.skippedRawSources.length,
+    persistWarning: null,
+  };
   try {
-    persistMusicStateStrict(state);
+    if (!isStoragePersistFrozen()) {
+      persistMusicStateStrict(next);
+    }
+  } catch {
+    preservedRawInvalidFavorites = prevRawFavs;
+    preservedRawInvalidSources = prevRawSrcs;
+    return { ok: false, sourcesCount: 0, favoritesCount: 0, error: '写入本地存储失败，请检查剩余空间后重试' };
+  }
+  musicStore.setState(next);
+  return {
+    ok: true,
+    sourcesCount: next.sources.length,
+    favoritesCount: next.favorites.length,
+  };
+}
+
+/** 清理本地恢复副本（适用于用户主动清空歌单后关闭恢复提示） */
+export function dismissMusicRecoveryBackup(): boolean {
+  if (typeof localStorage === 'undefined') return true;
+  try {
+    localStorage.removeItem(MUSIC_RECOVERY_BACKUP_KEY);
     return true;
   } catch {
     return false;
   }
 }
 
-function persistMusicState(state: MusicStoreState): void {
-  tryPersistMusicState(state);
+export function clearMusicPersistWarning(): void {
+  if (musicStore.getState().persistWarning) {
+    musicStore.setState({ persistWarning: null });
+  }
+}
+
+/** 仅供单测模拟跨版本升级行为 */
+export function __setMusicAppVersionForTest(ver: string | null): void {
+  testAppVersionOverride = ver;
+}
+
+function buildReloadedMusicState(prev: MusicStoreState, reloaded: LoadedMusicPersisted): MusicStoreState {
+  return {
+    ...prev,
+    sources: reloaded.data.sources,
+    activeSourceId: reloaded.data.activeSourceId,
+    favorites: reloaded.data.favorites,
+    recentTracks: reloaded.data.recentTracks,
+    queue: prev.currentTrack === null ? reloaded.data.favorites : prev.queue,
+    quality: reloaded.data.quality,
+    loopMode: reloaded.data.loopMode,
+    autoCacheEnabled: reloaded.data.autoCacheEnabled,
+    showTranslation: reloaded.data.showTranslation,
+    desktopLyric: reloaded.data.desktopLyric,
+    loadFault: reloaded.loadFault,
+    skippedInvalidFavoritesCount: reloaded.skippedRawFavorites.length,
+    skippedInvalidSourcesCount: reloaded.skippedRawSources.length,
+  };
+}
+
+/**
+ * 写前三重保护：
+ * 1. 只读保护：loadFault 激活时硬拒绝覆写原盘；
+ * 2. CAS 漂移保护：写前重读磁盘，若首次空读后原盘现已有值、或被外部并发更新，绝不拿旧内存/空内存反盖磁盘；
+ *    - 偏好写入：自动重载磁盘最新曲库后，仅合并本次改动的偏好字段并核对音源/收藏 ID 与顺序一致后再落盘；
+ *    - 曲库写入：暂停本次覆写并同步最新磁盘数据回内存，避免误删或覆写新增曲目；
+ * 3. 跨版本首次写入前留底：检测到磁盘版本号与当前应用版本不一致且非空时，必须先将旧盘完整留存至
+ *    somnacare_music_state_backup_v1，留底失败立即中止覆写并给出明确提示。
+ */
+function persistWithGuards(
+  candidateState: MusicStoreState,
+  opts: {
+    kind: 'collection' | 'preference';
+    applyPreference?: (rebased: MusicStoreState) => MusicStoreState;
+  },
+): { ok: boolean; committedState: MusicStoreState } {
+  if (isStoragePersistFrozen()) {
+    return { ok: true, committedState: candidateState };
+  }
+  if (candidateState.loadFault) {
+    return { ok: false, committedState: candidateState };
+  }
+  if (typeof localStorage === 'undefined') {
+    return { ok: true, committedState: candidateState };
+  }
+
+  let currentDiskRaw: string | null = null;
+  try {
+    currentDiskRaw = localStorage.getItem(MUSIC_STORAGE_KEY);
+  } catch {
+    return { ok: false, committedState: candidateState };
+  }
+
+  let targetState = candidateState;
+  let parsedCurrentDisk: LoadedMusicPersisted | null = null;
+
+  if (currentDiskRaw !== null && currentDiskRaw !== lastKnownDiskRaw) {
+    const reloaded = parsePersistedRaw(currentDiskRaw);
+    parsedCurrentDisk = reloaded;
+    if (reloaded.loadFault) {
+      // 磁盘已出现损坏/全无效数据：立即切入只读保护且绝不覆写原盘
+      preservedRawInvalidFavorites = [...reloaded.skippedRawFavorites];
+      preservedRawInvalidSources = [...reloaded.skippedRawSources];
+      lastKnownDiskRaw = currentDiskRaw;
+      const faultedState: MusicStoreState = {
+        ...buildReloadedMusicState(musicStore.getState(), reloaded),
+        persistWarning: null,
+      };
+      musicStore.setState(faultedState);
+      return { ok: false, committedState: faultedState };
+    }
+    if (opts.kind === 'preference' && opts.applyPreference) {
+      // 偏好变更仅更新对应字段：以最新磁盘曲库为基座合并该偏好，彻底杜绝首次空读或旧内存反盖收藏与音源
+      const rebased = buildReloadedMusicState(musicStore.getState(), reloaded);
+      const merged = opts.applyPreference(rebased);
+      if (
+        !sameIdSequence(merged.sources, reloaded.data.sources) ||
+        !sameIdSequence(merged.favorites, reloaded.data.favorites)
+      ) {
+        return { ok: false, committedState: rebased };
+      }
+      preservedRawInvalidFavorites = [...reloaded.skippedRawFavorites];
+      preservedRawInvalidSources = [...reloaded.skippedRawSources];
+      lastKnownDiskRaw = currentDiskRaw;
+      targetState = { ...merged, persistWarning: null };
+    } else {
+      // 曲库写操作遇到首次空读后原盘现已有值或外部并发更新：暂停写入、自动重载磁盘最新状态并提示用户确认
+      preservedRawInvalidFavorites = [...reloaded.skippedRawFavorites];
+      preservedRawInvalidSources = [...reloaded.skippedRawSources];
+      lastKnownDiskRaw = currentDiskRaw;
+      const reloadedState: MusicStoreState = {
+        ...buildReloadedMusicState(musicStore.getState(), reloaded),
+        persistWarning:
+          '检测到本地音乐库已有更新（或刚从延迟读取恢复），已自动重载最新歌单并暂停覆盖，请确认后再操作。',
+      };
+      musicStore.setState(reloadedState);
+      return { ok: false, committedState: reloadedState };
+    }
+  }
+
+  // 跨版本升级首次写入前留底 & 偏好写前 ID 顺序校验
+  let savedUpgradeBackup = false;
+  if (currentDiskRaw !== null && currentDiskRaw.trim() !== '') {
+    const diskParsed = parsedCurrentDisk ?? parsePersistedRaw(currentDiskRaw);
+    if (!diskParsed.loadFault) {
+      if (
+        opts.kind === 'preference' &&
+        (!sameIdSequence(targetState.sources, diskParsed.data.sources) ||
+          !sameIdSequence(targetState.favorites, diskParsed.data.favorites))
+      ) {
+        return { ok: false, committedState: musicStore.getState() };
+      }
+      const diskHasData = hasLibraryEntries(
+        diskParsed.data.sources.length,
+        diskParsed.data.favorites.length,
+        diskParsed.skippedRawFavorites.length,
+        diskParsed.skippedRawSources.length,
+      );
+      if (diskHasData && diskParsed.diskAppVersion !== getCurrentAppVersion()) {
+        const backedUp = writeRecoveryCopy(currentDiskRaw, diskParsed, 'version-upgrade');
+        if (!backedUp) {
+          const warnMsg =
+            '跨版本首次更新前留存旧版音乐库副本失败（可能存储空间不足），已暂停覆写原歌单，请先导出备份或清理存储空间后重试。';
+          musicStore.setState({ persistWarning: warnMsg });
+          return { ok: false, committedState: musicStore.getState() };
+        }
+        savedUpgradeBackup = true;
+      }
+    }
+  }
+
+  try {
+    const finalState: MusicStoreState = targetState.persistWarning
+      ? { ...targetState, persistWarning: null }
+      : targetState;
+    persistMusicStateStrict(finalState, {
+      skipRecoveryRefresh: savedUpgradeBackup || opts.kind === 'preference',
+    });
+    return { ok: true, committedState: finalState };
+  } catch {
+    return { ok: false, committedState: candidateState };
+  }
+}
+
+/** M04 + 只读保护 + CAS：写盘返回真实成功/失败结果；loadFault 激活、磁盘漂移或升级留底失败时绝不覆写原盘 */
+function tryPersistMusicState(state: MusicStoreState): boolean {
+  return persistWithGuards(state, { kind: 'collection' }).ok;
+}
+
+/** 偏好专用落盘：无变化跳过写盘；若磁盘存在未见更新或首次空读，先重载磁盘再仅合并该偏好字段 */
+function commitPreferenceMutation(
+  buildNext: (base: MusicStoreState) => MusicStoreState | null,
+): boolean {
+  const prev = musicStore.getState();
+  const candidate = buildNext(prev);
+  if (!candidate) return true;
+  if (prev.loadFault) {
+    // 只读保护态下拒绝改盘，保持与 M01b 一致
+    return false;
+  }
+  const res = persistWithGuards(candidate, {
+    kind: 'preference',
+    applyPreference: (rebased) => buildNext(rebased) ?? rebased,
+  });
+  if (res.ok) {
+    musicStore.setState(res.committedState);
+  }
+  return res.ok;
 }
 
 const initialLoaded = loadPersisted();
 const persisted = initialLoaded.data;
 preservedRawInvalidFavorites = [...initialLoaded.skippedRawFavorites];
 preservedRawInvalidSources = [...initialLoaded.skippedRawSources];
+lastKnownDiskRaw = initialLoaded.rawDisk;
 
 const initialMusicState: MusicStoreState = {
   sources: persisted.sources,
@@ -792,6 +1287,7 @@ const initialMusicState: MusicStoreState = {
   loadFault: initialLoaded.loadFault,
   skippedInvalidFavoritesCount: initialLoaded.skippedRawFavorites.length,
   skippedInvalidSourcesCount: initialLoaded.skippedRawSources.length,
+  persistWarning: null,
 };
 
 export const musicStore = createStore<MusicStoreState>(initialMusicState);
@@ -802,21 +1298,11 @@ export function retryLoadMusicStore(): boolean {
   const reloaded = loadPersisted();
   preservedRawInvalidFavorites = [...reloaded.skippedRawFavorites];
   preservedRawInvalidSources = [...reloaded.skippedRawSources];
+  lastKnownDiskRaw = reloaded.rawDisk;
   const prev = musicStore.getState();
   musicStore.setState({
-    sources: reloaded.data.sources,
-    activeSourceId: reloaded.data.activeSourceId,
-    favorites: reloaded.data.favorites,
-    recentTracks: reloaded.data.recentTracks,
-    queue: prev.currentTrack === null ? reloaded.data.favorites : prev.queue,
-    quality: reloaded.data.quality,
-    loopMode: reloaded.data.loopMode,
-    autoCacheEnabled: reloaded.data.autoCacheEnabled,
-    showTranslation: reloaded.data.showTranslation,
-    desktopLyric: reloaded.data.desktopLyric,
-    loadFault: reloaded.loadFault,
-    skippedInvalidFavoritesCount: reloaded.skippedRawFavorites.length,
-    skippedInvalidSourcesCount: reloaded.skippedRawSources.length,
+    ...buildReloadedMusicState(prev, reloaded),
+    persistWarning: null,
   });
   return reloaded.loadFault === null;
 }
@@ -1053,7 +1539,7 @@ export function removeFavoriteTracks(trackIds: Iterable<string>): number {
   return removeFavoriteTracksSafe(trackIds).removed;
 }
 
-/** 记录最近播放曲目（按 id 去重置顶、上限 50 首、R04 凭据脱敏） */
+/** 记录最近播放曲目（按 id 去重置顶、上限 50 首、R04 凭据脱敏；偏好通道合并写盘不反盖曲库） */
 export function recordRecentTrack(track: MusicTrack): void {
   if (!track || !track.id || !track.title) return;
   const cleanTrack: MusicTrack = {
@@ -1062,54 +1548,39 @@ export function recordRecentTrack(track: MusicTrack): void {
     directUrl: stripCredentialUrl(track.directUrl),
     addedAt: Date.now(),
   };
-  musicStore.setState((prev) => {
+  commitPreferenceMutation((base) => {
     const recentTracks = [
       cleanTrack,
-      ...prev.recentTracks.filter((t) => t.id !== cleanTrack.id),
+      ...base.recentTracks.filter((t) => t.id !== cleanTrack.id),
     ].slice(0, MAX_RECENT_TRACKS);
-    const next: MusicStoreState = { ...prev, recentTracks };
-    persistMusicState(next);
-    return next;
+    return { ...base, recentTracks };
   });
 }
 
 export function clearRecentTracks(): boolean {
   const prev = musicStore.getState();
   if (prev.recentTracks.length === 0) return true;
-  const next: MusicStoreState = { ...prev, recentTracks: [] };
-  if (!tryPersistMusicState(next)) return false;
-  musicStore.setState(next);
-  return true;
+  return commitPreferenceMutation((base) =>
+    base.recentTracks.length === 0 ? null : { ...base, recentTracks: [] },
+  );
 }
 
 export function setMusicQuality(quality: MusicQuality): void {
-  musicStore.setState((prev) => {
-    const next: MusicStoreState = { ...prev, quality };
-    persistMusicState(next);
-    return next;
-  });
+  commitPreferenceMutation((base) => (base.quality === quality ? null : { ...base, quality }));
 }
 
 export function setAutoCacheEnabled(enabled: boolean): void {
-  musicStore.setState((prev) => {
-    if (prev.autoCacheEnabled === enabled) return prev;
-    const next: MusicStoreState = { ...prev, autoCacheEnabled: enabled };
-    persistMusicState(next);
-    return next;
-  });
+  commitPreferenceMutation((base) =>
+    base.autoCacheEnabled === enabled ? null : { ...base, autoCacheEnabled: enabled },
+  );
 }
 
 export function cycleLoopMode(): LoopMode {
   const order: LoopMode[] = ['list', 'single', 'shuffle'];
-  let result: LoopMode = 'list';
-  musicStore.setState((prev) => {
-    const nextMode = order[(order.indexOf(prev.loopMode) + 1) % order.length];
-    result = nextMode;
-    const next: MusicStoreState = { ...prev, loopMode: nextMode };
-    persistMusicState(next);
-    return next;
-  });
-  return result;
+  const prev = musicStore.getState();
+  const nextMode = order[(order.indexOf(prev.loopMode) + 1) % order.length];
+  commitPreferenceMutation((base) => ({ ...base, loopMode: nextMode }));
+  return musicStore.getState().loopMode;
 }
 
 export function setPlayerSheetOpen(open: boolean): void {
@@ -1163,19 +1634,16 @@ export function setLyricOffsetMs(offsetMs: number): void {
 }
 
 export function setShowTranslation(show: boolean): void {
-  musicStore.setState((prev) => {
-    const next: MusicStoreState = { ...prev, showTranslation: show };
-    persistMusicState(next);
-    return next;
-  });
+  commitPreferenceMutation((base) =>
+    base.showTranslation === show ? null : { ...base, showTranslation: show },
+  );
 }
 
 export function patchDesktopLyric(patch: Partial<DesktopLyricConfig>): void {
-  musicStore.setState((prev) => {
-    const merged = sanitizeDesktopLyricConfig({ ...prev.desktopLyric, ...patch });
-    const next: MusicStoreState = { ...prev, desktopLyric: merged };
-    persistMusicState(next);
-    return next;
+  commitPreferenceMutation((base) => {
+    const merged = sanitizeDesktopLyricConfig({ ...base.desktopLyric, ...patch });
+    if (sameDesktopLyricConfig(base.desktopLyric, merged)) return null;
+    return { ...base, desktopLyric: merged };
   });
 }
 
@@ -1461,9 +1929,11 @@ registerBackupSlice({
     const snap = musicStore.getState();
     const rawFavSnap = [...preservedRawInvalidFavorites];
     const rawSrcSnap = [...preservedRawInvalidSources];
+    const diskRawSnap = lastKnownDiskRaw;
     return () => {
       preservedRawInvalidFavorites = rawFavSnap;
       preservedRawInvalidSources = rawSrcSnap;
+      lastKnownDiskRaw = diskRawSnap;
       musicStore.setState({
         sources: snap.sources,
         activeSourceId: snap.activeSourceId,
@@ -1478,6 +1948,7 @@ registerBackupSlice({
         loadFault: snap.loadFault ?? null,
         skippedInvalidFavoritesCount: rawFavSnap.length,
         skippedInvalidSourcesCount: rawSrcSnap.length,
+        persistWarning: snap.persistWarning ?? null,
       });
     };
   },

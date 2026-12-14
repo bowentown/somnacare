@@ -1907,7 +1907,7 @@ export async function updateDesktopLyricConfig(
 export async function syncDesktopLyricFromNative(): Promise<DesktopLyricStatusResult> {
   ensureControllerInitialized();
   const res = await musicBridgeGetDesktopLyricStatus();
-  if (res.ok === false) {
+  if (res.ok === false || !isNativeMusicAvailable()) {
     return res;
   }
   patchDesktopLyric({
