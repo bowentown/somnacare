@@ -1,6 +1,6 @@
 <div align="center">
 
-**简体中文** | [English](README.en.md)
+**简体中文** | **[English Documentation →](README.en.md)**
 
 <img src="native-resources/icon-512.png" width="104" alt="极光睡眠 SomnaCare 图标" />
 
@@ -14,7 +14,7 @@
 [![Build APK](https://github.com/bowentown/somnacare/actions/workflows/build-apk.yml/badge.svg)](../../actions/workflows/build-apk.yml)
 [![Release](https://img.shields.io/github/v/release/bowentown/somnacare?label=Release&color=3b82f6)](../../releases/latest)
 [![Platform](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3ddc84)](#-下载安装)
-[![Tests](https://img.shields.io/badge/验证-15%20门禁%20·%20257%20单测%20·%2087%20E2E-10b981)](#质量与验证)
+[![Tests](https://img.shields.io/badge/验证-15%20门禁%20·%20300%20单测%20·%2084%20E2E-10b981)](#质量与验证)
 [![License](https://img.shields.io/badge/License-MIT-f59e0b)](#-许可证与致谢)
 
 <br />
@@ -218,7 +218,7 @@
 
 ```mermaid
 flowchart LR
-  UI["React 19 + TypeScript + Tailwind 4<br/>五分区 · 懒加载二级页 · 4 主题"] --> Store["统一状态与 45 键存储台账<br/>Backup v3 原子回滚 · 隐私脱敏"]
+  UI["React 19 + TypeScript + Tailwind 4<br/>五分区 · 懒加载二级页 · 4 主题"] --> Store["统一状态与 46 键存储台账<br/>Backup v3 原子回滚 · 隐私脱敏"]
   UI --> Bridge["唯一原生桥入口<br/>nativeBridge.ts"]
   Bridge --> Core["cap-sleep-core<br/>闹钟 · 提醒 · 更新 · 换图标"]
   Bridge --> Widget["cap-sleep-widgets<br/>4 款主题桌面小组件"]
@@ -232,10 +232,10 @@ flowchart LR
 
 这个项目把**自动化验证与门禁**当作与功能同等重要的工程基础设施：
 
-- **Vitest 领域单测**：**40 个测试文件 / 257 条用例**，覆盖睡眠模型、SRI/MSFsc、自动提议引擎、夜归属迁移幂等、备份原子回滚与写盘失败保护、AI 事实守卫、以及自由音乐沙箱/并发状态机/缓存与歌单全链路回归；
+- **Vitest 领域单测**：**46 个测试文件 / 300 条用例**（含双时区验证），覆盖睡眠模型、SRI/MSFsc、自动提议引擎、夜归属迁移幂等、备份原子回滚与写盘失败保护、AI 事实守卫、以及自由音乐沙箱/并发状态机/升级保留与恢复副本全链路回归；
 - **15 条静态与产物门禁**（`npm run verify` + `npm run verify:css`）：覆盖旧 WebView 兼容（零 `oklch`、`transform` 回退、`class-gen`、主包体预算）、真实 CSS 色板 WCAG AA 对比度、禁止临床医疗声称、唯一原生桥入口与 APK 构建加固（关键门禁自带反向变异自检）；
 - **Android 原生验证**：**7 个本地插件**全量编译，**6 个核心原生模块**配备 JUnit 4 JVM 单测（闹钟、护眼、小组件、跳广告、使用信号、Media3 音乐与缓存逻辑）；
-- **Playwright 浏览器 E2E**：**87 条端到端用例**，覆盖五分区渲染、跟手滑动、320px 窄屏、自动提议全链路、备份往返、自由音乐端到端流程与零控制台错误看门狗。
+- **Playwright 浏览器 E2E**：**12 个测试文件 / 84 条端到端用例**，覆盖五分区渲染、跟手滑动、320px 窄屏、自动提议全链路、备份往返、自由音乐端到端流程与零控制台错误看门狗。
 
 <details>
 <summary><b>📂 查看项目目录结构</b></summary>
@@ -244,7 +244,7 @@ flowchart LR
 somnacare/
 ├── src/
 │   ├── app/               # 应用根壳、SubpageHost 懒加载二级页栈与全局浮层
-│   ├── shared/            # Store、45 键统一存储台账与 Backup v3、唯一原生桥、主题与共享 UI
+│   ├── shared/            # Store、46 键统一存储台账与 Backup v3、唯一原生桥、主题与共享 UI
 │   ├── features/          # sleep / trends / intervention(含睡前仪式与明早再想) / coach / eyecare / pet / updates / extensions(ad-skip, music)
 │   ├── settings/          # 分组式偏好主菜单与二级配置页
 │   └── pond/              # 懒加载锦鲤池塘引擎
@@ -301,7 +301,7 @@ cd android && ./gradlew assembleDebug
 
 ## 📄 许可证与致谢
 
-- **代码**：[MIT](LICENSE)（含素材授权例外说明）
+- **代码**：[MIT License](LICENSE)（第三方与素材例外详见 [NOTICE.md](NOTICE.md)）
 - **角色美术**（鲸鱼娘桌宠素材）：**不在 MIT 范围内**，非商业授权、须保留署名，署名链见 [`pet/NOTICE.md`](plugins/cap-pet-overlay/android/src/main/assets/pet/NOTICE.md)
 - **池塘引擎**（`src/pond/`）：移植自 [nagomi](https://github.com/msk1039/nagomi)（PolyForm Noncommercial 1.0.0），**不在 MIT 范围内**
 - **广告规则**：参考 [GKD_subscription](https://github.com/Lin-arm/GKD_subscription)（构建期拉取并经安全审计）

@@ -19,25 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
---------------------------------------------------------------------------
-
-## 素材授权例外（Artwork License Exception）
-
-本仓库的**源代码**以上方 MIT 条款授权。
-
-但下列**角色美术素材不在 MIT 范围内**（MIT 中 "sublicense / sell copies"
-等授权不适用于它们），为**非商业使用**授权（须保留署名；素材作者要求时
-应下架）。授权条款与署名链见对应目录的 `NOTICE.md`：
-
-- `plugins/cap-gemma-llm/android/src/main/assets/pet/**`
-- `plugins/cap-gemma-llm/android/src/main/assets/pet-sport/**`
-- `public/whale-selfie*.png`
-
-此外，`src/pond/` 下的池塘渲染核心取自开源项目 nagomi（原作者 Mayank Kadam），
-以 **PolyForm Noncommercial 1.0.0** 授权（全文见 `src/pond/LICENSE.nagomi`）——
-该目录同样【不在 MIT 范围内】，仅限非商业使用，二次分发须保留其许可与署名声明。
-
-这些素材源自鲸鱼娘角色创作社区（原作：上善；DeepSeek 女仆鲸鱼娘二次设计：
-ZipZipPipe；整理与重绘：Henryang777），仅随免费、离线、无广告的
-SomnaCare 应用分发。

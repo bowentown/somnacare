@@ -14,7 +14,7 @@ A **100% offline-first** Android sleep rhythm, bedtime companion & eye-care app 
 [![Build APK](https://github.com/bowentown/somnacare/actions/workflows/build-apk.yml/badge.svg)](../../actions/workflows/build-apk.yml)
 [![Release](https://img.shields.io/github/v/release/bowentown/somnacare?label=Release&color=3b82f6)](../../releases/latest)
 [![Platform](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3ddc84)](#-install)
-[![Tests](https://img.shields.io/badge/Verified-15%20Guardrails%20·%20257%20Unit%20·%2087%20E2E-10b981)](#quality--verification)
+[![Tests](https://img.shields.io/badge/Verified-15%20Guardrails%20·%20300%20Unit%20·%2084%20E2E-10b981)](#quality--verification)
 [![License](https://img.shields.io/badge/License-MIT-f59e0b)](#-license--credits)
 
 <br />
@@ -209,7 +209,7 @@ No. The built-in clinical rule engine is free and 100% offline. For conversation
 
 ```mermaid
 flowchart LR
-  UI["React 19 + TypeScript + Tailwind 4<br/>5 Tabs · Lazy Subpages · 4 Themes"] --> Store["Unified Stores & 45-Key Registry<br/>Backup v3 Atomic Rollback · Sanitization"]
+  UI["React 19 + TypeScript + Tailwind 4<br/>5 Tabs · Lazy Subpages · 4 Themes"] --> Store["Unified Stores & 46-Key Registry<br/>Backup v3 Atomic Rollback · Sanitization"]
   UI --> Bridge["Single Native Bridge<br/>nativeBridge.ts"]
   Bridge --> Core["cap-sleep-core<br/>Alarms · Reminders · Updates · Icons"]
   Bridge --> Widget["cap-sleep-widgets<br/>4 Themed Home Widgets"]
@@ -223,10 +223,10 @@ flowchart LR
 
 Automated verification is treated as a first-class engineering pillar:
 
-- **Vitest Domain Unit Suite**: **40 test files / 257 tests** covering sleep modeling, SRI/MSFsc, auto-proposal heuristics, date-schema migration idempotency, atomic backup rollback, storage write-failure handling, AI fact guarding, and Free Music sandbox/concurrency/cache/playlist regressions;
+- **Vitest Domain Unit Suite**: **46 test files / 300 tests** (verified across dual timezones) covering sleep modeling, SRI/MSFsc, auto-proposal heuristics, date-schema migration idempotency, atomic backup rollback, storage write-failure handling, AI fact guarding, and Free Music sandbox/concurrency/upgrade-retention regressions;
 - **15 Static & Build Guardrails** (`npm run verify` + `npm run verify:css`): legacy WebView safety (zero `oklch`, `transform` fallbacks, `class-gen`, main-bundle budget), WCAG AA contrast verified against real CSS tokens, zero clinical-claim enforcement, single native-bridge enforcement, and APK hardening (with mutation self-checks);
 - **Android Native Verification**: all **7 local plugins** compile cleanly in CI with **6 JVM JUnit 4 test suites** (alarms, eye-care, widgets, ad-skip, usage signals, and Media3 music/cache logic);
-- **Playwright Browser E2E**: **87 end-to-end tests** covering all 5 tabs, swipe gestures, 320px narrow viewports, full auto-proposal journeys, backup round-trips, Free Music workflows, and a zero-console-error watchdog.
+- **Playwright Browser E2E**: **12 test files / 84 end-to-end tests** covering all 5 tabs, swipe gestures, 320px narrow viewports, full auto-proposal journeys, backup round-trips, Free Music workflows, and a zero-console-error watchdog.
 
 ---
 
@@ -265,7 +265,7 @@ SomnaCare is an independent personal open-source project for educational and per
 
 ## 📄 License & Credits
 
-- **Code**: [MIT](LICENSE) (with asset license exceptions)
+- **Code**: [MIT License](LICENSE) (see [NOTICE.md](NOTICE.md) for artwork & third-party exceptions)
 - **Character Art** (whale-girl desktop pet assets): **excluded from MIT** — non-commercial license with attribution; see [`pet/NOTICE.md`](plugins/cap-pet-overlay/android/src/main/assets/pet/NOTICE.md)
 - **Koi Pond Engine** (`src/pond/`): ported from [nagomi](https://github.com/msk1039/nagomi) (PolyForm Noncommercial 1.0.0), **excluded from MIT**
 - **Ad-Skip Rules**: inspired by [GKD_subscription](https://github.com/Lin-arm/GKD_subscription) (fetched & audited at build time)
